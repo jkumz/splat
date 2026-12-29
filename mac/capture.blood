@@ -80,6 +80,16 @@ pub fn may_capture() -> bool needs { System, Shots } fails { Error } {
     Shots.allowed(ask)
 }
 
+/// Lets macOS ask the user, which it does once for each program, and puts the program into the list
+/// in System Settings. Gives true only if the permission is there already.
+pub fn ask_to_capture() -> bool needs { System, Shots } fails { Error } {
+    let graphics = open_framework("CoreGraphics")?
+    assert graphics != 0u64
+    let ask = symbol(graphics, c"CGRequestScreenCaptureAccess")?
+    assert ask != graphics
+    Shots.allowed(ask)
+}
+
 pub fn main_display() -> u32 needs { System, Shots } fails { Error } {
     let graphics = open_framework("CoreGraphics")?
     let number = Shots.number_of(symbol(graphics, c"CGMainDisplayID")?)

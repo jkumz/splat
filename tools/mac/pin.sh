@@ -34,9 +34,5 @@ touch pin.txt.start
     sleep 1
     echo "programs left: $(count), must be 0"
     [ "$(count)" = 0 ] || kill "$pid"
-    # The file for starting at login, in a folder that macOS does not look at.
-    mkdir -p home/Library
-    HOME="$PWD/home" ./shot login && plutil -lint home/Library/LaunchAgents/shot.hotkey.plist
-    HOME="$PWD/home" ./shot login --off; ls home/Library/LaunchAgents
 } 2>&1 | tee pin.txt
 echo "Done. Paste everything above, and say what looked wrong."

@@ -30,6 +30,7 @@ priv fn escaped(text: str) -> str {
 }
 
 /// What the file says: start this program with these words in the user's own session, once.
+/// Pins stay when the program ends.
 pub fn login_text(words: [str]) -> str {
     assert words.len > 0u64
     assert words.len <= 8u64
@@ -47,6 +48,8 @@ ${list}  </array>
   <true/>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>ProcessType</key>
   <string>Interactive</string>
 </dict>

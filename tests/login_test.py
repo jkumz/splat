@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as home:
             path = subprocess.run([check, home, *words], capture_output=True, text=True, check=True).stdout.strip()
         assert [str(p) for p in folder.iterdir()] == [path], list(folder.iterdir())
         got = plistlib.loads(pathlib.Path(path).read_bytes())
-        assert got == {"Label": "shot.hotkey", "ProgramArguments": words, "RunAtLoad": True,
+        assert got == {"Label": "shot.hotkey", "ProgramArguments": words, "RunAtLoad": True, "AbandonProcessGroup": True,
                        "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive"}, got
     for _ in range(2):
         subprocess.run([check, home], check=True)

@@ -38,8 +38,8 @@ Design reviews are in `docs/reviews`.
 ## macOS
 For Apple silicon, macOS 15 or later. It was run on one Mac, an M3 Pro with macOS 26.
 
-- `shot` stays in the background and waits for Cmd+Shift+X, or for the key after `--hotkey`. `shot login` starts it at every login, `shot login --off` ends that. Stock Flameshot takes the same key, so end it first or choose another.
-- macOS asks once whether the program may see the screen. A program without a certificate is known by its content, so each new build has to be allowed again.
+- `shot` stays in the background and waits for Cmd+Shift+X, or for the key after `--hotkey`. `tools/mac/install.sh [KEY]` makes `~/Applications/Shot.app` and starts it now and at every login, `uninstall.sh` takes all of it away. Stock Flameshot takes the same key, so quit it first or choose another.
+- macOS asks at the first capture whether Shot may see the screen. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
 - In the selector, Cmd does what Ctrl does on Linux. Accents work as in any program. For pins see `shot --help`.
 - Missing: Chinese and Japanese input, coloured emoji, a settings file, a tray icon, and one selection over several displays.
 
@@ -51,7 +51,7 @@ Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts 
 | Selecting | 13 to 14 |
 | With two long lines | 18 |
 | With text | 20, before the last saving |
-| Two small pins | 9.4 to 11.0 |
+| Two small pins, and after a menu, a copy and a save | 9 to 15, and 17.8 |
 | Stock Flameshot 13.3.0, waiting | 199, and 267 after 3.5 days |
 
 `tools/mac/build.sh shot_mac OUT` builds it on Linux; `tools/mac/*.sh` test it on a Mac with somebody at the keyboard.

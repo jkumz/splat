@@ -1,0 +1,69 @@
+"""tools/mac/install.sh and uninstall.sh with stand-ins for Apple's commands. No Mac needed, and
+it says nothing about whether macOS likes the result. Usage: install_test.py LOGIN_CHECK"""
+import os, pathlib, plistlib, shutil, subprocess, sys, tempfile
+
+check = os.path.abspath(sys.argv[1])
+tools = pathlib.Path(__file__).resolve().parent.parent / "tools/mac"
+STAND_INS = {
+    "codesign": 'exit 0', "tccutil": 'exit 0', "pkill": 'exit 1', "sleep": 'exit 0',
+    "pgrep": '[ -e "$STATE/flameshot" ]', "shasum": 'sha1sum "$@"',
+    "launchctl": '''case "$1" in
+bootout) [ -e "$STATE/runs" ] && rm "$STATE/runs" ;;
+bootstrap) [ -e "$STATE/late" ] && { rm "$STATE/late"; exit 5; }; [ -e "$3" ] && touch "$STATE/runs" ;;
+print) [ -e "$STATE/runs" ] && [ ! -e "$STATE/taken" ] && printf '\\tstate = running\\n\\tpid = 42\\n' ;;
+esac''',
+}
+
+with tempfile.TemporaryDirectory(prefix="a b") as base:
+    base = pathlib.Path(base)
+    home, state, bin, pack = (base / n for n in ("home ü", "state", "bin", "pack"))
+    for folder in (home / "Library", state, bin, pack):
+        folder.mkdir(parents=True)
+    for name, body in STAND_INS.items():
+        (bin / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "$STATE/calls"\n{body}\n')
+        (bin / name).chmod(0o755)
+    for name in ("install.sh", "uninstall.sh"):
+        shutil.copy(tools / name, pack)
+
+    def program(note):
+        (pack / "shot").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" "$2" "$3"\n')
+        (pack / "shot").chmod(0o755)
+
+    def run(name, *args):
+        (state / "calls").write_text("")
+        done = subprocess.run([pack / name, *args], capture_output=True, text=True, cwd="/",
+                              env={"PATH": f"{bin}:/usr/bin:/bin", "HOME": str(home), "STATE": str(state)})
+        return done.returncode, done.stdout + done.stderr, (state / "calls").read_text()
+
+    app, agent = home / "Applications/Shot.app", home / "Library/LaunchAgents/shot.hotkey.plist"
+    program("one")
+    (state / "flameshot").touch()
+    code, said, _ = run("install.sh")
+    assert code == 1 and "Flameshot is running" in said and not app.exists(), said
+    (state / "flameshot").unlink()
+    code, said, calls = run("install.sh")
+    assert code == 0 and "waits for Cmd+Shift+X" in said and "tccutil" not in calls, (said, calls)
+    assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.shot"
+    assert plistlib.loads(agent.read_bytes())["ProgramArguments"] == [
+        str(app / "Contents/MacOS/shot"), "--hotkey", "Cmd+Shift+X"]
+    # The same build again keeps the permission, another one asks anew.
+    (state / "late").touch()
+    code, said, calls = run("install.sh", "F13")
+    assert code == 0 and "tccutil" not in calls and "F13" in agent.read_text(), (said, calls)
+    program("two")
+    code, said, calls = run("install.sh")
+    assert code == 0 and "tccutil reset ScreenCapture local.shot" in calls, (said, calls)
+    (state / "taken").touch()
+    code, said, _ = run("install.sh")
+    assert code == 1 and "another program has the hotkey" in said, said
+    (state / "taken").unlink()
+    code, said, _ = run("uninstall.sh")
+    assert code == 0 and not app.exists() and not agent.exists() and not (state / "runs").exists(), said
+    # Somebody else's program with this name stays.
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_text("other")
+    code, said, _ = run("install.sh")
+    assert code == 1 and "belongs to something else" in said, said
+    run("uninstall.sh")
+    assert (app / "Contents/Info.plist").read_text() == "other"
+print("ok")
