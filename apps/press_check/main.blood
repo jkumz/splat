@@ -40,7 +40,12 @@ priv fn show_shelf(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoErr
         let i = shelf.nearest(p)
         let (x, y) = shelf.pixel(i, p)
         assert shelf.find(x, y) == .Some(i)
-        std.sys.Stdio.write_out("${i} ${x} ${y}\n")?
+        // That pixel's own place on the desktop, in thousandths of a point.
+        let a = shelf.part(i, x, y, x + 1i64, y + 1i64)
+        let left = (a.x * 1_000.0).round().to_i64()
+        let low = (a.y * 1_000.0).round().to_i64()
+        let wide = (a.width * 1_000.0).round().to_i64()
+        std.sys.Stdio.write_out("${i} ${x} ${y} ${left} ${low} ${wide}\n")?
     }
 }
 

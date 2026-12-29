@@ -58,6 +58,11 @@ def session(rng, monitors, real):
             lines.append("r 1 %d %d" % inside[0])
             lines.extend(f"k {rng.choice([*range(65, 91), *range(97, 123), 32, 257, 258, 265])} 0"
                          for _ in range(rng.randrange(1, 12)))
+            for _ in range(rng.choice([0, 0, 2, 5])):
+                count = rng.randrange(0, 9)
+                lines.append(f"i {count} {rng.randint(0, count)}")
+                if rng.random() < 0.2:
+                    lines.append(f"k {rng.choice([257, 258, 260, 265, 97])} 0")
             lines.append("k 256 0")
         lines.append("w 600")
         if rng.random() < 0.5 and not real:
@@ -113,6 +118,31 @@ def bare():
     said = play("bare", lines, [(0, 0, 1400, 900)], picture)[0].split()
     assert said[0] == "accept" and said[1] == "1201x601+100+100", said
     assert int(said[-1].removeprefix("kept=")) < 1201 * 601 // 8, said
+
+
+def composed():
+    """Text that an input method composes: shown with a line, kept without, replaced as a whole."""
+    picture = np.random.default_rng(1).integers(0, 256, (400, 600, 3), np.uint8)
+    start = ["m 20 20", "p 1 20 20", "m 40 40", "m 560 300", "r 1 560 300", "w 600", "k 116 0", "p 1 200 100",
+             "r 1 200 100", "k 97 0", "k 98 0", "k 258 0"]
+
+    def end(*lines, keep=False):
+        lines = [*start, *lines, "w 600", "c", *(["k 256 0", "k 257 0"] if keep else [])]
+        said, kept = play("composed", lines, [(0, 0, 600, 400)], picture, [200])
+        return kept if keep else said.split()[2]
+
+    plain = end("i 3 0", "k 259 0", "k 258 0")
+    assert end("i 3 0") != plain, "a line shows what is still composed"
+    assert end("i 3 2") not in (plain, end("i 3 0")), "a thicker one shows the clause"
+    assert end("i 5 2", "c", "i 1 1", "c", "i 3 0", "k 259 0", "k 258 0") == plain, "nothing is left of older ones"
+    assert end("i 5 0", "i 0 0") == end(), "nothing composed is nothing"
+    kept = end("i 3 0", "k 259 0", keep=True)
+    assert kept and kept == end("i 6 3", "i 3 3", keep=True), "the picture never has the lines"
+    assert kept != end(keep=True)
+    click = ["p 1 203 105", "r 1 203 105"]
+    assert end("i 3 0", *click) == end("i 3 0", "k 259 0", *click), "a click ends composing"
+    del start[-3:]
+    assert end("i 3 0", keep=True) != end(keep=True), "a text without a single key press stays"
 
 
 def beside(seed):
@@ -191,6 +221,7 @@ if SHOT:
     print("ok", SEEDS, "sessions like on X11")
 else:
     bare()
+    composed()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         ends = list(pool.map(alone, range(1, SEEDS + 1)))
         list(pool.map(beside, range(1, SEEDS + 1)))

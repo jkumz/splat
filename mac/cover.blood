@@ -116,7 +116,7 @@ pub fn screen_of(number: u32) -> Object needs { System, Shots, Kit, Layers } fai
 
 /// Covers the display with its own picture. Nothing is copied.
 pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
-    needs { System, Shots, Kit, Layers } fails { Error } {
+    needs { System, Shots, Kit, Layers, Inputs } fails { Error } {
     assert a.app.raw != 0u64
     let screen = screen_of(number)?
     let area = Kit.frame(screen)
@@ -127,6 +127,7 @@ pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
         Kit.alloc(panel_class()?), move area, BORDERLESS_NONACTIVATING, BUFFERED, false,
     )
     prepare_window(window)
+    use_text_view(window)?
     let layer = class(c"CALayer")?
     let root = Kit.init(Kit.alloc(layer))
     Kit.set_contents(root, .Some(picture.object))

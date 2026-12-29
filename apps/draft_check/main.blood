@@ -1,0 +1,95 @@
+/// `draft_check STEP...` prints the text after each step, in both encodings, with all places.
+/// A step is `NAME,TEXT,NUMBER...`; the text is in hexadecimal.
+///   reset,UTF8,CARET | insert,UTF16,PLACE,LENGTH | settle | part,,PLACE,LENGTH
+///   mark,UTF16,INNER_FROM,INNER_TO,CLAUSE_FROM,CLAUSE_TO,PLACE,LENGTH
+///   key,,CHANGES,COMMANDS,HANDLED   whose a key is after so many callbacks
+namespace draft_check
+
+priv struct Step { name: str, bytes: Vec<u8>, numbers: [u64; 6] }
+
+priv fn digit(c: u8) -> u8 fails { std.Malformed } {
+    if c >= 48u8 && c <= 57u8 { return c - 48u8 }
+    if c < 97u8 || c > 102u8 { fail std.Malformed { at: 0u64 } }
+    c - 87u8
+}
+
+priv fn read_step(word: str) -> Step fails { std.Malformed, std.Overflow } {
+    let s = Step { name: "", bytes: [], numbers: [0u64; 6] }
+    let from: u64 = 0u64
+    let field: u64 = 0u64
+    for i in 0u64..word.len() + 1u64 {
+        if i < word.len() && word.byte(i) != 44u8 { continue }
+        let part = word[from..i]
+        if field == 0u64 { s.name = part.clone() }
+        else if field == 1u64 {
+            for k in 0u64..part.len() / 2u64 {
+                let high = digit(part.byte(2u64 * k))?
+                s.bytes.push(high << 4u8 | digit(part.byte(2u64 * k + 1u64))?)
+            }
+        } else { s.numbers[field - 2u64] = std.text.parse_u64(part)? }
+        field += 1u64
+        from = i + 1u64
+    }
+    s
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = "."
+    for i in 0u64..bytes.len {
+        let high = (bytes[i] >> 4u8).to_u64()
+        let low = (bytes[i] & 15u8).to_u64()
+        out.push(digits[high..high + 1u64])
+        out.push(digits[low..low + 1u64])
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let d = mac.Draft.new()
+    for word in std.os.args() {
+        let s = read_step(word)?
+        let units: [u16; 8192] = [0u16; 8192]
+        let count = s.bytes.len() / 2u64
+        for i in 0u64..count {
+            units[i] = s.bytes[2u64 * i].to_u16() << 8u16 | s.bytes[2u64 * i + 1u64].to_u16()
+        }
+        let n = s.numbers
+        let said = "yes"
+        if s.name == "reset" { d.reset(s.bytes.view_of(), n[0u64]) }
+        else if s.name == "settle" { d.settle() }
+        else if s.name == "nowhere" { said = "${mac.NOWHERE}" }
+        else if s.name == "key" {
+            let after = d
+            after.changes += n[0u64]
+            after.commands += n[1u64]
+            said = if mac.judge(d, after, n[2u64] == 1u64) == mac.Taken.Free { "free" }
+                else { "kept" }
+        } else if s.name == "part" {
+            said = "none"
+            if d.part_of(n[0u64], n[1u64]) is .Some(p) { said = "${p.from}+${p.to}" }
+        } else {
+            let size = mac.clean_units(mut units[0u64..count])
+            let done = if s.name == "insert" {
+                d.insert(units[0u64..size], n[0u64], n[1u64])
+            } else {
+                d.mark(
+                    units[0u64..size], mac.Part { from: n[0u64], to: n[1u64] },
+                    mac.Part { from: n[2u64], to: n[3u64] }, n[4u64], n[5u64],
+                )
+            }
+            if !done { said = "full" }
+        }
+        let bytes: [u8; 4096] = [0u8; 4096]
+        let w = d.write(mut bytes)
+        std.sys.Stdio.write_out(
+            "${said} ${d.changes} ${d.size} ${d.caret} ${d.from} ${d.to} ",
+        )?
+        std.sys.Stdio.write_out("${d.clause_from} ${d.clause_to} ")?
+        std.sys.Stdio.write_out(
+            "${w.caret} ${w.composing.from} ${w.composing.to} ${w.clause.from} ${w.clause.to} ",
+        )?
+        std.sys.Stdio.write_out("${hex_of(bytes[0u64..w.size])}\n")?
+    }
+}

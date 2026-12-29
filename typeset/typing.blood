@@ -41,6 +41,14 @@ pub fn Typing.reset(mut t: Typing, text: [u8]) {
     assert t.caret <= t.size
 }
 
+/// Moves the caret to a byte that starts a character, or to the end.
+pub fn Typing.stand(mut t: Typing, caret: u64) {
+    assert caret <= t.size
+    assert caret == t.size || (t.bytes[caret] & 0xC0u8) != 0x80u8
+    t.caret = caret
+    t.goal = .None
+}
+
 /// Puts a character at the caret. A full text takes no more. Says if it changed.
 pub fn Typing.insert(mut t: Typing, point: u32) -> bool {
     assert point == 10u32 || point >= 32u32

@@ -114,6 +114,19 @@ pub fn Shelf.pixel(s: Shelf, i: u64, at: Point) -> (i64, i64) {
     (d.left + across, d.top + down)
 }
 
+/// Where pixels of display `i` are on the desktop.
+pub fn Shelf.part(s: Shelf, i: u64, left: i64, top: i64, right: i64, bottom: i64) -> Rect {
+    assert i < s.count
+    assert left <= right && top <= bottom
+    let d = s.stands[i]
+    let scale = d.width.to_f64() / d.area.width
+    Rect {
+        x: d.area.x + (left - d.left).to_f64() / scale,
+        y: d.area.y + (d.height - (bottom - d.top)).to_f64() / scale,
+        width: (right - left).to_f64() / scale, height: (bottom - top).to_f64() / scale,
+    }
+}
+
 /// How many pixels a point has, as the selector takes it.
 pub fn Shelf.scale(s: Shelf, i: u64) -> f64 {
     assert i < s.count

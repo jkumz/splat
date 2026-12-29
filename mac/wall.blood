@@ -19,7 +19,7 @@ pub fn Wall.new() -> Wall {
 
 /// Covers one more display with its picture, not yet visible. Says no if there is no room.
 pub fn Wall.add(mut w: Wall, a: App, number: u32, picture: Surface) -> bool
-    needs { System, Shots, Kit, Layers } fails { Error } {
+    needs { System, Shots, Kit, Layers, Inputs } fails { Error } {
     assert w.covers.len() == w.shelf.count
     let cover = a.freeze(number, picture)?
     if !w.shelf.add(picture.width.to_i64(), picture.height.to_i64(), cover.area) {
@@ -38,6 +38,22 @@ pub fn Wall.pointer(w: Wall) -> (i64, i64) needs { Shots, Panes } fails { Error 
     let (x, y) = w.shelf.pixel(w.shelf.nearest(at), at)
     assert w.shelf.find(x, y) is .Some(_)
     (x, y)
+}
+
+/// Whether a window is one of ours. Others may open over them, such as the emoji palette.
+pub fn Wall.owns(w: Wall, window: Object) -> bool {
+    assert w.covers.len() <= DISPLAYS_MAX
+    for i in 0u64..w.covers.len() { if w.covers[i].window == window { return true } }
+    assert window.raw != 0u64
+    false
+}
+
+/// The window that has the keyboard.
+pub fn Wall.front(w: Wall) -> Object {
+    let on = w.chosen ?? 0u64
+    assert on < w.covers.len()
+    assert w.covers[on].window.raw != 0u64
+    w.covers[on].window
 }
 
 /// All windows at once, the one with the pointer last.

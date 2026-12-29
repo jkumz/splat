@@ -15,6 +15,9 @@ pub struct Writer {
     /// What the picture shows.
     priv size: u32
     priv colour: raster.Colour
+    /// Bytes of the text that an input method still works on, and those of the clause it converts.
+    priv composing: (u64, u64)
+    priv clause: (u64, u64)
     /// Pieces of memory taken for finding the fonts, once.
     taken: u64
 }
@@ -26,7 +29,7 @@ pub fn Writer.new(move family: str) -> Writer {
         open: false, stale: false, touched: false, mark: 0u32,
         size: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
-        taken: 0u64,
+        composing: (0u64, 0u64), clause: (0u64, 0u64), taken: 0u64,
     }
     assert !w.open
     w
@@ -57,6 +60,7 @@ pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step) -> bool
             let y = ((s.session.press.y - at.y).to_f64() / unit).to_i32()
             assert !s.writer.stale
             s.writer.typing.point(x, y, s.writer.typesetter)
+            s.writer.no_composing()
             s.writer.stale = true
         }
         .Paste => { s.wants_paste = true }
@@ -85,6 +89,7 @@ priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
     let old: [u8; 4096] = [0u8; 4096]
     let size = if slot is .Some(_) { s.editor.typed(mut old)? } else { 0u64 }
     s.writer.typing.reset(old[0u64..size])
+    s.writer.no_composing()
     s.writer.open = true
     s.writer.touched = false
     s.writer.stale = true
@@ -122,6 +127,7 @@ priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
             s.writer.mark = 0u32
         }
     }
+    if changed || go is .Some(_) { s.writer.no_composing() }
     if go is .Some(to) {
         s.settle_text()
         s.writer.typing.go(to, s.writer.typesetter)
@@ -163,6 +169,7 @@ pub fn Selector.show_text(mut s: Selector) -> bool
     let left = at.x + (caret.x.to_f64() * unit).round().to_i64()
     let top = at.y + (t.tops[line].to_f64() * unit).round().to_i64()
     s.session.look.writing = .Some(overlay.Writing {
+        line: s.under(s.writer.composing, 1i64), clause: s.under(s.writer.clause, 3i64),
         box: box,
         caret: raster.Rect {
             left: left, top: top, right: left + overlay.scaled(2i64, s.session.scale),
@@ -172,6 +179,55 @@ pub fn Selector.show_text(mut s: Selector) -> bool
     assert s.session.typing
     assert !box.is_empty()
     true
+}
+
+priv fn Writer.no_composing(mut w: Writer) {
+    assert w.composing.0 <= w.composing.1
+    w.composing = (0u64, 0u64)
+    w.clause = (0u64, 0u64)
+}
+
+/// A line under some bytes of the text, if they stand in one line.
+priv fn Selector.under(s: Selector, part: (u64, u64), thickness: i64) -> raster.Rect {
+    let none = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let t = s.writer.typesetter
+    assert part.0 <= part.1
+    assert part.1 < t.carets.len()
+    let from = t.carets[part.0]
+    let to = t.carets[part.1]
+    if part.0 == part.1 || from.line != to.line { return none }
+    let unit = core.text_scale(s.writer.size, s.session.scale)
+    let at = s.editor.written_at()
+    let bottom = at.y + (t.tops[from.line.to_u64() + 1u64].to_f64() * unit).round().to_i64()
+    let left = std.num.min(from.x, to.x).to_f64() * unit
+    let right = std.num.max(from.x, to.x).to_f64() * unit
+    raster.Rect {
+        left: at.x + left.round().to_i64(), right: at.x + right.round().to_i64(),
+        top: bottom - overlay.scaled(thickness, s.session.scale), bottom: bottom,
+    }
+}
+
+/// The text that is being typed, and the byte where its caret is.
+pub fn Selector.written(s: Selector) -> ([u8], u64) from { s } {
+    assert s.writer.open
+    (s.writer.typing.text(), s.writer.typing.caret())
+}
+
+/// Takes the text as an input method left it, with what it still composes and converts.
+pub fn Selector.compose(
+    mut s: Selector, text: [u8], caret: u64, composing: (u64, u64), clause: (u64, u64),
+    now_ms: u64,
+) {
+    assert s.writer.open
+    assert composing.0 <= composing.1 && composing.1 <= text.len
+    assert clause.0 <= clause.1 && clause.1 <= text.len
+    s.writer.typing.reset(text)
+    s.writer.typing.stand(caret)
+    s.writer.composing = composing
+    s.writer.clause = clause
+    s.writer.touched = true
+    s.writer.stale = true
+    s.active_ms = std.num.max(s.active_ms, now_ms)
 }
 
 /// The session stopped typing, so the text becomes an annotation like the others.

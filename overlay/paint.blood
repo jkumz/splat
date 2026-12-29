@@ -213,6 +213,8 @@ priv fn paint_writing(
     let c = look.colour
     let solid = raster.Colour { red: c.red, green: c.green, blue: c.blue, alpha: 255u8 }
     fill(w.caret, solid, area, mut pixels, stride)
+    fill(w.line, solid, area, mut pixels, stride)
+    fill(w.clause, solid, area, mut pixels, stride)
 }
 
 /// The same box as `paint_writing` touches.
@@ -220,6 +222,8 @@ priv fn mark_writing(w: Option<Writing>, scale: f64, mut d: core.Damage) {
     assert scale > 0.0
     let .Some(real) = w else { return }
     assert !real.box.is_empty()
+    // The lines of an input method are inside: below letters, and no lower than their line.
+    assert real.line.is_empty() || real.line.meet(real.box.join(real.caret)) == real.line
     let _ = d.add(grown(real.box.join(real.caret), scaled(3i64, scale) + 1i64))
 }
 

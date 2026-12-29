@@ -17,6 +17,7 @@ pub struct Front {
     priv app: mac.App
     priv wall: mac.Wall
     priv input: mac.Input
+    priv scribe: mac.Scribe
     priv cell: Vec<u8>
     priv plain: Vec<u8>
     priv started_ns: u64
@@ -51,7 +52,8 @@ pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, key: [u8]) -> F
     for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }
     Front {
         inner: move inner, app: app, wall: move wall,
-        input: mac.Input.new(), cell: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8),
+        input: mac.Input.new(), scribe: mac.Scribe.new(),
+        cell: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8),
         plain: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8), started_ns: std.perf.now_ns(),
         shape: .None, clear: .None, trace: Trace.new(),
     }
@@ -69,7 +71,7 @@ pub fn Front.chosen(f: Front) -> u64 {
 /// Runs until the user decides, then removes the window and finishes the picture.
 pub fn Front.run(mut f: Front) -> select.Verdict
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
-        mac.Layout, mac.Pasteboard, core.Original, store.Disk,
+        mac.Layout, mac.Inputs, mac.Pasteboard, core.Original, store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { mac.Error, store.Error } {
     let verdict = select.Verdict.Open
@@ -77,6 +79,7 @@ pub fn Front.run(mut f: Front) -> select.Verdict
     while verdict == select.Verdict.Open {
         let _ = mac.System.alarm(ALIVE_SECONDS)
         let done = f.show()?
+        if done { f.stand_caret() }
         if done && !is_seen {
             f.wall.appear()
             is_seen = true
@@ -201,12 +204,12 @@ priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
     needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes,
-        mac.Layout, mac.Pasteboard, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+        mac.Layout, mac.Inputs, mac.Pasteboard, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         std.Unsafe, std.sys.Env, std.os.Libc } fails { mac.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<mac.Event> = .None
     for _ in 0u64..BATCH_MAX {
-        let .Some(event) = f.app.next(f.wall, mut f.input, wait)? else { break }
+        let .Some(event) = f.app.next(f.wall, mut f.input, mut f.scribe, wait)? else { break }
         wait = 0u64
         if event is .Motion { .. } && !f.inner.is_stroking() {
             moved = .Some(event)
@@ -218,8 +221,12 @@ priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
         }
         let from = mac.uptime_ns()
         if event is .Key { pressed_ns, took_ns, .. } { f.trace.key(pressed_ns, took_ns, from) }
+        f.take_written()
+        // A click ends composing, wherever it goes.
+        if event is .Press { .. } { f.scribe.settle() }
         let verdict = f.handle(event)?
         f.paste()?
+        f.follow_text()?
         f.trace.add(Phase.Handling, from, mac.uptime_ns())
         if verdict != select.Verdict.Open { return verdict }
     }
@@ -237,6 +244,50 @@ priv fn Front.paste(mut f: Front) needs { mac.System, mac.Shots, mac.Kit, mac.Pa
     let size = mac.copied_text(mut text)?
     assert size <= text.len
     if size > 0u64 { f.inner.paste(text[0u64..size], false) }
+}
+
+/// Takes over what the input method wrote since the last event.
+priv fn Front.take_written(mut f: Front) needs { mac.Inputs } {
+    let .Some(d) = f.scribe.news() else { return }
+    if !f.inner.is_writing() { return }
+    let bytes: [u8; 4096] = [0u8; 4096]
+    let w = d.write(mut bytes)
+    assert w.size <= bytes.len
+    f.inner.compose(
+        bytes[0u64..w.size], w.caret, (w.composing.from, w.composing.to),
+        (w.clause.from, w.clause.to), f.now_ms(),
+    )
+}
+
+/// Keeps the input method's text the same as ours, and tells it when typing starts and ends.
+priv fn Front.follow_text(mut f: Front) needs { mac.Shots, mac.Kit, mac.Inputs }
+    fails { mac.Error } {
+    if !f.inner.is_writing() {
+        if f.scribe.is_on() { f.scribe.stop() }
+        return
+    }
+    let (text, caret) = f.inner.written()
+    if !f.scribe.is_on() {
+        f.scribe.start(f.wall.front(), text, caret)?
+        return
+    }
+    let bytes: [u8; 4096] = [0u8; 4096]
+    let w = f.scribe.draft().write(mut bytes)
+    if w.caret == caret && std.bytes.eq(bytes[0u64..w.size], text) { return }
+    f.scribe.settle()
+    f.scribe.reset(text, caret)
+    assert f.scribe.is_on()
+}
+
+/// Tells where the text is composed, for the windows with candidates.
+priv fn Front.stand_caret(mut f: Front) needs { mac.Inputs } {
+    let .Some(w) = f.inner.session.look.writing else { return }
+    if !f.scribe.is_on() { return }
+    let left = if w.line.is_empty() { w.caret.left } else { w.line.left }
+    assert w.caret.top < w.caret.bottom
+    f.scribe.stand(f.wall.shelf.part(
+        f.chosen(), left, w.caret.top, left + 1i64, w.caret.bottom,
+    ))
 }
 
 /// Command is what Control is elsewhere. Both work.
@@ -292,7 +343,7 @@ priv fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
             }
             f.inner.input(rest, false, now)?
         }
-        .Other => select.Verdict.Open,
+        .Other | .Done => select.Verdict.Open,
     }
 }
 

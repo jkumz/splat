@@ -51,6 +51,7 @@ pub shareable extern service Kit {
     fn class(name: std.ffi.CStr) -> Option<Object> = "objc_getClass"
     fn keep(o: Object) -> Object = "objc_retain"
     fn drop(o: Object) = "objc_release"
+    fn lend(o: Object) -> Object = "objc_autorelease"
     fn push() -> u64 = "objc_autoreleasePoolPush"
     fn pop(pool: u64) = "objc_autoreleasePoolPop"
 }

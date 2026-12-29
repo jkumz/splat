@@ -66,4 +66,8 @@ for seed in range(int(sys.argv[2])):
         # A tenth of a point may fall on either side of a pixel's edge.
         assert got[0] == want[0] and abs(got[1] - want[1]) <= 1 and abs(got[2] - want[2]) <= 1, \
             (seed, (x, y), got, want)
+        # Back again: the pixel's place on the desktop, counted from the bottom.
+        place = a + (got[1] - stands[i][0]) * pw / w, b + ph - (got[2] - stands[i][1] + 1) * ph / h, pw / w
+        # Displays have the same scale both ways, but for less than a pixel over the whole height.
+        assert all(abs(g / 1000 - p) < t for g, p, t in zip(got[3:], place, (0.01, 1, 0.01))), (seed, got, place)
 print("ok", sys.argv[2], "desktops,", rooms, "displays without room")

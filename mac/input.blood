@@ -8,6 +8,7 @@ pub const COMMAND_HELD: u64 = 0x10_0000u64
 /// Fingers on a trackpad move the wheel by points. This many make one step of a wheel.
 const POINTS_PER_STEP: f64 = 16.0
 const STEPS_MAX: u64 = 5u64
+const KEY_DOWN: u64 = 10u64
 
 @target(os: "macos")
 pub shareable extern service Hands {
@@ -49,7 +50,11 @@ pub enum Event {
         took_ns: u64,
     }
     Other
+    /// Somebody has it already: the input method, or the system's palette.
+    Done
 }
+
+const SPACE_BAR: u16 = 49u16
 
 pub struct Input {
     /// The part of a wheel step that has not been reported yet.
@@ -61,19 +66,42 @@ pub struct Input {
 
 pub fn Input.new() -> Input { Input { rest: 0.0, composer: Composer.new(), held: .None } }
 
-/// The next event, or nothing after `wait_ms`.
-pub fn App.next(a: App, w: Wall, mut i: Input, wait_ms: u64) -> Option<Event>
-    needs { System, Shots, Kit, Hands, Panes, Layout } fails { Error } {
+/// The next event, or nothing after `wait_ms`. While a text is typed the input method sees keys
+/// first.
+pub fn App.next(a: App, w: Wall, mut i: Input, mut s: Scribe, wait_ms: u64) -> Option<Event>
+    needs { System, Shots, Kit, Hands, Panes, Layout, Inputs } fails { Error } {
     assert wait_ms <= 60_000u64
     let pool = Kit.push()
     defer Kit.pop(pool)
     let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
     let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
-    let event = i.read(w, e)?
+    let foreign = Panes.window_of(e) is .Some(window) && !w.owns(window)
+    let event = if foreign { Event.Other } else if Hands.kind(e) == KEY_DOWN && s.is_on() {
+        a.write(mut i, mut s, e)?
+    } else { i.read(w, e)? }
     // Ours are handled here. AppKit gets the rest, such as changes of the screen.
     if event is .Other { Kit.send_event(a.app, e) }
     assert pool != 0u64
     .Some(event)
+}
+
+/// A key while a text is typed.
+priv fn App.write(a: App, mut i: Input, mut s: Scribe, e: Object) -> Event
+    needs { System, Kit, Hands, Layout, Inputs } fails { Error } {
+    let flags = Hands.flags(e)
+    assert s.is_on()
+    let command = (flags & COMMAND_HELD) != 0u64
+    let control = (flags & CONTROL_HELD) != 0u64
+    if command && control && Hands.key(e) == SPACE_BAR {
+        a.open_palette()
+        return Event.Done
+    }
+    // Command never belongs to an input method. Control does while it is composing.
+    let own = command || control && !s.draft().is_composing()
+    if own || s.is_plain() { s.settle() }
+    else if s.press(e) == Taken.Kept { return Event.Done }
+    assert flags != EVERYTHING
+    i.key_event(e, flags)?
 }
 
 priv fn Input.read(mut i: Input, w: Wall, e: Object) -> Event
@@ -81,7 +109,7 @@ priv fn Input.read(mut i: Input, w: Wall, e: Object) -> Event
     let kind = Hands.kind(e)
     let flags = Hands.flags(e)
     assert w.shelf.count > 0u64
-    if kind == 10u64 { return i.key_event(e, flags)? }
+    if kind == KEY_DOWN { return i.key_event(e, flags)? }
     let mouse = kind >= 1u64 && kind <= 7u64 || kind == 22u64 || kind >= 25u64 && kind <= 27u64
     if !mouse { return Event.Other }
     let (x, y) = i.pixel_of(w, e, kind)

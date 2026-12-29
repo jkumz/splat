@@ -24,8 +24,10 @@ HEADERS = [
     "%s.framework/Versions/%s/Headers/%s.h" % (framework, version, name)
     for framework, version, names in [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
-         "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem"),
-        ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding"),
+         "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem "
+         "NSImage NSTextInputContext NSTextInputClient"),
+        ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding NSObject "
+         "NSDictionary NSUserDefaults NSAttributedString"),
         ("QuartzCore", "A", "CALayer CATransaction"),
         ("ScreenCaptureKit", "A", "SCShareableContent SCStream SCScreenshotManager"),
     ] for name in names.split()]
@@ -90,7 +92,7 @@ def link(sdk, apple):
 
 def selectors(apple):
     """Every method of the headers that we use, and the two methods of every property."""
-    found = {"alloc", "init"}  # NSObject.h is in the runtime's folder
+    found = {"alloc", "init", "isKindOfClass:"}  # NSObject.h is in the runtime's folder
     for path in HEADERS:
         text = fetch(apple, "System/Library/Frameworks/" + path)
         text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)

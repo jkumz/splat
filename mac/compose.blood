@@ -1,8 +1,7 @@
 /// Dead keys: turns a key into the characters it types, with accents typed before their letter.
 ///
 /// AppKit would do this only for a view that takes part in text input. The same table of the
-/// keyboard is open to everybody. Chinese and Japanese need more than a table: they give their
-/// Latin letters here, and words can only be pasted.
+/// keyboard is open to everybody. Chinese and Japanese need more than a table: `scribe.blood`.
 namespace mac
 
 const ACTION_DOWN: u16 = 0u16

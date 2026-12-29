@@ -1,0 +1,248 @@
+/// The text that an input method works on, in its own units: UTF-16, with a caret and the part that
+/// is still being composed.
+///
+/// Input methods ask and change it from inside a key press, so it must be right at once. It has a
+/// fixed size and no pointers, and callbacks copy it in and out whole. Nothing here knows macOS.
+namespace mac
+
+pub const DRAFT_MAX: u64 = 4_096u64
+/// "Nowhere", as macOS writes it in ranges.
+pub const NOWHERE: u64 = 0x7FFF_FFFF_FFFF_FFFFu64
+const NO_LETTER: u16 = 0xFFFDu16
+
+pub struct Draft {
+    pub units: [u16; 4096]
+    pub size: u64
+    pub caret: u64
+    /// Text being composed: `from..to`. Empty if there is none.
+    pub from: u64
+    pub to: u64
+    /// The part of it that is being converted, or empty.
+    pub clause_from: u64
+    pub clause_to: u64
+    /// Grows with every change that an input method makes.
+    pub changes: u64
+    /// Keys that the input method gave back as commands.
+    pub commands: u64
+}
+
+/// A part of a text in units.
+@derive(Copy, Eq)
+pub struct Part { pub from: u64, pub to: u64 }
+
+pub fn Draft.new() -> Draft {
+    assert NOWHERE > DRAFT_MAX
+    Draft {
+        units: [0u16; 4096], size: 0u64, caret: 0u64, from: 0u64, to: 0u64, clause_from: 0u64,
+        clause_to: 0u64, changes: 0u64, commands: 0u64,
+    }
+}
+
+pub fn Draft.is_composing(d: Draft) -> bool {
+    assert d.from <= d.to
+    assert d.to <= d.size
+    d.from < d.to
+}
+
+/// Bytes that a unit takes in UTF-8. Both halves of a pair take two each.
+priv fn bytes_of(unit: u16) -> u64 {
+    if unit < 0x80u16 { return 1u64 }
+    if unit < 0x800u16 || unit >= 0xD800u16 && unit < 0xE000u16 { 2u64 } else { 3u64 }
+}
+
+priv fn bytes_in(units: [u16]) -> u64 {
+    assert units.len <= DRAFT_MAX
+    let total: u64 = 0u64
+    for i in 0u64..units.len { total += bytes_of(units[i]) }
+    assert total <= 3u64 * DRAFT_MAX
+    total
+}
+
+/// Makes units fit for a text: line ends become one kind, signs without a picture go, and halves
+/// of a pair without the other half become the sign for an unknown letter. Gives the new size.
+pub fn clean_units(mut units: [u16]) -> u64 {
+    let to: u64 = 0u64
+    let at: u64 = 0u64
+    while at < units.len {
+        let c = units[at]
+        at += 1u64
+        if c == 13u16 {
+            if at < units.len && units[at] == 10u16 { at += 1u64 }
+            c = 10u16
+        } else if c < 32u16 && c != 10u16 || c >= 127u16 && c < 160u16 { continue }
+        if c >= 0xD800u16 && c < 0xDC00u16 && at < units.len
+            && units[at] >= 0xDC00u16 && units[at] < 0xE000u16 {
+            units[to] = c
+            units[to + 1u64] = units[at]
+            to += 2u64
+            at += 1u64
+            continue
+        }
+        // Apple's numbers for arrows and function keys have no picture either.
+        if c >= 0xF700u16 && c <= 0xF8FFu16 { continue }
+        units[to] = if c >= 0xD800u16 && c < 0xE000u16 { NO_LETTER } else { c }
+        to += 1u64
+    }
+    assert to <= units.len
+    to
+}
+
+/// Moves a place out of the middle of a pair.
+priv fn Draft.snapped(d: Draft, at: u64) -> u64 {
+    assert at <= d.size
+    let inside = at > 0u64 && at < d.size && d.units[at] >= 0xDC00u16 && d.units[at] < 0xE000u16
+    if inside { at - 1u64 } else { at }
+}
+
+/// What new text replaces: the range asked for, else what is being composed, else nothing at the
+/// caret. Ranges may lie outside of the text.
+priv fn Draft.target(d: Draft, place: u64, length: u64) -> Part {
+    if place >= NOWHERE {
+        if d.is_composing() { return Part { from: d.from, to: d.to } }
+        return Part { from: d.caret, to: d.caret }
+    }
+    let from = d.snapped(std.num.min(place, d.size))
+    let to = d.snapped(from + std.num.min(length, d.size - from))
+    assert from <= to
+    Part { from: from, to: to }
+}
+
+/// Puts units in the place of a part. Says if there was room; without it nothing changes.
+priv fn Draft.replace(mut d: Draft, p: Part, units: [u16]) -> bool {
+    assert p.from <= p.to && p.to <= d.size
+    let size = d.size - (p.to - p.from) + units.len
+    if size > DRAFT_MAX { return false }
+    let kept = bytes_in(d.units[0u64..p.from]) + bytes_in(d.units[p.to..d.size])
+    if kept + bytes_in(units) > DRAFT_MAX { return false }
+    let end = p.from + units.len
+    let rest = d.size - p.to
+    if end > p.to {
+        let i = rest
+        while i > 0u64 {
+            i -= 1u64
+            d.units[end + i] = d.units[p.to + i]
+        }
+    } else { for i in 0u64..rest { d.units[end + i] = d.units[p.to + i] } }
+    for i in 0u64..units.len { d.units[p.from + i] = units[i] }
+    d.size = size
+    d.changes += 1u64
+    true
+}
+
+/// Finished text. It ends composing. `units` must be clean.
+pub fn Draft.insert(mut d: Draft, units: [u16], place: u64, length: u64) -> bool {
+    let p = d.target(place, length)
+    if units.len == 0u64 && p.from == p.to {
+        // Some keys bring an empty text, which must not count as a change.
+        d.settle()
+        return true
+    }
+    let done = d.replace(p, units)
+    if done { d.caret = p.from + units.len }
+    d.from = d.caret
+    d.to = d.caret
+    d.clause_from = d.caret
+    d.clause_to = d.caret
+    assert d.caret <= d.size
+    done
+}
+
+/// Text that is still being composed, in the place of the last one. An empty one ends composing.
+/// `inner` is the selection inside of it, `clause` the part being converted.
+pub fn Draft.mark(
+    mut d: Draft, units: [u16], inner: Part, clause: Part, place: u64, length: u64,
+) -> bool {
+    let p = d.target(place, length)
+    if units.len == 0u64 && p.from == p.to {
+        d.settle()
+        return true
+    }
+    if !d.replace(p, units) { return false }
+    d.from = p.from
+    d.to = p.from + units.len
+    d.caret = d.snapped(d.from + std.num.min(inner.to, units.len))
+    d.clause_from = d.snapped(d.from + std.num.min(clause.from, units.len))
+    let clause_end = d.snapped(d.from + std.num.min(clause.to, units.len))
+    d.clause_to = std.num.max(clause_end, d.clause_from)
+    assert d.clause_to <= d.to
+    assert d.caret <= d.to
+    true
+}
+
+/// Takes what is being composed as it stands.
+pub fn Draft.settle(mut d: Draft) {
+    if d.is_composing() { d.changes += 1u64 }
+    d.from = d.caret
+    d.to = d.caret
+    d.clause_from = d.caret
+    d.clause_to = d.caret
+    assert !d.is_composing()
+}
+
+/// The part of a range that the text has. None if they do not meet.
+pub fn Draft.part_of(d: Draft, place: u64, length: u64) -> Option<Part> {
+    if place > d.size { return .None }
+    let end = place + std.num.min(length, d.size - place)
+    assert end <= d.size
+    if end == place && length > 0u64 { return .None }
+    .Some(Part { from: place, to: end })
+}
+
+/// Starts again with a text in UTF-8, which must be right, and a caret between two characters.
+pub fn Draft.reset(mut d: Draft, text: [u8], caret: u64) {
+    assert text.len <= DRAFT_MAX
+    assert caret <= text.len
+    d.size = 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        if at == caret { d.caret = d.size }
+        let next = std.bytes.decode_utf8_at(text, at) catch { _ => assert false }
+        let point: u32 = next.c
+        if point >= 0x1_0000u32 {
+            d.units[d.size] = (0xD800u32 + ((point - 0x1_0000u32) >> 10u32)).to_u16()
+            d.units[d.size + 1u64] = (0xDC00u32 + (point & 0x3FFu32)).to_u16()
+            d.size += 2u64
+        } else {
+            d.units[d.size] = point.to_u16()
+            d.size += 1u64
+        }
+        at += next.len
+    }
+    if caret == text.len { d.caret = d.size }
+    d.from = d.caret
+    d.to = d.caret
+    d.clause_from = d.caret
+    d.clause_to = d.caret
+}
+
+/// The whole text in UTF-8, and the bytes where the places of interest are.
+pub struct Written {
+    pub size: u64
+    pub caret: u64
+    pub composing: Part
+    pub clause: Part
+}
+
+pub fn Draft.write(d: Draft, mut to: [u8; 4096]) -> Written {
+    let w = Written {
+        size: 0u64, caret: 0u64, composing: Part { from: 0u64, to: 0u64 },
+        clause: Part { from: 0u64, to: 0u64 },
+    }
+    let at: u64 = 0u64
+    for _ in 0u64..DRAFT_MAX + 1u64 {
+        if at == d.caret { w.caret = w.size }
+        if at == d.from { w.composing.from = w.size }
+        if at == d.to { w.composing.to = w.size }
+        if at == d.clause_from { w.clause.from = w.size }
+        if at == d.clause_to { w.clause.to = w.size }
+        if at >= d.size { break }
+        let (point, used) = point_from(d.units[0u64..d.size], at)
+        let whole = if point == 0u32 { NO_LETTER.to_u32() } else { point }
+        let count = std.bytes.encode_utf8_at(mut to, w.size, whole) catch { _ => 0u64 }
+        assert count > 0u64
+        w.size += count
+        at += used
+    }
+    assert w.size <= DRAFT_MAX
+    w
+}

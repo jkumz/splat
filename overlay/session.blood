@@ -121,7 +121,14 @@ pub struct Look {
 }
 
 @derive(Copy, Eq)
-pub struct Writing { pub box: raster.Rect, pub caret: raster.Rect }
+pub struct Writing {
+    pub box: raster.Rect
+    pub caret: raster.Rect
+    /// Lines under what an input method is still composing, and under the clause that it converts.
+    /// Both may be empty.
+    pub line: raster.Rect
+    pub clause: raster.Rect
+}
 
 pub struct Session {
     pub look: Look

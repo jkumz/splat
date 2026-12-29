@@ -1,0 +1,6 @@
+/// Test program: the text that an input method works on, without macOS.
+Package {
+    name: "draft_check"
+    entry: "draft_check.main"
+    deps: [Dep { name: "mac", caps: [], allow_ffi: true }]
+}

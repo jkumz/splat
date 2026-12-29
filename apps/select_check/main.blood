@@ -7,6 +7,8 @@ after each row. OUTPUT gets the kept part as red, green, blue, 255. Session line
   s MONITOR PERCENT         its scale, after all monitors
   p BUTTON X Y | r BUTTON X Y | m X Y
   k CODE MODS               ASCII letter, or 256 and up; 1 shift, 2 control
+  i COUNT CLAUSE            an input method composes COUNT letters at the caret, in the place of
+                            the last ones it composed, and converts the first CLAUSE of them
   w MS                      time passes
   c                         everything shown must be what a full repaint shows
 Prints the decision, the selection, and what the windows and the kept part hash to."
@@ -32,6 +34,8 @@ priv struct Front {
     monitors: Vec<raster.Rect>
     now_ms: u64
     parts: u64
+    /// Bytes of the text that the last `i` line wrote.
+    composed: (u64, u64)
 }
 
 /// The numbers of one line.
@@ -221,6 +225,28 @@ priv fn Front.input_of(f: Front, line: Line) -> overlay.Input fails { std.Malfor
     }
 }
 
+/// What an input method does: letters of two bytes in the place of the last ones.
+priv fn Front.compose(mut f: Front, count: u64, clause: u64) {
+    if !f.inner.is_writing() { return }
+    assert clause <= count
+    assert count <= 64u64
+    let out: [u8; 4096] = [0u8; 4096]
+    let (text, caret) = f.inner.written()
+    let old = if f.composed.0 < f.composed.1 { f.composed } else { (caret, caret) }
+    let end = old.0 + 2u64 * count
+    let size = text.len - (old.1 - old.0) + 2u64 * count
+    if size > out.len { return }
+    for i in 0u64..old.0 { out[i] = text[i] }
+    for i in 0u64..count {
+        out[old.0 + 2u64 * i] = 0xC3u8
+        out[old.0 + 2u64 * i + 1u64] = 0xA9u8
+    }
+    for i in old.1..text.len { out[end + i - old.1] = text[i] }
+    f.composed = (old.0, end)
+    let now = f.now_ms
+    f.inner.compose(out[0u64..size], end, (old.0, end), (old.0, old.0 + 2u64 * clause), now)
+}
+
 /// Plays the session from `from` on.
 priv fn Front.play(mut f: Front, text: [u8], from: u64) -> select.Verdict
     needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
@@ -240,7 +266,12 @@ priv fn Front.play(mut f: Front, text: [u8], from: u64) -> select.Verdict
                 std.sys.Stdio.eprintln("line ${count}: parts were not painted")
                 fail std.Malformed { at: count }
             }
+            105u8 => {
+                f.compose(line.n[0u64].to_u64(), line.n[1u64].to_u64())
+                f.show()?
+            }
             _ => {
+                f.composed = (0u64, 0u64)
                 f.now_ms += 1u64
                 let verdict = f.inner.input(f.input_of(line)?, false, f.now_ms)?
                 if verdict != select.Verdict.Open { return verdict }
@@ -323,6 +354,7 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
         sparse: std.Vec.filled<u8>(width * height * 4u64, 0u8),
         plain: std.Vec.filled<u8>(select.PART_SIZE, 0u8), monitors: move kept,
         width: width, height: height, now_ms: 0u64, parts: 0u64,
+        composed: (0u64, 0u64),
     }, at)
 }
 
