@@ -1,0 +1,258 @@
+/// The program that shows all pinned pictures. The first pin starts it and it ends with the last
+/// one. Each picture exists once, as the surface that its window shows.
+namespace shot_mac
+
+const PINS_MAX: u64 = 32u64
+/// All pictures together.
+const PIXELS_MAX: u64 = 67_108_864u64
+/// Without anything to do it sleeps this long. Everything of interest wakes it.
+const SLEEP_MS: u64 = 3_600_000u64
+/// While a capture is about to say "keep".
+const GUEST_WAIT_MS: u64 = 20u64
+/// A picture never grows beyond this, whatever the display.
+const AREA_MAX: u64 = 33_554_432u64
+
+struct Pinned {
+    pane: mac.Pane
+    note: Note
+    spot: mac.Spot
+    scale: f64
+    steps: i64
+    turns: u64
+    /// Where the pointer holds it.
+    hold: Option<mac.Point>
+}
+
+/// A picture that is ready, and the capture that has not decided yet.
+struct Guest { line: mac.Line, pinned: Pinned }
+
+pub struct Board {
+    priv app: mac.App
+    priv glass: mac.Glass
+    priv input: mac.Input
+    priv letter: mac.Letter
+    priv door: Option<mac.Door>
+    priv watch: Option<mac.Watch>
+    priv pins: Vec<Pinned>
+    priv guest: Option<Guest>
+}
+
+/// Runs until the last pin is closed.
+pub fn show_pins()
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys }
+    fails { mac.Error } {
+    let first = mac.line_from(mac.FIRST_GUEST, STEP_MS)?
+    let board = Board {
+        app: mac.App.start()?, glass: mac.Glass.new()?, input: mac.Input.new(),
+        letter: mac.Letter.new(NOTE_SIZE), door: .None, watch: .None,
+        pins: std.Vec.with_capacity<Pinned>(PINS_MAX), guest: .None,
+    }
+    // Without a door our pins still work. Later ones go to whoever has it, or to a new program.
+    board.door = mac.open_door(DOOR, DOOR_LOCK) catch { _ => .None }
+    if board.door is .Some(d) { board.watch = .Some(mac.watch(d.number())?) }
+    board.welcome(move first)
+    while board.pins.len() > 0u64 || board.guest is .Some(_) { board.turn()? }
+    if board.door is .Some(d) { d.close() }
+}
+
+priv fn Board.turn(mut b: Board)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys } fails { mac.Error } {
+    let pool = b.app.open_pool()
+    defer b.app.close_pool(pool)
+    assert b.pins.len() <= PINS_MAX
+    let wait = if b.guest is .Some(_) { GUEST_WAIT_MS } else { SLEEP_MS }
+    if b.app.next_touch(mut b.input, wait)? is .Some(found) {
+        let (window, touch) = found
+        for i in 0u64..b.pins.len() {
+            if b.pins[i].pane.is_in(window) {
+                b.touched(i, touch)
+                break
+            }
+        }
+    }
+    b.hear_guest()
+    if b.guest is .Some(_) { return }
+    let visitor: Option<mac.Line> = .None
+    if b.door is .Some(d) { visitor = d.greet(STEP_MS) }
+    if visitor is .Some(line) { b.welcome(move line) }
+    if b.watch is .Some(w) { w.arm() }
+}
+
+/// The capture has decided, or is gone.
+priv fn Board.hear_guest(mut b: Board)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Local, mac.Start } {
+    let ready = if b.guest is .Some(g) { g.line.is_ready() } else { false }
+    if !ready { return }
+    let .Some(g) = std.mem.take(mut b.guest) else { return }
+    let Guest { line, pinned } = move g
+    let (heard, extra) = b.letter.receive(line, 1u64)
+    if extra is .Some(fd) { mac.close_file(fd) }
+    line.close()
+    assert b.pins.len() < PINS_MAX
+    if heard && b.letter.bytes[0u64] == KEEP {
+        pinned.pane.show()
+        b.pins.push(move pinned)
+    } else { b.glass.close(pinned.pane) }
+    assert b.guest is .None
+}
+
+/// Takes a picture in and says that it is ready. Nobody sees it yet.
+priv fn Board.welcome(mut b: Board, move line: mac.Line)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys } {
+    assert b.guest is .None
+    let (heard, file) = b.letter.receive(line, NOTE_SIZE)
+    let made: Option<Pinned> = .None
+    if heard && file is .Some(fd) {
+        if read_note(b.letter.bytes[0u64..NOTE_SIZE]) is .Some(note) {
+            if b.has_room(note.size) { made = b.make_pin(note, fd) catch { _ => .None } }
+        }
+    }
+    if file is .Some(fd) { mac.close_file(fd) }
+    // The key was in it.
+    b.letter.wipe()
+    let .Some(pinned) = made else {
+        line.close()
+        return
+    }
+    b.letter.bytes[0u64] = READY
+    if b.letter.send(line, 1u64, .None) {
+        b.guest = .Some(Guest { line: move line, pinned: move pinned })
+    } else {
+        b.glass.close(pinned.pane)
+        line.close()
+    }
+}
+
+priv fn Board.has_room(b: Board, size: pin.Size) -> bool {
+    let pixels = size.width * size.height
+    assert size.is_allowed()
+    for i in 0u64..b.pins.len() {
+        pixels += b.pins[i].note.size.width * b.pins[i].note.size.height
+    }
+    assert pixels > 0u64
+    b.pins.len() < PINS_MAX && pixels <= PIXELS_MAX
+}
+
+priv fn Board.make_pin(b: Board, note: Note, file: i32) -> Option<Pinned>
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.os.Libc,
+        std.os.FdAtSys } fails { mac.Error } {
+    let (spot, scale) = mac.spot_of(
+        note.display, note.display_width, note.left, note.top, note.size.width, note.size.height,
+    )?
+    let surface = mac.new_surface(note.size.width, note.size.height, note.display)?
+    // The layer keeps it afterwards, so there is one owner once this is over.
+    defer { surface.drop() }
+    let to = surface.begin_filling()?
+    let good = true
+    provide { store.Disk.File(file) } {
+        fill(surface, to, note.size, b.letter.bytes[32u64..NOTE_SIZE]) catch {
+            _ => { good = false }
+        }
+    }
+    surface.end_filling()?
+    if !good { return .None }
+    assert spot.width > 0.0
+    .Some(Pinned {
+        pane: b.glass.open(surface, spot), note: note, spot: spot, scale: scale, steps: 0i64,
+        turns: 0u64, hold: .None,
+    })
+}
+
+priv fn fill(surface: mac.Surface, to: u64, size: pin.Size, key: [u8])
+    needs { store.Disk, mac.Panes } fails { store.Error } {
+    assert surface.width == size.width
+    assert surface.height == size.height
+    let sealer = store.Sealer.new(key)
+    let page = std.Vec.filled<u8>(store.PAGE_SIZE, 0u8)
+    for tile in 0u64..size.tiles() {
+        sealer.read(tile, mut page.slice_mut(0u64, store.PAGE_SIZE))?
+        // The fourth byte is how solid a pixel is.
+        for i in 0u64..store.PAGE_SIZE / 4u64 { page[i * 4u64 + 3u64] = 255u8 }
+        let area = size.tile_area(tile)
+        let count = (area.right - area.left).to_u64() * 4u64
+        for y in area.top..area.bottom {
+            let from = (y - area.top).to_u64() * pin.TILE * 4u64
+            surface.write(to, area.left.to_u64(), y.to_u64(), page[from..from + count])
+        }
+    }
+    sealer.forget()
+}
+
+priv fn Board.touched(mut b: Board, i: u64, touch: mac.Touch)
+    needs { mac.Shots, mac.Kit, mac.Layers, mac.Panes } {
+    assert i < b.pins.len()
+    let at = b.glass.pointer()
+    match touch {
+        .Press => {
+            b.pins[i].pane.take_keys()
+            b.pins[i].hold = .Some(mac.Point {
+                x: at.x - b.pins[i].spot.x, y: at.y - b.pins[i].spot.y,
+            })
+        }
+        .Drag => if b.pins[i].hold is .Some(h) {
+            b.pins[i].spot.x = at.x - h.x
+            b.pins[i].spot.y = at.y - h.y
+            b.glass.place(b.pins[i].pane, b.pins[i].spot, b.pins[i].turns)
+        },
+        .Release => { b.pins[i].hold = .None }
+        .Wheel { steps } => if steps != 0i64 { b.zoom(i, steps, at) },
+        .Key { place, letter, control } => b.key(i, place, letter, control),
+        .None => {}
+    }
+    assert b.pins.len() <= PINS_MAX
+}
+
+/// The place under the pointer stays where it is.
+priv fn Board.zoom(mut b: Board, i: u64, steps: i64, at: mac.Point)
+    needs { mac.Kit, mac.Layers, mac.Panes } {
+    let p = b.pins[i]
+    assert steps.abs() <= 5i64
+    let most = std.num.max(AREA_MAX, p.note.size.width * p.note.size.height)
+    let next = pin.nearest_steps(p.note.size, p.steps, p.steps + steps, most, pin.SIDE_MAX)
+    if next == p.steps { return }
+    b.pins[i].steps = next
+    let old = b.pins[i].spot
+    b.pins[i].fit()
+    let new = b.pins[i].spot
+    b.pins[i].spot.x = at.x - (at.x - old.x) * new.width / old.width
+    b.pins[i].spot.y = at.y - (at.y - old.y) * new.height / old.height
+    assert new.width > 0.0
+    b.glass.place(b.pins[i].pane, b.pins[i].spot, b.pins[i].turns)
+}
+
+/// Sets the size from the steps and the turns. The lower left corner stays.
+priv fn Pinned.fit(mut p: Pinned) {
+    let size = pin.sized(p.note.size, p.steps).turned(p.turns)
+    assert p.scale > 0.0
+    p.spot.width = size.width.to_f64() / p.scale
+    p.spot.height = size.height.to_f64() / p.scale
+    assert p.spot.height > 0.0
+}
+
+priv fn Board.key(mut b: Board, i: u64, place: u16, letter: u32, control: bool)
+    needs { mac.Shots, mac.Kit, mac.Layers, mac.Panes } {
+    assert i < b.pins.len()
+    // Escape, or Command with Q or W.
+    if place == 53u16 || control && (letter == 113u32 || letter == 119u32) {
+        let gone = b.pins.remove(i) catch { _ => return }
+        b.glass.close(gone.pane)
+        return
+    }
+    if control { return }
+    // R turns to the right, L to the left. The middle stays.
+    if letter == 114u32 || letter == 108u32 {
+        let old = b.pins[i].spot
+        b.pins[i].turns = (b.pins[i].turns + (if letter == 114u32 { 1u64 } else { 3u64 })) % 4u64
+        b.pins[i].fit()
+        b.pins[i].spot.x += (old.width - b.pins[i].spot.width) / 2.0
+        b.pins[i].spot.y += (old.height - b.pins[i].spot.height) / 2.0
+        b.glass.place(b.pins[i].pane, b.pins[i].spot, b.pins[i].turns)
+        return
+    }
+    if letter >= 48u32 && letter <= 57u32 {
+        b.pins[i].pane.fade(if letter == 48u32 { 10u32 } else { letter - 48u32 })
+    }
+}

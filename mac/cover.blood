@@ -41,6 +41,7 @@ pub shareable extern service Layers {
     @objc("makeKeyWindow") fn take_keys(window: Object)
     @objc("setAcceptsMouseMovedEvents:") fn want_moves(window: Object, yes: bool)
     @indirect fn colour(f: u64, grey: f64, alpha: f64) -> Option<Object>
+    @indirect fn paint(f: u64, red: f64, green: f64, blue: f64, alpha: f64) -> Option<Object>
     @indirect fn space(f: u64, display: u32) -> Option<Object>
     @indirect fn data(f: u64, how: u64, @ptr from: [u8], size: i64) -> Option<Object>
     @indirect fn provider(f: u64, data: Object) -> Option<Object>
@@ -77,7 +78,7 @@ pub struct Cover {
 }
 
 /// The panel class that takes the keyboard. Borderless windows refuse it otherwise.
-priv fn panel_class() -> Object needs { Shots, Layers } fails { Error } {
+pub fn panel_class() -> Object needs { Shots, Layers } fails { Error } {
     let made = Layers.make_class(class(c"NSPanel")?, c"ShotPanel", 0u64)
     if made == 0u64 { fail Error.Memory }
     let added = Layers.add_method(
@@ -90,7 +91,7 @@ priv fn panel_class() -> Object needs { Shots, Layers } fails { Error } {
 }
 
 /// The screen that shows this display.
-priv fn screen_of(number: u32) -> Object needs { System, Shots, Kit, Layers } fails { Error } {
+pub fn screen_of(number: u32) -> Object needs { System, Shots, Kit, Layers } fails { Error } {
     assert number != 0u32
     let screens = Layers.screens(class(c"NSScreen")?)
     let count = Shots.count(screens)

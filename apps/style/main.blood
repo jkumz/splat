@@ -9,6 +9,14 @@ const FILE_SIZE_MAX: u64 = 1u64 << 20u64
 
 priv struct Totals { functions: u64, asserts: u64, problems: u64 }
 
+/// A name that Apple chose may be longer than a line. It has no place to break it.
+priv fn can_break(line: [u8]) -> bool {
+    let at: u64 = 0u64
+    while at < line.len && line[at] == 32u8 { at += 1u64 }
+    assert at <= line.len
+    std.bytes.find_byte(line, at, line.len, 32u8) < line.len
+}
+
 priv fn starts_function(line: [u8]) -> bool {
     assert LINE_MAX > 0u64
     if line.len == 0u64 || line[0u64] == 32u8 { return false }
@@ -54,7 +62,7 @@ priv fn check_file(path: str, text: [u8], mut totals: Totals) needs { std.sys.St
         let end = std.bytes.find_byte(text, at, text.len, 10u8)
         let line = text[at..end]
         number += 1u64
-        if width_of(line) > LINE_MAX {
+        if width_of(line) > LINE_MAX && can_break(line) {
             totals.problems += 1u64
             std.sys.Stdio.eprintln("${path}:${number}: longer than ${LINE_MAX} columns")
         }

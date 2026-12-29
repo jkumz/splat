@@ -95,7 +95,7 @@ priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event
 }
 
 /// Turns the wheel's movement into whole steps, a few at a time.
-priv fn Input.steps(mut i: Input, e: Object) -> i64 needs { Hands } {
+pub fn Input.steps(mut i: Input, e: Object) -> i64 needs { Hands } {
     let moved = Hands.wheel(e)
     if !(moved.abs() < 10_000.0) { return 0i64 }
     if !Hands.is_fine(e) {
@@ -146,7 +146,7 @@ pub fn points_of(units: [u16]) -> (u32, u32) {
     (one, two)
 }
 
-priv fn letters_of(text: Option<Object>) -> (u32, u32) needs { Hands } {
+pub fn letters_of(text: Option<Object>) -> (u32, u32) needs { Hands } {
     let .Some(from) = text else { return (0u32, 0u32) }
     let units: [u16; 4] = [0u16; 4]
     let size = std.num.min(Hands.size(from), 4u64)

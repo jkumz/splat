@@ -4,23 +4,27 @@ namespace shot_mac
 pub const HELP: str = "Take a screenshot on macOS.
 
 usage: shot        [--hotkey KEY]
-       shot gui    [-c] [-p PATH] [-r] [-g] [-d MS]
+       shot gui    [-c] [--pin] [-p PATH] [-r] [-g] [-d MS]
        shot full   [-p PATH] [-r] [-d MS]
-       shot screen [-n NUMBER] [-c] [-p PATH] [-r] [-d MS]
+       shot screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS]
 
   (no command)     stay in the background and start gui with a hotkey
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
                    taken by their place on a US keyboard
-  gui              select on the display under the pointer, draw, then copy or save
+  gui              select on the display under the pointer, draw, then copy, save or pin
   full             every display, each in a file of its own
   screen           one display, by default the one under the pointer
   -n, --number N   which display, counted from 0
   -c, --clipboard  copy the picture
+  --pin            keep the picture on the screen, on top (gui, screen)
   -g, --print-geometry  print the selection as WxH+X+Y (gui)
   -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output (one display only)
   -d, --delay MS   wait this many milliseconds first
   -h, --help       show this text
+
+A pinned picture stays on top. Drag it, zoom with the wheel, R and L turn it, 1 to 9 and 0 set
+how solid it is, Escape closes it.
 
 Pictures keep the display's own colours and carry its colour profile.
 Exit status: 0 done, 1 error, 2 cancelled"
@@ -31,7 +35,11 @@ pub struct Options {
     /// Stay in the background and wait for this.
     pub hotkey: Option<mac.Chord>
     pub gui: bool
+    /// Show pins. Only this program starts itself like that.
+    pub pins: bool
     pub full: bool
+    /// Keep the picture on the screen.
+    pub pin: bool
     pub copy: bool
     pub geometry: bool
     pub number: Option<u64>
@@ -53,8 +61,8 @@ priv fn number_from(text: str, most: u64) -> u64 fails { Usage } {
 
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
-        hotkey: .None, gui: false, full: false, copy: false, geometry: false, number: .None,
-        path: "", raw: false, delay_ms: 0u64, help: false,
+        hotkey: .None, gui: false, pins: false, pin: false, full: false, copy: false,
+        geometry: false, number: .None, path: "", raw: false, delay_ms: 0u64, help: false,
     }
     if args.len() == 0u64 || args[0u64] == "--hotkey" {
         let text = if args.len() == 2u64 { args[1u64] } else { DEFAULT_KEY }
@@ -67,6 +75,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "full" => { o.full = true }
         "gui" => { o.gui = true }
         "screen" => {}
+        "pins" => { o.pins = true }
         "-h" | "--help" => { o.help = true }
         _ => fail Usage.Bad("unknown command ${args[0u64]}"),
     }
@@ -77,6 +86,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         let plain = match name {
             "-r" | "--raw" => { o.raw = true; true }
             "-c" | "--clipboard" => { o.copy = true; true }
+            "--pin" => { o.pin = true; true }
             "-g" | "--print-geometry" => { o.geometry = true; true }
             "-h" | "--help" => { o.help = true; true }
             _ => false,
@@ -94,7 +104,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     }
     if (o.full || o.gui) && o.number is .Some(_) { fail Usage.Bad("-n goes with screen") }
     if o.geometry && !o.gui { fail Usage.Bad("-g goes with gui") }
-    if o.copy && o.full { fail Usage.Bad("-c takes one display, use screen") }
+    if (o.copy || o.pin) && o.full { fail Usage.Bad("-c and --pin take one display, use screen") }
     assert o.delay_ms <= DELAY_MAX
     o
 }

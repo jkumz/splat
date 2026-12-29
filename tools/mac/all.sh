@@ -1,7 +1,8 @@
 #!/bin/bash
-# all.sh: everything that waits for a Mac, one after another, about three minutes.
+# all.sh: everything that waits for a Mac, one after another, about five minutes.
 set -u
 cd "$(dirname "$0")" || exit 1
-./gui.sh
+./text.sh
+./pin.sh
 ./stay.sh
-echo "All done. Paste everything above, or say that it is finished."
+echo "All done. Paste everything above, and send the newest file from ~/shot-mac/pictures."

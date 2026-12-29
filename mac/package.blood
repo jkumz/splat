@@ -39,6 +39,12 @@ Package {
             "pipe", "write", "read", "close", "poll", "memset", "memcpy", "mainScreen", "frame",
             "_NSGetExecutablePath", "_NSGetEnviron", "_NSGetArgv", "setenv", "unsetenv",
             "execv", "posix_spawn", "waitpid",
+            "socket", "socketpair", "bind", "connect", "listen", "accept", "setsockopt", "fcntl",
+            "getpeereid", "getuid", "flock", "unlink", "confstr", "sendmsg", "recvmsg",
+            "posix_spawnattr_*", "posix_spawn_file_actions_*", "window", "mouseLocation",
+            "setFrame:display:", "setBounds:", "setPosition:", "setValue:forKeyPath:",
+            "numberWithDouble:", "setAlphaValue:", "postEvent:atStart:",
+            "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
         ]
         macos: Link { libs: ["objc"] }
     }

@@ -3,9 +3,6 @@ namespace shot
 
 /// The line around the picture.
 const BORDER: i64 = 2i64
-/// A step of the wheel is this many hundredths of the original size.
-const STEP: i64 = 3i64
-const LONGEST_MIN: u64 = 100u64
 /// Window managers move and resize what appears. We look after they were quiet for this long, and
 /// ask for our own place at most this many times.
 const SETTLE_MS: u64 = 80u64
@@ -123,47 +120,19 @@ pub fn Pin.spoil(mut p: Pin, area: raster.Rect) {
     if !part.is_empty() { p.damage = p.damage.join(part) }
 }
 
-/// The size after `steps` of the wheel, before turning.
-priv fn sized(original: pin.Size, steps: i64) -> pin.Size {
-    let part = 100i64 + STEP * steps
-    assert part > 0i64
-    assert original.is_allowed()
-    pin.Size {
-        width: std.num.max((original.width * part.to_u64() + 50u64) / 100u64, 1u64),
-        height: std.num.max((original.height * part.to_u64() + 50u64) / 100u64, 1u64),
-    }
-}
-
-/// Small pictures may keep their own size, but nothing gets smaller than LONGEST_MIN.
-priv fn fits(original: pin.Size, steps: i64, area_max: u64) -> bool {
-    assert area_max > 0u64
-    if steps == 0i64 { return true }
-    if 100i64 + STEP * steps <= 0i64 { return false }
-    let s = sized(original, steps)
-    let longest = std.num.max(s.width, s.height)
-    assert longest > 0u64
-    if steps < 0i64 && longest < LONGEST_MIN { return false }
-    let side_max = pin.SIDE_MAX - 2u64 * BORDER.to_u64()
-    if steps > 0i64 && (longest > side_max || s.width * s.height > area_max) { return false }
-    true
-}
-
 /// Zooms by the waiting turns of the wheel, as far as the limits allow, so that the pixel under
 /// the pointer stays there. Says if the size changed.
 pub fn Pin.zoom(mut p: Pin, area_max: u64) -> bool {
-    let wanted = p.steps + p.wheel
-    let back = if p.wheel > 0i64 { -1i64 } else { 1i64 }
     assert p.wheel.abs() <= 1_000i64
-    // Ends at the latest where we are, which fits.
-    for _ in 0u64..1_000u64 {
-        if wanted == p.steps || fits(p.look.original, wanted, area_max) { break }
-        wanted += back
-    }
+    let wanted = pin.nearest_steps(
+        p.look.original, p.steps, p.steps + p.wheel, area_max,
+        pin.SIDE_MAX - 2u64 * BORDER.to_u64(),
+    )
     p.wheel = 0i64
     if wanted == p.steps { return false }
     let old = p.look.shown
     p.steps = wanted
-    p.look.shown = sized(p.look.original, wanted).turned(p.look.turns)
+    p.look.shown = pin.sized(p.look.original, wanted).turned(p.look.turns)
     let new = p.look.shown
     p.left = p.anchor[0u64].keep(p.wheel_x, p.left, old.width, new.width)
     p.top = p.anchor[1u64].keep(p.wheel_y, p.top, old.height, new.height)
@@ -176,7 +145,7 @@ pub fn Pin.turn(mut p: Pin, quarters: u64) {
     assert quarters > 0u64
     assert quarters < 4u64
     p.look.turns = (p.look.turns + quarters) % 4u64
-    p.look.shown = sized(p.look.original, p.steps).turned(p.look.turns)
+    p.look.shown = pin.sized(p.look.original, p.steps).turned(p.look.turns)
 }
 
 /// Where an edge goes when `old` pixels become `new` and the point `at` stays.

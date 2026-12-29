@@ -17,8 +17,8 @@ pub enum Failure {
 
 /// Takes the displays one after another, each into its own file.
 priv fn shoot(number: u32, o: Options) -> str
-    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
-        std.sys.Clock }
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Pasteboard, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random }
     fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
     assert number != 0u32
     let surface = mac.capture(number, 1i64)?
@@ -27,14 +27,22 @@ priv fn shoot(number: u32, o: Options) -> str
     let profile = mac.profile_of(number)?
     let from = surface.lock()?
     provide { Frozen(from, surface.stride, surface.width, surface.height) } {
-        provide { Whole } { hand_out(size, profile, wish_of(o, false, false), o)? }
+        provide { Whole } {
+            let note = Note {
+                left: 0u64, top: 0u64, display: number, display_width: size.width,
+                size: pin.Size { width: size.width, height: size.height },
+            }
+            let pinned = o.pin && pin_it(note)
+            if pinned && !has_wish(o) { return "" }
+            hand_out(size, profile, wish_of(o, o.pin && !pinned, false), o)?
+        }
     }
 }
 
 /// Lets the user select and draw on the display under the pointer. Gives what to print.
 priv fn draw(number: u32, o: Options) -> str
     needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Layout, mac.Pasteboard,
+        mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -47,7 +55,7 @@ priv fn draw(number: u32, o: Options) -> str
     let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
     defer { try { std.os.close(move scratch)? } catch { _ => () } }
     let key = std.sys.Random.bytes(store.KEY_SIZE)?
-    let ends = o.raw || o.geometry || o.copy || o.path.len() > 0u64
+    let ends = has_wish(o) || o.pin
     provide {
         Frozen(from, surface.stride, surface.width, surface.height),
         store.Disk.File(scratch.borrow().raw_fd()),
@@ -62,8 +70,11 @@ priv fn draw(number: u32, o: Options) -> str
         let size = Size {
             width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
         }
-        // Pins do not exist here yet, so that button saves.
-        let save = verdict == select.Verdict.Save || verdict == select.Verdict.Pin
+        let to_pin = verdict == select.Verdict.Pin || verdict == select.Verdict.Accept && o.pin
+        let pinned = to_pin && pin_part(f.inner, area, number, surface.width)
+        if pinned && !has_wish(o) { return "" }
+        // A picture that could not be pinned must not be lost.
+        let save = verdict == select.Verdict.Save || to_pin && !pinned
         let wish = wish_of(o, save, verdict == select.Verdict.Copy)
         let path = provide { Edited(f.inner, area.left.to_u64(), area.top.to_u64()) } {
             hand_out(size, profile, wish, o)?
@@ -71,6 +82,19 @@ priv fn draw(number: u32, o: Options) -> str
         if !o.geometry { return path }
         if path.len() > 0u64 { "${f.inner.geometry()}\n${path}" } else { f.inner.geometry() }
     }
+}
+
+priv fn pin_part(s: select.Selector, area: raster.Rect, display: u32, display_width: u64) -> bool
+    needs { core.Original, mac.System, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Random } {
+    let note = Note {
+        left: area.left.to_u64(), top: area.top.to_u64(), size: pin.Size {
+            width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
+        },
+        display: display, display_width: display_width,
+    }
+    assert note.size.width <= display_width
+    provide { Edited(s, note.left, note.top) } { pin_it(note) }
 }
 
 priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
@@ -81,7 +105,7 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 
 priv fn run(o: Options)
     needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Layout, mac.Pasteboard,
+        mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -154,10 +178,15 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Ran
     provide { std.Unsafe } {
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Layout, mac.Pasteboard,
-            mac.Keys, mac.Start, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+        mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
+            mac.Keys, mac.Panes, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         } {
             if o.hotkey is .Some(key) { return stay(key) }
+            if o.pins {
+                let good = true
+                show_pins() catch { _ => { good = false } }
+                return if good { 0u8 } else { 1u8 }
+            }
             run(o) catch {
                 Failure.Permission => return stop(PERMISSION),
                 Failure.Cancelled => return EXIT_CANCELLED,

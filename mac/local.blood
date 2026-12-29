@@ -1,0 +1,384 @@
+/// Local sockets between our own programs, with an open file in a message, and starting the
+/// program that shows the pins.
+///
+/// macOS has no local sockets that keep messages apart, so every message has a fixed size. All
+/// layouts and numbers here are Darwin's, which differ from Linux's in `host`.
+namespace mac
+
+const LOCAL: i32 = 1i32
+const STREAM: i32 = 1i32
+const LEVEL_SOCKET: i32 = 0xFFFFi32
+const NO_PIPE_SIGNAL: i32 = 0x1022i32
+const SEND_TIME: i32 = 0x1005i32
+const RECEIVE_TIME: i32 = 0x1006i32
+const SET_FLAGS: i32 = 2i32
+const CLOSE_ON_EXEC: i32 = 1i32
+const DO_NOT_BLOCK: i32 = 0x80i32
+/// "Bytes were cut off" and "files were cut off".
+const CUT: i32 = 0x30i32
+const LOCK_NOW: i32 = 6i32
+const USER_FOLDER: i32 = 65_537i32
+/// `sun_path` has 104 bytes, and its text ends with a zero.
+const ADDRESS_SIZE: u64 = 106u64
+const NAME_MAX: u64 = 103u64
+/// A session of its own, and no open files but those that are named.
+const SPAWN_FLAGS: i16 = 0x4400i16
+const READ_AND_WRITE: i32 = 2i32
+/// The program for the pins finds its first guest here.
+pub const FIRST_GUEST: i32 = 3i32
+
+@target(os: "macos")
+pub shareable extern service Local {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut both: [i32]) -> i32 = "socketpair"
+    fn bind(fd: i32, @ptr address: [u8], size: u32) -> i32 = "bind"
+    fn connect(fd: i32, @ptr address: [u8], size: u32) -> i32 = "connect"
+    fn listen(fd: i32, waiting: i32) -> i32 = "listen"
+    fn accept(fd: i32, address: u64, size: u64) -> i32 = "accept"
+    fn option(fd: i32, level: i32, name: i32, @ptr value: [u64], size: u32) -> i32 = "setsockopt"
+    fn control(fd: i32, command: i32, ...value: i32) -> i32 = "fcntl"
+    fn peer(fd: i32, mut user: u32, mut group: u32) -> i32 = "getpeereid"
+    fn user() -> u32 = "getuid"
+    fn lock(fd: i32, how: i32) -> i32 = "flock"
+    fn unlink(@ptr path: [u8]) -> i32 = "unlink"
+    fn folder(name: i32, @ptr mut to: [u8], size: std.ffi.CSize) -> u64 = "confstr"
+    fn send(fd: i32, @ptr message: [u64], flags: i32) -> i64 = "sendmsg"
+    fn receive(fd: i32, @ptr mut message: [u64], flags: i32) -> i64 = "recvmsg"
+    fn attributes(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_init"
+    fn set_flags(@ptr mut a: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags"
+    fn drop_attributes(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_destroy"
+    fn actions(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
+    fn give(@ptr mut a: [u64], from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    fn open(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u16) -> i32
+        = "posix_spawn_file_actions_addopen"
+    fn drop_actions(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
+    fn start(@ptr mut pid: [i32], path: u64, @ptr actions: [u64], @ptr attributes: [u64],
+        words: u64, environment: u64) -> i32 = "posix_spawn"
+}
+
+/// A socket or file that closes itself. The number is an ordinary descriptor.
+pub struct Line { priv fd: i32 }
+
+pub fn Line.number(l: Line) -> i32 {
+    assert l.fd >= 0i32
+    l.fd
+}
+
+pub fn Line.close(move l: Line) needs { System } {
+    assert l.fd >= 0i32
+    let _ = System.close(l.fd)
+}
+
+/// Takes over a descriptor that this program was started with, or that came in a message.
+pub fn line_from(fd: i32, wait_ms: u64) -> Line needs { Local, System } fails { Error } {
+    assert fd >= 0i32
+    assert wait_ms > 0u64 && wait_ms <= 60_000u64
+    let time: [u64; 2] = [wait_ms / 1_000u64, wait_ms % 1_000u64 * 1_000u64]
+    let good = Local.control(fd, SET_FLAGS, CLOSE_ON_EXEC) == 0i32
+        && Local.option(fd, LEVEL_SOCKET, NO_PIPE_SIGNAL, [1u64], 4u32) == 0i32
+        && Local.option(fd, LEVEL_SOCKET, SEND_TIME, time, 16u32) == 0i32
+        && Local.option(fd, LEVEL_SOCKET, RECEIVE_TIME, time, 16u32) == 0i32
+    if !good {
+        let _ = System.close(fd)
+        fail Error.Memory
+    }
+    Line { fd: fd }
+}
+
+/// "FOLDER/NAME" with a zero at its end, in the folder that macOS keeps for this user alone.
+/// Gives its length without the zero.
+priv fn private_path(name: str, mut to: [u8]) -> u64 needs { Local } fails { Error } {
+    assert name.len() > 0u64 && name.len() < 32u64
+    assert to.len == NAME_MAX + 1u64
+    let size = Local.folder(USER_FOLDER, mut to, std.ffi.CSize.from_u64(to.len))
+    if size < 2u64 || size - 1u64 + name.len() > NAME_MAX { fail Error.Memory }
+    // The folder's name comes with a slash and a zero.
+    for i in 0u64..name.len() { to[size - 1u64 + i] = name.byte(i) }
+    to[size - 1u64 + name.len()] = 0u8
+    size - 1u64 + name.len()
+}
+
+priv fn address_for(name: str, mut to: [u8]) -> u32 needs { Local } fails { Error } {
+    assert to.len == ADDRESS_SIZE
+    let path: [u8; 104] = [0u8; 104]
+    let size = private_path(name, mut path)?
+    to[0u64] = (size + 3u64).to_u8()
+    to[1u64] = LOCAL.to_u8()
+    for i in 0u64..size + 1u64 { to[2u64 + i] = path[i] }
+    assert size + 3u64 <= ADDRESS_SIZE
+    (size + 3u64).to_u32()
+}
+
+/// Two connected sockets.
+pub fn line_pair(wait_ms: u64) -> (Line, Line) needs { Local, System } fails { Error } {
+    let both: [i32; 2] = [-1i32; 2]
+    if Local.pair(LOCAL, STREAM, 0i32, mut both) != 0i32 { fail Error.Memory }
+    assert both[0u64] >= 0i32 && both[1u64] >= 0i32
+    assert both[0u64] != both[1u64]
+    let one = line_from(both[0u64], wait_ms) catch {
+        e => {
+            let _ = System.close(both[1u64])
+            fail e
+        }
+    }
+    let two = line_from(both[1u64], wait_ms) catch {
+        e => {
+            one.close()
+            fail e
+        }
+    }
+    (move one, move two)
+}
+
+/// Connects to the program behind a name. Gives none if nobody of this user is there.
+pub fn knock(name: str, wait_ms: u64) -> Option<Line> needs { Local, System } fails { Error } {
+    let address: [u8; 106] = [0u8; 106]
+    let size = address_for(name, mut address)?
+    assert size > 3u32
+    let fd = Local.socket(LOCAL, STREAM, 0i32)
+    if fd < 0i32 { fail Error.Memory }
+    let line = line_from(fd, wait_ms)?
+    if Local.connect(fd, address, size) != 0i32 || !is_ours(fd) {
+        line.close()
+        return .None
+    }
+    .Some(move line)
+}
+
+priv fn is_ours(fd: i32) -> bool needs { Local } {
+    let user: u32 = 0xFFFF_FFFFu32
+    let group: u32 = 0xFFFF_FFFFu32
+    assert fd >= 0i32
+    let known = Local.peer(fd, mut user, mut group) == 0i32
+    assert !known || user != 0xFFFF_FFFFu32
+    known && user == Local.user()
+}
+
+/// The place where later captures find this program. The lock ends with the program, however it
+/// ends, so a name that was left over does no harm.
+pub struct Door { priv lock: Line, priv line: Line }
+
+/// Gives none if another program has the name.
+pub fn open_door(name: str, lock_name: str) -> Option<Door>
+    needs { Local, System, std.os.Libc } fails { Error } {
+    assert name != lock_name
+    let path: [u8; 104] = [0u8; 104]
+    let size = private_path(lock_name, mut path)?
+    let file = std.os.open_bytes(
+        std.bytes.to_str(path[0u64..size]) catch { _ => fail Error.Memory },
+        std.os.O_RDWR | std.os.O_CREAT, 384u32,
+    ) catch { _ => fail Error.Memory }
+    let number = file.borrow().raw_fd()
+    if Local.lock(number, LOCK_NOW) != 0i32 {
+        std.os.close(move file) catch { _ => () }
+        return .None
+    }
+    let lock = Line { fd: std.os.into_raw(move file) }
+    let _ = Local.control(number, SET_FLAGS, CLOSE_ON_EXEC)
+    let line = listen_as(name) catch {
+        e => {
+            lock.close()
+            fail e
+        }
+    }
+    assert lock.fd != line.fd
+    .Some(Door { lock: move lock, line: move line })
+}
+
+priv fn listen_as(name: str) -> Line needs { Local, System } fails { Error } {
+    let address: [u8; 106] = [0u8; 106]
+    let size = address_for(name, mut address)?
+    assert size > 3u32
+    let fd = Local.socket(LOCAL, STREAM, 0i32)
+    if fd < 0i32 { fail Error.Memory }
+    let line = line_from(fd, 1_000u64)?
+    // We hold the lock, so whoever made this file is gone.
+    let _ = Local.unlink(address[2u64..ADDRESS_SIZE])
+    if Local.bind(fd, address, size) != 0i32 || Local.listen(fd, 8i32) != 0i32 {
+        line.close()
+        fail Error.Memory
+    }
+    assert line.fd == fd
+    line
+}
+
+pub fn Door.number(d: Door) -> i32 { d.line.number() }
+
+/// The next program that waits, if it belongs to the same user.
+pub fn Door.greet(d: Door, wait_ms: u64) -> Option<Line> needs { Local, System } {
+    assert d.line.fd >= 0i32
+    if !is_ready(d.line.fd) { return .None }
+    let fd = Local.accept(d.line.fd, 0u64, 0u64)
+    if fd < 0i32 { return .None }
+    let line = line_from(fd, wait_ms) catch { _ => return .None }
+    if is_ours(fd) { return .Some(move line) }
+    line.close()
+    .None
+}
+
+pub fn Door.close(move d: Door) needs { System } {
+    assert d.line.fd != d.lock.fd
+    d.line.close()
+    d.lock.close()
+}
+
+/// Something can be read, or the other side is gone.
+priv fn is_ready(fd: i32) -> bool needs { System } {
+    assert fd >= 0i32
+    // `struct pollfd`: the number, then what we want to know, then what happened.
+    let one: [i32; 2] = [fd, 1i32]
+    let count = System.poll(mut one, 1u32, 0i32)
+    assert count <= 1i32
+    count == 1i32
+}
+
+/// Closes a file that came in a message.
+pub fn close_file(fd: i32) needs { System } {
+    assert fd >= 0i32
+    let _ = System.close(fd)
+}
+
+pub fn Line.is_ready(l: Line) -> bool needs { System } { is_ready(l.fd) }
+
+/// Six words of `msghdr` and two of the part list, then the control data: room for one file more
+/// than allowed, to notice it.
+const HEAD_WORDS: u64 = 6u64
+const PART_AT: u64 = 6u64
+const CONTROL_AT: u64 = 8u64
+const LETTER_WORDS: u64 = 11u64
+const CONTROL_SIZE: u64 = 24u64
+
+/// A message with a fixed size, and what the kernel needs to find it.
+pub struct Letter { priv words: Vec<u64>, pub bytes: Vec<u8> }
+
+pub fn Letter.new(size: u64) -> Letter {
+    assert size > 0u64
+    assert size <= 256u64
+    Letter {
+        words: std.Vec.filled<u64>(LETTER_WORDS, 0u64), bytes: std.Vec.filled<u8>(size, 0u8),
+    }
+}
+
+/// Forgets what was in it.
+pub fn Letter.wipe(mut l: Letter) {
+    let count = l.bytes.len()
+    assert count > 0u64
+    let all = l.bytes.slice_mut(0u64, count)
+    std.mem.volatile_zero(mut all)
+    assert l.bytes[count - 1u64] == 0u8
+}
+
+priv fn Letter.prepare(mut l: Letter, size: u64, control_size: u64) needs { System, Start } {
+    let none = std.ffi.CSize.from_u64(0u64)
+    let count = l.bytes.len()
+    assert size > 0u64
+    assert size <= count
+    // `memset` of nothing gives the address back.
+    let bytes = Start.address(mut l.bytes.slice_mut(0u64, count), 0i32, none)
+    let words = System.fill(mut l.words, 0i32, none)
+    l.words[0u64] = 0u64
+    l.words[1u64] = 0u64
+    l.words[2u64] = words + PART_AT * 8u64
+    l.words[3u64] = 1u64
+    l.words[4u64] = if control_size > 0u64 { words + CONTROL_AT * 8u64 } else { 0u64 }
+    l.words[5u64] = control_size
+    l.words[PART_AT] = bytes
+    l.words[PART_AT + 1u64] = size
+}
+
+/// Sends the first `size` bytes, with an open file if there is one. Says if it worked.
+pub fn Letter.send(mut l: Letter, to: Line, size: u64, file: Option<i32>) -> bool
+    needs { Local, System, Start } {
+    l.prepare(size, if file is .Some(_) { 16u64 } else { 0u64 })
+    if file is .Some(fd) {
+        assert fd >= 0i32
+        // `cmsghdr`: its size with the file, the level, the kind, and then the file.
+        l.words[CONTROL_AT] = 16u64 | (LEVEL_SOCKET.to_u64() << 32u64)
+        l.words[CONTROL_AT + 1u64] = 1u64 | (fd.to_u64() << 32u64)
+    }
+    let sent = Local.send(to.fd, l.words.view_of(), 0i32)
+    // Naming the buffers after the call keeps them in place while the kernel reads them.
+    assert l.words.len() == LETTER_WORDS && l.bytes.len() >= size
+    sent == size.to_i64()
+}
+
+/// Reads a message of `size` bytes, and the file that came with it. Gives false if the other side
+/// is gone or the message is not well formed; its files are closed then.
+pub fn Letter.receive(mut l: Letter, from: Line, size: u64) -> (bool, Option<i32>)
+    needs { Local, System, Start } {
+    assert size <= l.bytes.len()
+    let file: Option<i32> = .None
+    let done: u64 = 0u64
+    // A stream may cut a message anywhere.
+    for _ in 0u64..size {
+        l.prepare(size, CONTROL_SIZE)
+        l.words[PART_AT] += done
+        l.words[PART_AT + 1u64] = size - done
+        for i in CONTROL_AT..LETTER_WORDS { l.words[i] = 0u64 }
+        let got = Local.receive(from.fd, mut l.words, 0i32)
+        assert got <= (size - done).to_i64()
+        let good = got > 0i64 && l.take_file(mut file)
+        if !good {
+            if file is .Some(fd) { let _ = System.close(fd) }
+            return (false, .None)
+        }
+        done += got.to_u64()
+        if done == size { break }
+    }
+    assert done == size
+    (true, file)
+}
+
+/// Finds the file in the control data. Says if everything was in order: one file at most in the
+/// whole message, and nothing cut off.
+priv fn Letter.take_file(mut l: Letter, mut file: Option<i32>) -> bool needs { Local, System } {
+    let flags = (l.words[5u64] >> 32u64).to_i32()
+    let used = l.words[5u64] & 0xFFFF_FFFFu64
+    assert used <= CONTROL_SIZE
+    if used < 16u64 { return (flags & CUT) == 0i32 }
+    let size = l.words[CONTROL_AT] & 0xFFFF_FFFFu64
+    let level = l.words[CONTROL_AT] >> 32u64
+    let kind = l.words[CONTROL_AT + 1u64] & 0xFFFF_FFFFu64
+    if level != LEVEL_SOCKET.to_u64() || kind != 1u64 { return false }
+    let one = (l.words[CONTROL_AT + 1u64] >> 32u64).to_i32()
+    let alone = size == 16u64 && file is .None && (flags & CUT) == 0i32
+    if !alone {
+        let _ = System.close(one)
+        for i in 1u64..(std.num.min(size, CONTROL_SIZE) - 12u64) / 4u64 {
+            let word = l.words[CONTROL_AT + 1u64 + (i + 1u64) / 2u64]
+            let half = (word >> (32u64 * ((i + 1u64) % 2u64))) & 0xFFFF_FFFFu64
+            let _ = System.close(half.to_i32())
+        }
+        return false
+    }
+    let _ = Local.control(one, SET_FLAGS, CLOSE_ON_EXEC)
+    file = .Some(one)
+    true
+}
+
+/// Starts this program with one word, in a session of its own, with `guest` as its fourth file.
+pub fn Starter.start_with(mut s: Starter, guest: Line) -> bool needs { Local, Start } {
+    assert s.state[PATH] != 0u64
+    assert guest.fd >= 0i32
+    // Read before `main`: it keeps fewer free pages, which suits a program that mostly waits.
+    let _ = Start.set(c"MallocSpaceEfficient", c"1", 1i32)
+    let attributes: [u64; 1] = [0u64]
+    let actions: [u64; 1] = [0u64]
+    if Local.attributes(mut attributes) != 0i32 { return false }
+    defer { let _ = Local.drop_attributes(mut attributes) }
+    if Local.actions(mut actions) != 0i32 { return false }
+    defer { let _ = Local.drop_actions(mut actions) }
+    let good = Local.set_flags(mut attributes, SPAWN_FLAGS) == 0i32
+        && Local.give(mut actions, guest.fd, FIRST_GUEST) == 0i32
+    for fd in 0i32..3i32 {
+        good = good && Local.open(mut actions, fd, c"/dev/null", READ_AND_WRITE, 0u16) == 0i32
+    }
+    let pid: [i32; 1] = [0i32]
+    good = good && Local.start(
+        mut pid, s.state[PATH], actions, attributes, s.state[WORDS],
+        word_at(Start.environment()),
+    ) == 0i32
+    // Naming the texts here keeps them in place until the kernel has read them.
+    assert s.text.len() > 0u64 && s.words.len() == 3u64
+    good
+}

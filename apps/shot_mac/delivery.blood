@@ -29,6 +29,13 @@ layer Clip(to: mac.Bundle): png.Sink needs { mac.Pasteboard } {
 @derive(Copy)
 pub struct Wish { pub raw: bool, pub copy: bool, pub save: bool }
 
+/// Something else than pinning was asked for.
+pub fn has_wish(o: Options) -> bool {
+    assert !o.pins
+    assert o.hotkey is .None
+    o.raw || o.geometry || o.copy || o.path.len() > 0u64
+}
+
 /// What the options and the user's last button ask for. Saving is what happens otherwise.
 pub fn wish_of(o: Options, save: bool, copy: bool) -> Wish {
     let w = Wish { raw: o.raw, copy: copy || o.copy, save: save || o.path.len() > 0u64 }

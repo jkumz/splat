@@ -1,0 +1,45 @@
+/// Which sizes a pin can have: steps of the wheel, counted from the original size.
+namespace pin
+
+/// A step of the wheel is this many hundredths of the original size.
+const STEP: i64 = 3i64
+const LONGEST_MIN: u64 = 100u64
+
+/// The size after `steps` of the wheel, before turning.
+pub fn sized(original: Size, steps: i64) -> Size {
+    let part = 100i64 + STEP * steps
+    assert part > 0i64
+    assert original.is_allowed()
+    Size {
+        width: std.num.max((original.width * part.to_u64() + 50u64) / 100u64, 1u64),
+        height: std.num.max((original.height * part.to_u64() + 50u64) / 100u64, 1u64),
+    }
+}
+
+/// Small pictures may keep their own size, but nothing gets smaller than LONGEST_MIN.
+pub fn fits(original: Size, steps: i64, area_max: u64, side_max: u64) -> bool {
+    assert area_max > 0u64
+    if steps == 0i64 { return true }
+    if 100i64 + STEP * steps <= 0i64 { return false }
+    let s = sized(original, steps)
+    let longest = std.num.max(s.width, s.height)
+    assert longest > 0u64
+    if steps < 0i64 && longest < LONGEST_MIN { return false }
+    if steps > 0i64 && (longest > side_max || s.width * s.height > area_max) { return false }
+    true
+}
+
+/// The steps nearest to `wanted` that fit, on the way back to `now`, which does.
+pub fn nearest_steps(
+    original: Size, now: i64, wanted: i64, area_max: u64, side_max: u64,
+) -> i64 {
+    let steps = wanted
+    let back = if wanted > now { -1i64 } else { 1i64 }
+    assert (wanted - now).abs() <= 1_000i64
+    for _ in 0u64..1_000u64 {
+        if steps == now || fits(original, steps, area_max, side_max) { break }
+        steps += back
+    }
+    assert steps == now || fits(original, steps, area_max, side_max)
+    steps
+}
