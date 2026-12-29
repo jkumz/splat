@@ -36,7 +36,9 @@ class Desk:
         if rule == "silent": return False
         if rule == "close": raise EOFError
         if rule == "flood":
-            while True: self.link.sendall(message(self.output, 2) * 100)
+            # Large pieces, so that there is always more to read.
+            water = message(self.output, 2) * 40_000
+            while True: self.link.sendall(water)
         self.send(rule(self) if callable(rule) else rule)
         return name in self.rules.get("then", ())
 
