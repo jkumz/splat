@@ -1,0 +1,398 @@
+/// The mouse and the keyboard, as one row of events in the order in which they happened.
+namespace way
+
+const EVENTS_MAX: u64 = 256u64
+/// From here on, movements are joined, so that a slow program does not fall behind.
+const EVENTS_MANY: u64 = 128u64
+/// One step of the wheel, in the units of `axis_value120` and of a finger on a touch pad.
+const WHEEL_STEP: i64 = 120i64
+const FINGER_STEP: i64 = 15i64 * 256i64
+const RATE_MAX: i64 = 100i64
+
+/// Places are pixels of the row of monitors. `state` is what X11 calls it: modifiers in the low
+/// bits and the layout group in bits 13 and 14.
+@derive(Copy, Eq)
+pub enum Event {
+    Motion { x: i64, y: i64, state: u32 }
+    /// 1 left, 2 middle, 3 right, 4 and 5 the wheel up and down.
+    Press { button: u8, x: i64, y: i64, state: u32, time_ms: u32 }
+    Release { button: u8, x: i64, y: i64, state: u32 }
+    Key { code: u8, state: u32 }
+    /// The layout changed: `take_layout` has it.
+    Keyboard
+    /// The windows are gone or no longer fit.
+    Closed
+}
+
+pub struct Hand {
+    seat: u32
+    pointer: u32
+    keyboard: u32
+    shapes: u32
+    shape_device: u32
+    /// The newest layout that nobody took yet, or -1.
+    layout: i32
+    state: u32
+    /// The monitor whose window has the pointer, and the place there in 1/256 of its units.
+    pub inside: Option<u64>
+    x: i64
+    y: i64
+    /// Allows us to set the pointer's shape.
+    serial: u32
+    shape: u32
+    /// What the wheel or a finger moved since the last step, and within this frame.
+    rolled: i64
+    slid: i64
+    had_steps: bool
+    slides: bool
+    /// The key that is held, or 0, and when it acts again.
+    held: u8
+    next_ns: u64
+    rate: i64
+    delay_ms: i64
+    /// Our question whether the compositor keeps up, or 0. Held keys wait for the answer.
+    question: u32
+    events: Vec<Event>
+    first: u64
+    count: u64
+}
+
+pub fn Hand.new() -> Hand {
+    assert EVENTS_MANY < EVENTS_MAX
+    assert WHEEL_STEP > 0i64
+    Hand {
+        seat: 0u32, pointer: 0u32, keyboard: 0u32, shapes: 0u32, shape_device: 0u32,
+        layout: -1i32, state: 0u32, inside: .None, x: 0i64, y: 0i64, serial: 0u32, shape: 0u32,
+        rolled: 0i64, slid: 0i64, had_steps: false, slides: false,
+        held: 0u8, next_ns: 0u64, rate: 25i64, delay_ms: 600i64, question: 0u32,
+        events: std.Vec.filled<Event>(EVENTS_MAX, Event.Closed), first: 0u64, count: 0u64,
+    }
+}
+
+fn Hand.push(mut h: Hand, event: Event) fails { way.Error } {
+    assert h.count <= EVENTS_MAX
+    assert h.first < EVENTS_MAX
+    if h.count >= EVENTS_MANY && event is .Motion { .. } {
+        let last = (h.first + h.count - 1u64) % EVENTS_MAX
+        if h.events[last] is .Motion { .. } {
+            h.events[last] = event
+            return
+        }
+    }
+    // Losing the release of a button would be worse than ending.
+    if h.count == EVENTS_MAX { fail way.Error.Broken }
+    h.events[(h.first + h.count) % EVENTS_MAX] = event
+    h.count += 1u64
+}
+
+priv fn Hand.pop(mut h: Hand) -> Option<Event> {
+    assert h.count <= EVENTS_MAX
+    if h.count == 0u64 { return .None }
+    let event = h.events[h.first]
+    h.first = (h.first + 1u64) % EVENTS_MAX
+    h.count -= 1u64
+    assert h.first < EVENTS_MAX
+    .Some(event)
+}
+
+/// The next thing the user did, waiting at most `wait_ms`. Gives none earlier when the last
+/// picture was shown, so that the next one can follow.
+pub fn Desk.next_event(mut d: Desk, wait_ms: u64) -> Option<Event>
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert wait_ms <= 3_600_000u64
+    let until = std.perf.now_ns() + wait_ms * 1_000_000u64
+    let drawing = d.cover.frame != 0u32
+    if drawing { until = std.num.min(until, d.cover.late_ns()) }
+    loop {
+        if d.hand.pop() is .Some(event) { return .Some(event) }
+        if d.cover.closed { return .Some(Event.Closed) }
+        let holds = d.hand.held != 0u8 && d.hand.rate > 0i64 && d.hand.question == 0u32
+        let end = if holds { std.num.min(until, d.hand.next_ns) } else { until }
+        // Everything that waits comes first: the release of the key may be among it.
+        if d.look(end)? {
+            if drawing && d.cover.frame == 0u32 && d.hand.count == 0u64 { return .None }
+            continue
+        }
+        let now = std.perf.now_ns()
+        if holds && now >= d.hand.next_ns {
+            d.repeat(now)?
+            continue
+        }
+        if now >= until { return .None }
+    }
+}
+
+/// The held key acts once more. A late clock gives one repeat and not many.
+priv fn Desk.repeat(mut d: Desk, now: u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.hand.held != 0u8
+    assert d.hand.rate > 0i64
+    d.hand.next_ns = now + (1_000_000_000i64 / d.hand.rate).to_u64()
+    d.hand.push(Event.Key { code: d.hand.held, state: d.hand.state })?
+    d.hand.question = d.link.make(Kind.Callback)?
+    d.link.begin(1u32, 0u32)?
+    d.link.put(d.hand.question)
+    d.link.finish()
+}
+
+/// The key that was just pressed does not repeat, says the layout.
+pub fn Desk.press_once(mut d: Desk) { d.hand.held = 0u8 }
+
+/// Gives the newest layout's file. The caller must close it.
+pub fn Desk.take_layout(mut d: Desk) -> Option<i32> {
+    let file = d.hand.layout
+    if file < 0i32 { return .None }
+    d.hand.layout = -1i32
+    assert d.hand.layout < 0i32
+    .Some(file)
+}
+
+/// Asks for the mouse and the keyboard of the first seat, once it says that it has them.
+fn Desk.open_hand(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if d.seat.version < 5u32 { fail way.Error.Missing { name: "wl_seat 5" } }
+    assert d.hand.seat == 0u32
+    d.hand.shapes = d.bind(d.shapes, "wp_cursor_shape_manager_v1", 1u32, Kind.Shapes)?
+    d.hand.seat = d.bind(d.seat, "wl_seat", 8u32, Kind.Seat)?
+}
+
+fn Desk.on_seat(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if d.link.event != 0u32 { return }
+    assert d.hand.seat != 0u32
+    let has = d.link.word()?
+    // Asking for something that a seat never had ends the connection.
+    if (has & 1u32) != 0u32 && d.hand.pointer == 0u32 {
+        d.hand.pointer = d.ask_seat(0u32, Kind.Pointer)?
+        if d.hand.shapes != 0u32 {
+            d.hand.shape_device = d.link.make(Kind.Shape)?
+            d.link.begin(d.hand.shapes, 1u32)?
+            d.link.put(d.hand.shape_device)
+            d.link.put(d.hand.pointer)
+            d.link.finish()
+        }
+    }
+    if (has & 2u32) != 0u32 && d.hand.keyboard == 0u32 {
+        d.hand.keyboard = d.ask_seat(1u32, Kind.Keyboard)?
+    }
+    if (has & 1u32) == 0u32 && d.hand.pointer != 0u32 {
+        if d.hand.shape_device != 0u32 { d.destroy(d.hand.shape_device, 0u32)? }
+        d.destroy(d.hand.pointer, 1u32)?
+        d.hand.shape_device = 0u32
+        d.hand.pointer = 0u32
+        d.hand.inside = .None
+    }
+    if (has & 2u32) == 0u32 && d.hand.keyboard != 0u32 {
+        d.destroy(d.hand.keyboard, 0u32)?
+        d.hand.keyboard = 0u32
+        d.hand.held = 0u8
+    }
+}
+
+priv fn Desk.ask_seat(mut d: Desk, request: u32, kind: Kind) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let object = d.link.make(kind)?
+    assert request < 2u32
+    assert object != 0u32
+    d.link.begin(d.hand.seat, request)?
+    d.link.put(object)
+    d.link.finish()
+    object
+}
+
+/// Where the pointer is, in pixels of the row of monitors.
+pub fn Desk.pointer(d: Desk) -> Option<(i64, i64)> {
+    let .Some(i) = d.hand.inside else { return .None }
+    assert i < d.count
+    let p = d.cover.panes[i]
+    assert p.scale > 0i64
+    // Rounded down, also left of the monitor, where a drag may lead.
+    let x = std.i64.div_floor(d.hand.x * p.scale, 120i64 * 256i64)
+    let y = std.i64.div_floor(d.hand.y * p.scale, 120i64 * 256i64)
+    // The last units may end before the last pixels. Who pushes against the edge means those.
+    if d.hand.x >= p.width * 256i64 - 1i64 { x = std.num.max(x, width_of(p.area) - 1i64) }
+    if d.hand.y >= p.height * 256i64 - 1i64 { y = std.num.max(y, height_of(p.area) - 1i64) }
+    .Some((p.area.left + x, p.area.top + y))
+}
+
+fn Desk.on_pointer(mut d: Desk) fails { way.Error } {
+    assert d.hand.pointer != 0u32
+    match d.link.event {
+        0u32 => {
+            d.hand.serial = d.link.word()?
+            let surface = d.link.word()?
+            d.hand.x = d.link.number()?
+            d.hand.y = d.link.number()?
+            d.hand.inside = d.pane_of(surface)
+            // The new window knows no shape yet.
+            d.hand.shape = 0u32
+            d.push_motion()?
+        }
+        1u32 => {}
+        2u32 => {
+            let _ = d.link.word()?
+            d.hand.x = d.link.number()?
+            d.hand.y = d.link.number()?
+            d.push_motion()?
+        }
+        3u32 => d.on_button()?,
+        4u32 => {
+            let _ = d.link.word()?
+            let axis = d.link.word()?
+            let value = d.link.number()?
+            if axis == 0u32 { d.hand.slid += value }
+        }
+        5u32 => d.end_frame()?,
+        6u32 => {
+            let source = d.link.word()?
+            d.hand.slides = source == 1u32 || source == 2u32
+        }
+        7u32 => { d.hand.rolled = 0i64 }
+        // Seats before version 8 count whole steps.
+        8u32 => {
+            let axis = d.link.word()?
+            d.roll(axis, d.link.number()?, WHEEL_STEP)?
+        }
+        9u32 => {
+            let axis = d.link.word()?
+            d.roll(axis, d.link.number()?, 1i64)?
+        }
+        _ => {}
+    }
+    assert d.hand.count <= EVENTS_MAX
+}
+
+priv fn Desk.push_motion(mut d: Desk) fails { way.Error } {
+    let .Some((x, y)) = d.pointer() else { return }
+    assert d.hand.pointer != 0u32
+    assert d.hand.inside is .Some(_)
+    d.hand.push(Event.Motion { x: x, y: y, state: d.hand.state })?
+}
+
+priv fn Desk.on_button(mut d: Desk) fails { way.Error } {
+    let _ = d.link.word()?
+    let time = d.link.word()?
+    let code = d.link.word()?
+    let down = d.link.word()? == 1u32
+    let button = match code { 272u32 => 1u8, 273u32 => 3u8, 274u32 => 2u8, _ => return }
+    let .Some((x, y)) = d.pointer() else { return }
+    let state = d.hand.state
+    assert button > 0u8
+    assert state < 1u32 << 15u32
+    if down {
+        let press = Event.Press { button: button, x: x, y: y, state: state, time_ms: time }
+        return d.hand.push(press)?
+    }
+    d.hand.push(Event.Release { button: button, x: x, y: y, state: state })?
+}
+
+priv fn Desk.roll(mut d: Desk, axis: u32, value: i64, unit: i64) fails { way.Error } {
+    assert unit > 0i64
+    d.hand.had_steps = true
+    if axis != 0u32 { return }
+    if value < -WHEEL_STEP * 64i64 || value > WHEEL_STEP * 64i64 { fail way.Error.Broken }
+    d.add_roll(value * unit, WHEEL_STEP)?
+    assert d.hand.had_steps
+}
+
+/// Turns movement into presses of buttons 4 and 5, as X11 does.
+priv fn Desk.add_roll(mut d: Desk, value: i64, step: i64) fails { way.Error } {
+    assert step > 0i64
+    let turned = value > 0i64 && d.hand.rolled < 0i64 || value < 0i64 && d.hand.rolled > 0i64
+    if turned { d.hand.rolled = 0i64 }
+    // More than this in one frame is no hand.
+    let rolled = d.hand.rolled + std.num.max(std.num.min(value, step * 16i64), -step * 16i64)
+    let .Some((x, y)) = d.pointer() else { return }
+    let state = d.hand.state
+    while rolled >= step || rolled <= -step {
+        let button = if rolled > 0i64 { 5u8 } else { 4u8 }
+        rolled += if rolled > 0i64 { -step } else { step }
+        d.hand.push(Event.Press { button: button, x: x, y: y, state: state, time_ms: 0u32 })?
+        d.hand.push(Event.Release { button: button, x: x, y: y, state: state })?
+    }
+    d.hand.rolled = rolled
+    assert rolled < step && rolled > -step
+}
+
+/// What belongs together has arrived. Movement of a finger counts only here, and only if the
+/// same frame did not tell steps.
+priv fn Desk.end_frame(mut d: Desk) fails { way.Error } {
+    let slid = d.hand.slid
+    let counts = d.hand.slides && !d.hand.had_steps
+    d.hand.slid = 0i64
+    d.hand.had_steps = false
+    if counts && slid != 0i64 { d.add_roll(slid, FINGER_STEP)? }
+    assert d.hand.slid == 0i64
+    assert !d.hand.had_steps
+}
+
+fn Desk.on_keyboard(mut d: Desk) needs { std.os.Libc } fails { way.Error } {
+    assert d.hand.keyboard != 0u32
+    match d.link.event {
+        0u32 => {
+            let format = d.link.word()?
+            d.hand.held = 0u8
+            if d.hand.layout >= 0i32 { host.close(d.hand.layout) }
+            d.hand.layout = -1i32
+            if format != 1u32 { return }
+            d.hand.layout = d.link.take_file()
+            d.hand.push(Event.Keyboard)?
+        }
+        // The keys that `enter` lists were pressed for somebody else.
+        2u32 => { d.hand.held = 0u8 }
+        3u32 => d.on_key()?,
+        4u32 => {
+            let _ = d.link.word()?
+            let pressed = d.link.word()?
+            let latched = d.link.word()?
+            let locked = d.link.word()?
+            let group = d.link.word()? & 3u32
+            d.hand.state = (pressed | latched | locked) & 255u32 | group << 13u32
+        }
+        5u32 => {
+            d.hand.rate = d.link.number()?
+            d.hand.delay_ms = d.link.number()?
+            if d.hand.rate < 0i64 || d.hand.delay_ms < 0i64 { fail way.Error.Broken }
+            d.hand.rate = std.num.min(d.hand.rate, RATE_MAX)
+            d.hand.delay_ms = std.num.max(std.num.min(d.hand.delay_ms, 5_000i64), 100i64)
+        }
+        _ => {}
+    }
+}
+
+priv fn Desk.on_key(mut d: Desk) fails { way.Error } {
+    let _ = d.link.word()?
+    let _ = d.link.word()?
+    let number = d.link.word()?
+    let down = d.link.word()? == 1u32
+    // X11 cannot reach higher ones either.
+    if number > 247u32 { return }
+    let code = (number + 8u32).to_u8()
+    if !down {
+        if d.hand.held == code { d.hand.held = 0u8 }
+        return
+    }
+    d.hand.held = code
+    d.hand.next_ns = std.perf.now_ns() + d.hand.delay_ms.to_u64() * 1_000_000u64
+    assert code >= 8u8
+    assert d.hand.delay_ms >= 100i64
+    d.hand.push(Event.Key { code: code, state: d.hand.state })?
+}
+
+/// Sets the pointer's shape by its number in `wp_cursor_shape_device_v1`.
+pub fn Desk.point(mut d: Desk, shape: u32)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert shape > 0u32
+    assert shape <= 34u32
+    if d.hand.shape_device == 0u32 || d.hand.inside is .None { return }
+    if d.hand.shape == shape { return }
+    d.hand.shape = shape
+    d.link.begin(d.hand.shape_device, 1u32)?
+    d.link.put(d.hand.serial)
+    d.link.put(shape)
+    d.link.finish()
+}
+
+fn Hand.close(mut h: Hand) needs { std.os.Libc } {
+    if h.layout >= 0i32 { host.close(h.layout) }
+    h.layout = -1i32
+    assert h.layout < 0i32
+}

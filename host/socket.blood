@@ -31,6 +31,9 @@ pub shareable extern service Sys {
         = "memfd_create";
     fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, from: i64) -> u64
         = "mmap";
+    fn ftruncate(fd: i32, size: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn pwrite(fd: i32, @ptr bytes: [u8], size: std.ffi.CSize, at: i64) -> i64
+        fails { std.os.Errno } = "pwrite";
     fn munmap(at: u64, size: u64) -> i32 fails { std.os.Errno } = "munmap";
     fn dup3(from: i32, to: i32, flags: i32) -> i32 fails { std.os.Errno } = "dup3";
     fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";

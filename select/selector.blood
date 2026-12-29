@@ -322,11 +322,12 @@ pub fn Selector.render(mut s: Selector, area: raster.Rect, mut pixels: [u8])
     overlay.paint(s.shown, s.session, mut s.tile, area, mut pixels)
 }
 
-/// For systems that show the untouched picture themselves, and darken it around `clear_area`.
+/// For systems that show the untouched picture themselves, and darken it around `clear`,
+/// which is `clear_area` or a little more.
 /// Fills `pixels` like `render`, and gives the smallest part that differs from what is shown then,
 /// or an empty one. `plain` is only room to work in, of the same size.
 pub fn Selector.render_change(
-    mut s: Selector, area: raster.Rect, mut pixels: [u8], mut plain: [u8],
+    mut s: Selector, area: raster.Rect, clear: raster.Rect, mut pixels: [u8], mut plain: [u8],
 ) -> raster.Rect needs { core.Original, store.Disk } fails { store.Error } {
     assert plain.len == pixels.len
     s.render(area, mut pixels)?
@@ -335,7 +336,10 @@ pub fn Selector.render_change(
         let at = (y - area.top).to_u64() * stride
         core.Original.read(area.left.to_u64(), y.to_u64(), mut plain[at..at + stride])
     }
-    overlay.paint_dim(s.shown, area, mut plain)
+    let look = s.shown
+    look.box = clear
+    look.selected = !clear.is_empty()
+    overlay.paint_dim(look, area, mut plain)
     assert stride > 0u64
     changed_part(area, pixels, plain)
 }

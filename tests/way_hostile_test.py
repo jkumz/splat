@@ -1,6 +1,6 @@
 """`shot full` against a compositor of ours that lies, stops, splits and floods.
 Usage: way_hostile_test.py SHOT [SEEDS]"""
-import array, io, mmap, os, random, socket, struct, subprocess, sys, tempfile, threading, time
+import array, io, mmap, os, random, socket, struct, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
@@ -163,14 +163,14 @@ class Desk:
         try: os.ftruncate(file, 1); raise AssertionError("the file can be cut")
         except PermissionError: pass
         extra = message(frame, 0, self.rules.get("turn", 0)) if ready == 3 else message(frame, 1, 1 if self.rules.get("low") else 0)
-        self.send(extra + message(frame, ready, 0, 1, 2)[:8 if ready == 3 else 20])
+        self.send(extra + message(frame, ready, *([] if ready == 3 else [0, 1, 2])))
 
     def row(self, y, code):
         row = bytearray(self.pixels[y * W * 4:(y + 1) * W * 4])
         if code not in (0, 1): row[0::4], row[2::4] = row[2::4], row[0::4]
         return bytes(row)
 
-def play(rules):
+def play(rules, words=("full", "-r"), desk_type=None):
     """Runs `shot` against these rules. Gives its exit status, what it said and its picture."""
     with tempfile.TemporaryDirectory() as folder:
         door = socket.socket(socket.AF_UNIX)
@@ -179,16 +179,18 @@ def play(rules):
         problems = []
         def serve():
             link = door.accept()[0]
-            desk = Desk(link, rules)
+            desk = (desk_type or Desk)(link, rules)
             try: desk.run()
             except (EOFError, ConnectionError, BrokenPipeError): pass
-            except Exception as problem: problems.append(repr(problem))
+            except Exception as problem:
+                problems.append(repr(problem))
+                if "TRACE" in os.environ: traceback.print_exc()
             link.close()
             for file in [*desk.files, *(pool[0] for pool in desk.pools.values())]: os.close(file)
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         begun = time.time()
-        done = subprocess.run([shot, "full", "-r"], capture_output=True, timeout=30,
+        done = subprocess.run([*rules.get("under", ()), shot, *words], capture_output=True, timeout=30,
                               env={"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": folder, "HOME": folder})
         thread.join(5)
         door.close()
@@ -261,11 +263,14 @@ def fuzz(seed):
     assert code == 0 or said.startswith("shot: "), (seed, said)
     return code
 
-with ThreadPoolExecutor(24) as pool:
-    jobs = [(kind, rules, pool.submit(kind, **rules)) for kind, rules in cases()]
-    wrong = [str(job.exception()) for _, _, job in jobs if job.exception()]
-    print(len(jobs), "cases,", len(wrong), "wrong", *wrong[:8], sep="\n")
-    if wrong: sys.exit(1)
-    codes = list(pool.map(fuzz, range(seeds)))
-print(len(codes), "changed streams,", codes.count(0), "of them still gave a picture")
-print("ok")
+def main():
+    with ThreadPoolExecutor(24) as pool:
+        jobs = [(kind, rules, pool.submit(kind, **rules)) for kind, rules in cases()]
+        wrong = [str(job.exception()) for _, _, job in jobs if job.exception()]
+        print(len(jobs), "cases,", len(wrong), "wrong", *wrong[:8], sep="\n")
+        if wrong: sys.exit(1)
+        codes = list(pool.map(fuzz, range(seeds)))
+    print(len(codes), "changed streams,", codes.count(0), "of them still gave a picture")
+    print("ok")
+
+if __name__ == "__main__": main()

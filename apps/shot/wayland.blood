@@ -2,7 +2,7 @@
 namespace shot
 
 /// Connects to the session's compositor, if there is one that answers.
-priv fn join() -> Option<i32>
+pub fn join() -> Option<i32>
     needs { host.Sys, std.os.Libc, std.sys.Env } {
     let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
     let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
@@ -25,9 +25,10 @@ pub fn look_wayland(o: Options) -> Option<(Plan, std.os.Fd)>
     d.open()?
     let wanted = [o.whole; 16]
     if !o.whole {
-        // Wayland does not tell where the pointer is.
-        if o.monitor is .None && d.count > 1u64 { fail Failure.Which { count: d.count } }
-        let one = o.monitor ?? 0u64
+        let one = match o.monitor {
+            .Some(i) => i,
+            .None => if d.count == 1u64 { 0u64 } else { pointed(mut d)? },
+        }
         if one >= d.count { fail Failure.Monitor { count: d.count } }
         wanted[one] = true
     }
@@ -43,6 +44,20 @@ pub fn look_wayland(o: Options) -> Option<(Plan, std.os.Fd)>
     if o.crop is .Some(r) { plan.area = crop(whole, r)? }
     assert !plan.area.is_empty()
     .Some((plan, move file))
+}
+
+/// The monitor with the pointer.
+priv fn pointed(mut d: way.Desk) -> u64
+    needs { host.Sys, std.os.Libc } fails { Failure, way.Error, std.os.Errno } {
+    assert d.count > 1u64
+    let found = d.find_pointer() catch {
+        // Not every desktop offers windows that can ask.
+        way.Error.Missing { .. } => .None,
+        _ => ?
+    }
+    assert (found ?? 0u64) < d.count
+    let .Some(i) = found else { fail Failure.Which { count: d.count } }
+    i
 }
 
 /// The user's region inside of `area`.

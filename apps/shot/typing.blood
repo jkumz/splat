@@ -1,0 +1,69 @@
+/// What the keys mean, the same for X11 and Wayland: both number keys and symbols alike.
+namespace shot
+
+const STATE_SHIFT: u32 = 1u32
+const STATE_CONTROL: u32 = 4u32
+
+pub struct Typist { board: keys.KeyMap, composer: keys.Composer }
+
+pub fn Typist.new(move board: keys.KeyMap) -> Typist {
+    assert STATE_SHIFT != STATE_CONTROL
+    assert STATE_CONTROL != 0u32
+    Typist { board: move board, composer: keys.Composer.new() }
+}
+
+pub fn has_control(state: u32) -> bool { (state & STATE_CONTROL) != 0u32 }
+
+/// What a key means. `None` when it only took back a waiting accent.
+pub fn Typist.press(mut s: Typist, mut inner: select.Selector, code: u8, state: u32)
+    -> Option<overlay.Input> {
+    let key = s.key_of(code, state)
+    let letter = keys.Letter { point: 0u32, mark: 0u32 }
+    if inner.is_typing() {
+        letter = s.composer.type_symbol(s.board.symbol(code, state), state)
+        if key == overlay.Key.Backspace && s.composer.is_waiting() {
+            s.composer.clear()
+            return .None
+        }
+        let types = match key { .Letter(_) | .Other => true, _ => false }
+        if !types { s.composer.clear() }
+    } else { s.composer.clear() }
+    inner.combine(letter.mark)
+    assert letter.mark == 0u32 || letter.point != 0u32
+    assert letter.point <= 0x10_FFFFu32
+    .Some(overlay.Input.Key {
+        key: key, point: letter.point, control: (state & STATE_CONTROL) != 0u32,
+        shift: (state & STATE_SHIFT) != 0u32,
+    })
+}
+
+/// Shortcuts must also work with a layout without Latin letters, so its other groups are tried.
+priv fn Typist.key_of(s: Typist, code: u8, state: u32) -> overlay.Key {
+    let key = key_from(s.board.symbol(code, state))
+    if key != overlay.Key.Other { return key }
+    assert key == overlay.Key.Other
+    for group in 0u64..4u64 {
+        let other = key_from(s.board.symbol_in(code, state, group))
+        if other is .Letter(_) { return other }
+    }
+    key
+}
+
+/// X11 numbers Latin letters like ASCII and the other keys from 0xFF00.
+priv fn key_from(symbol: u32) -> overlay.Key {
+    if symbol >= 97u32 && symbol <= 122u32 { return overlay.Key.Letter(symbol.to_u8()) }
+    if symbol >= 65u32 && symbol <= 90u32 { return overlay.Key.Letter((symbol + 32u32).to_u8()) }
+    match symbol {
+        0xFF1Bu32 => overlay.Key.Escape,
+        0xFF0Du32 | 0xFF8Du32 => overlay.Key.Enter,
+        0xFF51u32 | 0xFF96u32 => overlay.Key.Left,
+        0xFF52u32 | 0xFF97u32 => overlay.Key.Up,
+        0xFF53u32 | 0xFF98u32 => overlay.Key.Right,
+        0xFF54u32 | 0xFF99u32 => overlay.Key.Down,
+        0xFF50u32 | 0xFF95u32 => overlay.Key.Home,
+        0xFF57u32 | 0xFF9Cu32 => overlay.Key.End,
+        0xFFFFu32 | 0xFF9Fu32 => overlay.Key.Delete,
+        0xFF08u32 => overlay.Key.Backspace,
+        _ => overlay.Key.Other,
+    }
+}

@@ -1,0 +1,212 @@
+/// Small pictures on top of a window, one for each square in which something is drawn. Squares
+/// where nothing is drawn have no surface and no memory.
+namespace way
+
+const PATCHES_MAX: u64 = 2_048u64
+const SLOTS_MAX: u64 = 4_160u64
+/// Small squares take less memory along the thin border of a selection.
+const SIDE_WISHED: i64 = 64i64
+pub const PATCH_SIDE_MAX: i64 = 512i64
+const FILE_MAX: u64 = 1u64 << 30u64
+
+@derive(Copy)
+struct Patch {
+    piece: Small
+    /// The slot that is shown, plus one. 0 shows nothing.
+    slot: u32
+}
+
+/// A place in the shared file for one square.
+@derive(Copy)
+struct Slot {
+    buffer: u32
+    side: i64
+    /// The compositor may still read it.
+    busy: bool
+    /// It takes memory.
+    filled: bool
+}
+
+struct Patches {
+    list: Vec<Patch>
+    slots: Vec<Slot>
+    slot_count: u64
+    slot_most: u64
+    /// Of a square, in pixels: a multiple of each monitor's grid.
+    sides: [i64; 16]
+    /// The number of each monitor's first square.
+    starts: [u64; 16]
+    slot_size: u64
+    file: i32
+    pool: u32
+}
+
+fn Patches.new() -> Patches {
+    assert SLOTS_MAX >= PATCHES_MAX * 2u64
+    assert SIDE_WISHED <= PATCH_SIDE_MAX
+    let none = Small { surface: 0u32, joined: 0u32, view: 0u32 }
+    Patches {
+        list: std.Vec.filled<Patch>(PATCHES_MAX, Patch { piece: none, slot: 0u32 }),
+        slots: std.Vec.filled<Slot>(
+            SLOTS_MAX, Slot { buffer: 0u32, side: 0i64, busy: false, filled: false },
+        ),
+        slot_count: 0u64, slot_most: 0u64,
+        sides: [0i64; 16], starts: [0u64; 16], slot_size: 0u64, file: -1i32,
+        pool: 0u32,
+    }
+}
+
+/// Chooses how large the squares are, and makes the file for their pixels. The file takes memory
+/// only where something was drawn.
+fn Desk.begin_patches(mut d: Desk)
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    let wished = SIDE_WISHED
+    let count = d.divide(wished)
+    while count > PATCHES_MAX && wished < PATCH_SIDE_MAX {
+        wished += SIDE_WISHED
+        count = d.divide(wished)
+    }
+    if count > PATCHES_MAX { fail way.Error.Large }
+    let side: i64 = 0i64
+    for i in 0u64..d.count { side = std.num.max(side, d.cover.patches.sides[i]) }
+    if side > PATCH_SIDE_MAX { fail way.Error.Large }
+    d.cover.patches.slot_size = (side * side * 4i64).to_u64()
+    let most = std.num.min(FILE_MAX / d.cover.patches.slot_size, count * 2u64 + 64u64)
+    d.cover.patches.slot_most = std.num.min(most, SLOTS_MAX)
+    let size = d.cover.patches.slot_most * d.cover.patches.slot_size
+    let file = host.sparse_file(size)?
+    d.cover.patches.file = file
+    d.cover.patches.pool = d.make_pool(file, size)?
+    assert size > 0u64
+    assert side > 0i64
+}
+
+/// Lays squares of about this size over all monitors, and counts them.
+priv fn Desk.divide(mut d: Desk, wished: i64) -> u64 {
+    let count: u64 = 0u64
+    assert wished > 0i64
+    for i in 0u64..d.count {
+        let p = d.cover.panes[i]
+        let side = std.num.max(wished / p.grid, 1i64) * p.grid
+        d.cover.patches.sides[i] = side
+        d.cover.patches.starts[i] = count
+        let columns = (width_of(p.area) + side - 1i64) / side
+        let rows = (height_of(p.area) + side - 1i64) / side
+        count += (columns * rows).to_u64()
+    }
+    assert count > 0u64
+    count
+}
+
+pub fn Desk.side(d: Desk, i: u64) -> i64 {
+    assert i < d.count
+    assert d.cover.patches.sides[i] > 0i64
+    d.cover.patches.sides[i]
+}
+
+/// The number of the square with this pixel. Numbers of all monitors are below `PATCHES_MAX`.
+pub fn Desk.patch_at(d: Desk, i: u64, x: i64, y: i64) -> u64 {
+    let p = d.cover.panes[i]
+    let side = d.side(i)
+    assert x >= p.area.left && x < p.area.right
+    assert y >= p.area.top && y < p.area.bottom
+    let columns = (width_of(p.area) + side - 1i64) / side
+    let at = (y - p.area.top) / side * columns + (x - p.area.left) / side
+    d.cover.patches.starts[i] + at.to_u64()
+}
+
+pub fn patches_max() -> u64 { PATCHES_MAX }
+
+/// Shows these pixels, blue first and with their see-through value, on a square. `pixels` has
+/// full rows, also where the square reaches over the monitor's edge.
+pub fn Desk.show_patch(mut d: Desk, i: u64, left: i64, top: i64, pixels: [u8])
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    let side = d.side(i)
+    let at = d.patch_at(i, left, top)
+    assert pixels.len == (side * side * 4i64).to_u64()
+    let p = d.cover.panes[i]
+    let slot = d.free_slot(side)?
+    let from = slot * d.cover.patches.slot_size
+    // A full disk or memory is an error here. Through a mapping it would end the program.
+    host.write_at(d.cover.patches.file, from, pixels)?
+    if d.cover.patches.list[at].piece.surface == 0u32 {
+        let piece = d.join_piece(p.surface)?
+        d.cover.patches.list[at].piece = piece
+        let place = [p.units(left - p.area.left), p.units(top - p.area.top)]
+        d.tell(piece.joined, 1u32, place)?
+        let units = side * 120i64 / p.scale
+        assert units * p.scale == side * 120i64
+        d.tell(piece.view, 2u32, [units, units])?
+    }
+    let surface = d.cover.patches.list[at].piece.surface
+    d.attach(surface, d.cover.patches.slots[slot].buffer)?
+    d.tell(surface, 6u32, [])?
+    d.cover.patches.slots[slot].busy = true
+    d.cover.patches.slots[slot].filled = true
+    d.cover.patches.list[at].slot = slot.to_u32() + 1u32
+    d.cover.panes[i].changed = true
+}
+
+/// Nothing is drawn here any more.
+pub fn Desk.hide_patch(mut d: Desk, i: u64, left: i64, top: i64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let at = d.patch_at(i, left, top)
+    assert at < PATCHES_MAX
+    if d.cover.patches.list[at].slot == 0u32 { return }
+    let surface = d.cover.patches.list[at].piece.surface
+    assert surface != 0u32
+    d.attach(surface, 0u32)?
+    d.tell(surface, 6u32, [])?
+    d.cover.patches.list[at].slot = 0u32
+    d.cover.panes[i].changed = true
+}
+
+/// The first place that the compositor does not read. The low ones are used again and again, so
+/// the file takes no more memory than was needed at once.
+priv fn Desk.free_slot(mut d: Desk, side: i64) -> u64
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let count = d.cover.patches.slot_count
+    assert count <= SLOTS_MAX
+    let at: u64 = 0u64
+    while at < count && d.cover.patches.slots[at].busy { at += 1u64 }
+    // A compositor that gives nothing back would fill the memory.
+    if at == d.cover.patches.slot_most { fail way.Error.Broken }
+    let old = d.cover.patches.slots[at]
+    if old.side == side { return at }
+    // Monitors may have squares of other sizes.
+    if old.buffer != 0u32 { d.destroy(old.buffer, 0u32)? }
+    let wide = side.to_u64()
+    let from = at * d.cover.patches.slot_size
+    let buffer = d.make_buffer(d.cover.patches.pool, from, wide, wide, 0u32)?
+    d.cover.patches.slots[at] = Slot { buffer: buffer, side: side, busy: false, filled: old.filled }
+    d.cover.patches.slot_count = std.num.max(count, at + 1u64)
+    assert buffer != 0u32
+    at
+}
+
+/// Gives back the memory of all pixels that the compositor has read. For moments when nothing
+/// happens: many compositors keep a copy of their own, and then nothing is left with us.
+pub fn Desk.rest(mut d: Desk) needs { host.Sys } {
+    assert d.cover.patches.file >= 0i32
+    assert d.cover.patches.slot_size > 0u64
+    for i in 0u64..d.cover.patches.slot_count {
+        let s = d.cover.patches.slots[i]
+        if s.busy || !s.filled { continue }
+        d.cover.patches.slots[i].filled = false
+        let size = d.cover.patches.slot_size
+        host.free_part(d.cover.patches.file, i * size, size)
+    }
+}
+
+fn Desk.on_release(mut d: Desk) {
+    let object = d.link.object
+    assert object != 0u32
+    if d.link.event != 0u32 { return }
+    for i in 0u64..d.cover.patches.slot_count {
+        if d.cover.patches.slots[i].buffer != object { continue }
+        d.cover.patches.slots[i].busy = false
+        return
+    }
+    // The background was released. We never write into it, so that means nothing.
+    assert d.cover.patches.slot_count <= SLOTS_MAX
+}

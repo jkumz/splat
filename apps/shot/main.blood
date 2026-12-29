@@ -249,17 +249,50 @@ priv fn draw(o: Options) -> str
     needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
-    fails { Failure, files.Error, png.Error, x11.Error, store.Error, std.os.Errno,
+    fails { Failure, files.Error, png.Error, x11.Error, way.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
     assert o.gui
+    if join() is .Some(socket) { return draw_wayland(o, socket)? }
     let (s, desktop, verdict) = interact(o)?
     assert verdict != select.Verdict.Open
-    if std.sys.Env.var("SHOT_STATS") is .Some(_) {
-        std.sys.Stdio.eprintln("allocations=${s.taken_later}")
-    }
+    tell_stats(s.taken_later)
     if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
     provide { core.Packed(desktop.bytes.view_of(), desktop.width) } {
         deliver(s.inner, verdict, o)?
+    }
+}
+
+/// For the tests.
+priv fn tell_stats(taken: u64) needs { std.sys.Env, std.sys.Stdio } {
+    assert taken < 1u64 << 62u64
+    assert EXIT_CANCELLED != 0u8
+    if std.sys.Env.var("SHOT_STATS") is .None { return }
+    std.sys.Stdio.eprintln("allocations=${taken}")
+}
+
+/// The same on Wayland. The windows are gone before the picture is compressed.
+priv fn draw_wayland(o: Options, socket: i32) -> str
+    needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Random }
+    fails { Failure, files.Error, png.Error, way.Error, store.Error, std.os.Errno,
+        std.sys.IoError } {
+    let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
+    defer { try { std.os.close(move scratch)? } catch { _ => () } }
+    assert socket >= 0i32
+    x11.keep_alive(ALIVE_SECONDS)
+    provide { store.Disk.File(scratch.borrow().raw_fd()) } {
+        let (s, sheet) = open_cover(o, socket)?
+        provide { Sheeted(sheet) } {
+            let verdict = s.run()?
+            s.close()
+            host.close(socket)
+            s.finish()?
+            x11.keep_alive(WRITE_SECONDS)
+            tell_stats(s.taken_later)
+            if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
+            deliver(s.inner, verdict, o)?
+        }
     }
 }
 

@@ -157,6 +157,15 @@ pub fn hashed(name: [u8]) -> u32 {
     value
 }
 
+/// The same for a word of ours, without a copy.
+@overflow(wrap)
+pub fn hashed_text(name: str) -> u32 {
+    assert name.len() <= WORD_MAX
+    let value = 0x811C_9DC5u32
+    for i in 0u64..name.len() { value = (value ^ name.byte(i).to_u32()) * 0x0100_0193u32 }
+    value
+}
+
 pub fn Words.hash(w: Words) -> u32 { hashed(w.word[0u64..w.length]) }
 
 priv fn low(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }

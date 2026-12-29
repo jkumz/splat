@@ -12,7 +12,7 @@ Design reviews are in `docs/reviews`.
 | `outline` | Built-in letters and icons, made by `tools/outlines.py` |
 | `typeset` | Finds fonts and turns typed text into outlines, with the system's HarfBuzz |
 | `x11` | X11 login, monitors, capture, covering windows and input |
-| `way` | Wayland connection, monitors, capture by both protocols, and rows of several turned or scaled monitors |
+| `way` | Wayland connection, monitors, capture by both protocols, rows of several turned or scaled monitors, covering windows and input |
 | `host` | Local sockets that carry a file, children and signals |
 | `clip` | Owns the clipboard and serves one picture from an encrypted file |
 | `bus` | D-Bus client: login, calls, replies and signals |

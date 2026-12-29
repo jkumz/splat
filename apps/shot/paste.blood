@@ -110,6 +110,6 @@ priv fn Front.take_piece(mut s: Front) needs { x11.Wire } fails { x11.Error } {
     if p.more > 0u64 { s.link.delete_property(own, place)? }
     s.paste.stage = Stage.Idle
     if p.kind == x11.ATOM_STRING { s.paste.latin = true }
-    s.composer.clear()
+    s.typist.composer.clear()
     s.inner.paste(s.paste.bytes[0u64..s.paste.size], s.paste.latin)
 }

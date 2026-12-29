@@ -10,12 +10,18 @@ rounds = int(sys.argv[6]) if len(sys.argv) > 6 else 12
 sys.path[:0] = [pil, os.path.dirname(os.path.abspath(__file__))]
 import numpy as np
 from PIL import Image
-from xclient import Client
+WAYLAND = "WAYLAND_DISPLAY" in os.environ
+if WAYLAND:
+    from wclient import Client
+else:
+    from xclient import Client
 os.makedirs(work, exist_ok=True)
 for name in os.listdir(work):
     if name.endswith(".png"):
         os.remove(f"{work}/{name}")
-x = Client()
+# DUMP=FOLDER keeps the desktop and what random use shows, WALL=FOLDER shows and wants the same.
+dump, wall = os.environ.get("DUMP"), os.environ.get("WALL")
+x = Client([np.load(f"{wall}/desktop.npy")[..., [2, 1, 0, 0]].tobytes()]) if wall else Client()
 W, H = x.width, x.height
 ESCAPE, ENTER, LEFT, UP, RIGHT, DOWN = 0xFF1B, 0xFF0D, 0xFF51, 0xFF52, 0xFF53, 0xFF54
 BACKSPACE = 0xFF08
@@ -58,6 +64,8 @@ def end(p, code):
     return out
 
 def monitors():
+    if WAYLAND:
+        return [(left, 0, left + one.upright()[0], one.upright()[1]) for left, one in zip(x.lefts, x.monitors)]
     r = subprocess.run(["xrandr", "--listmonitors"], text=True, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     if r.returncode != 0:
@@ -72,12 +80,13 @@ def monitors():
     return found
 
 MONITORS = monitors()
+# MONITOR=INDEX is where the pointer starts.
+first_one = int(os.environ.get("MONITOR", 0))
+MONITORS = MONITORS[first_one:] + MONITORS[:first_one]
 mx, my, mr, mb = MONITORS[0]
-desktop = settled()
 seen = np.zeros((H, W), bool)
 for m in MONITORS:
     seen[m[1]:m[3], m[0]:m[2]] = True
-dimmed = (desktop.astype(np.uint16) * 65 >> 8).astype(np.uint8)
 
 def crop(a, box):
     return a[box[1]:box[3], box[0]:box[2]]
@@ -87,13 +96,21 @@ def load(path):
         assert im.mode == "RGB", im.mode
         return np.asarray(im).copy()
 
-def equal(a, b, what):
+def equal(a, b, what, off=0):
+    """`off` is how much a colour may differ: Wayland's compositor darkens, and rounds in its own way."""
     assert a.shape == b.shape, (what, a.shape, b.shape)
-    bad = np.argwhere((a != b).any(axis=2))
+    bad = np.argwhere((np.abs(a.astype(np.int16) - b) > off).any(axis=2))
     if len(bad):
         Image.fromarray(a).save(f"{work}/bad-a.png")
         Image.fromarray(b).save(f"{work}/bad-b.png")
         raise AssertionError((what, len(bad), "pixels, from", bad.min(0), "to", bad.max(0)))
+
+desktop = settled()
+if wall:
+    # At an odd scale the desktop has no place for the last pixels.
+    kept = (0, 0, W, H) if all(s == 1 for s in x.scales) else (0, 0, W - 2, H - 2)
+    equal(crop(desktop, kept), crop(np.load(f"{wall}/desktop.npy"), kept), "the wall itself")
+dimmed = (desktop.astype(np.uint16) * 65 >> 8).astype(np.uint8)
 
 def check_opening():
     x.move(mx + 5, my + 5)
@@ -104,7 +121,8 @@ def check_opening():
     here = np.zeros((H, W), bool)
     here[my:mb, mx:mr] = True
     here[help_box[1]:help_box[3], help_box[0]:help_box[2]] = False
-    assert (now[here] == dimmed[here]).all(), "the monitor is not dimmed"
+    at = np.argwhere(here & (np.abs(now.astype(np.int16) - dimmed) > WAYLAND).any(axis=2))
+    assert not len(at), ("the monitor is not dimmed", len(at), "pixels, from", at.min(0), "to", at.max(0))
     for m in MONITORS[1:]:
         equal(crop(now, m), crop(desktop, m), "another monitor")
     x.key(ESCAPE)
@@ -122,7 +140,7 @@ def check_selection():
     inner = (box[0] + 8, box[1] + 8, box[2] - 8, box[3] - 40)
     equal(crop(now, inner), crop(desktop, inner), "inside the selection")
     above = (mx, my, mr, box[1] - 10)
-    equal(crop(now, above), crop(dimmed, above), "above the selection")
+    equal(crop(now, above), crop(dimmed, above), "above the selection", WAYLAND)
     x.key(ENTER)
     text = end(p, 0).decode().split("\n")
     assert text[:2] == [f"{box[2] - box[0]}x{box[3] - box[1]}+200+150", out], text
@@ -180,8 +198,9 @@ def check_modes():
         f.write(end(p, 0))
     equal(load(raw), crop(desktop, (mx + 50, my + 60, mx + 150, my + 100)), "-s -r")
     p = start()
-    second = subprocess.run([shot, "gui"], stderr=subprocess.PIPE, timeout=15)
-    assert second.returncode == 3 and b"open already" in second.stderr, second
+    # Without a lock on Wayland yet, a second selector would open there.
+    second = None if WAYLAND else subprocess.run([shot, "gui"], stderr=subprocess.PIPE, timeout=15)
+    assert WAYLAND or second.returncode == 3 and b"open already" in second.stderr, second
     p.kill()
     p.wait()
     wait_for(x.grab, "the input is still held after a crash")
@@ -318,7 +337,7 @@ def check_marks():
 def check_layouts():
     """Shortcuts work in a Russian layout, and after the layout changes while running."""
     def layout(names):
-        subprocess.run(["setxkbmap", names], check=True)
+        x.layout(names) if WAYLAND else subprocess.run(["setxkbmap", names], check=True)
         time.sleep(0.2)
     layout("us,ru")
     x.lock_group(1)
@@ -378,6 +397,12 @@ def check_painting():
         x.sync()
         time.sleep(3.2)
         first = settled()
+        if dump:
+            np.save(f"{dump}/{seed}-{n}.npy", first)
+        if wall:
+            equal(crop(first, kept), crop(np.load(f"{wall}/{seed}-{n}.npy"), kept), f"seed {seed} round {n}: not as on X11", 1)
+        if WAYLAND:
+            continue
         w = x.cover()
         wait_for(x.grab, "a screen locker cannot take the input")
         x.destroy(w)
@@ -391,6 +416,8 @@ def check_painting():
     end(p, 2)
     print("ok random use, seed", seed, "rounds", rounds)
 
+if dump:
+    np.save(f"{dump}/desktop.npy", desktop)
 if rounds > 0:
     check_painting()
 if seed == 1:

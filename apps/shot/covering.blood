@@ -1,0 +1,338 @@
+/// The selector on Wayland. The compositor shows the captured picture and darkens it. We draw
+/// only the pixels that differ from that.
+namespace shot
+
+/// Rows drawn at once: the most that `render` takes for the widest square.
+const BAND: i64 = 64i64
+/// When nothing was drawn for so long, memory is given back.
+const REST_MS: u64 = 200u64
+
+/// The captured picture, read where the compositor put it.
+layer Sheeted(sheet: way.Sheet): core.Original needs { host.Sys } {
+    fn read(left: u64, y: u64, mut pixels: [u8]) {
+        sheet.read(left.to_i64(), y.to_i64(), mut pixels)
+    }
+}
+
+pub struct Cover {
+    priv desk: way.Desk
+    priv typist: Typist
+    priv reader: keys.Reader
+    pub inner: select.Selector
+    priv band: Vec<u8>
+    priv plain: Vec<u8>
+    /// One square's pixels as the compositor wants them.
+    priv square: Vec<u8>
+    /// When something was drawn, until its memory was given back.
+    priv drawn_ms: Option<u64>
+    /// The squares that must be drawn again.
+    priv dirty: Vec<bool>
+    /// The monitor that is darkened, and its part that is not.
+    priv lit: Option<(u64, raster.Rect)>
+    priv started_ns: u64
+    /// Pieces of memory taken when the first picture was complete, and since then outside of
+    /// the start of the text tool. There must be none.
+    priv taken_first: u64
+    pub taken_later: u64
+}
+
+/// Takes the pictures, then covers every monitor with its own.
+fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
+    needs { host.Sys, std.os.Libc, std.sys.Random }
+    fails { Failure, way.Error, std.os.Errno } {
+    assert o.gui
+    let d = way.Desk.new(socket)
+    errdefer d.close()
+    d.open()?
+    d.begin_windows()?
+    let (file, size) = d.capture([true; 16])?
+    // The mapping stays until this program ends.
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let sheet = d.row(host.map(file.borrow().raw_fd(), size)?)?
+    d.show_picture(sheet)?
+    d.wait_pointer()?
+    let monitors: Vec<raster.Rect> = []
+    for i in 0u64..sheet.count { monitors.push(sheet.place(i)) }
+    let first = monitors[0u64]
+    let (x, y) = d.pointer() ?? (first.right / 2i64, first.bottom / 2i64)
+    let start = begin(o, d.text_scale(), move monitors, overlay.Place { x: x, y: y })?
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let whole = raster.Rect { left: 0i64, top: 0i64, right: sheet.width, bottom: sheet.height }
+    let square = (way.PATCH_SIDE_MAX * way.PATCH_SIDE_MAX * 4i64).to_u64()
+    assert (way.PATCH_SIDE_MAX * BAND * 4i64).to_u64() == select.PART_SIZE
+    let cover = Cover {
+        desk: move d, typist: Typist.new(keys.KeyMap.new()), reader: keys.Reader.new(),
+        inner: select.Selector.new(move start, whole, key.view_of()),
+        band: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
+        plain: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
+        square: std.Vec.filled<u8>(square, 0u8),
+        dirty: std.Vec.filled<bool>(way.patches_max(), false),
+        lit: .None, drawn_ms: .None, started_ns: std.perf.now_ns(), taken_first: 0u64,
+        taken_later: 0u64,
+    }
+    (move cover, sheet)
+}
+
+priv fn Cover.now_ms(s: Cover) -> u64 {
+    let now = std.perf.now_ns()
+    assert now >= s.started_ns
+    assert now - s.started_ns < 1u64 << 62u64
+    (now - s.started_ns) / 1_000_000u64
+}
+
+/// Runs until the user decides.
+pub fn Cover.run(mut s: Cover) -> select.Verdict
+    needs { host.Sys, x11.Kernel, core.Original, store.Disk, std.os.FdAtSys, typeset.Dl,
+        typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
+    fails { way.Error, store.Error, std.os.Errno } {
+    let verdict = select.Verdict.Open
+    assert s.lit is .None
+    while verdict == select.Verdict.Open {
+        x11.keep_alive(ALIVE_SECONDS)
+        // While the compositor is still busy with the last picture, more is gathered.
+        let is_ready = s.desk.is_ready()
+        let done = is_ready && s.inner.work(s.now_ms())?
+        if done { s.paint()? }
+        if done && s.taken_first == 0u64 { s.taken_first = std.perf.heap_allocs() }
+        s.desk.point(shape_number(s.inner.cursor()))?
+        let waits = done || !is_ready
+        let most = if s.drawn_ms is .Some(_) { REST_MS } else { WAIT_MS }
+        verdict = s.listen(if waits { s.inner.wait_ms(most) } else { 0u64 })?
+        s.rest()
+        if verdict == select.Verdict.Open && s.inner.is_forgotten(s.now_ms()) {
+            verdict = select.Verdict.Cancel
+        }
+    }
+    assert verdict != select.Verdict.Open
+    verdict
+}
+
+/// Gives memory back once nothing was drawn for a while.
+priv fn Cover.rest(mut s: Cover) needs { host.Sys } {
+    let .Some(since) = s.drawn_ms else { return }
+    let now = s.now_ms()
+    assert now >= since
+    if now - since < REST_MS { return }
+    s.desk.rest()
+    s.drawn_ms = .None
+    assert s.drawn_ms is .None
+}
+
+/// The windows go away with the connection, which the caller closes.
+fn Cover.close(mut s: Cover) needs { std.os.Libc } { s.desk.close() }
+
+/// Completes the edited picture.
+fn Cover.finish(mut s: Cover)
+    needs { x11.Kernel, core.Original, store.Disk }
+    fails { store.Error } {
+    while !s.inner.settle()? { x11.keep_alive(ALIVE_SECONDS) }
+    assert s.taken_first > 0u64
+    assert std.perf.heap_allocs() >= s.taken_first
+    s.taken_later = std.perf.heap_allocs() - s.taken_first - s.inner.font_allocs()
+}
+
+/// Handles what the user did. Movement is skipped when newer movement is waiting, except while
+/// a pencil follows it.
+priv fn Cover.listen(mut s: Cover, wait_ms: u64) -> select.Verdict
+    needs { host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { way.Error, store.Error } {
+    let wait = wait_ms
+    let moved: Option<way.Event> = .None
+    assert wait_ms <= WAIT_MS
+    for _ in 0u64..BATCH_MAX {
+        let .Some(event) = s.desk.next_event(wait)? else { break }
+        wait = 0u64
+        if event is .Motion { .. } && !s.inner.is_stroking() {
+            moved = .Some(event)
+            continue
+        }
+        if moved is .Some(m) {
+            let _ = s.handle(m)?
+            moved = .None
+        }
+        let verdict = s.handle(event)?
+        if verdict != select.Verdict.Open { return verdict }
+    }
+    if moved is .Some(m) { return s.handle(m)? }
+    assert wait <= WAIT_MS
+    select.Verdict.Open
+}
+
+priv fn Cover.handle(mut s: Cover, event: way.Event) -> select.Verdict
+    needs { host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { way.Error, store.Error } {
+    let held: u32 = 0u32
+    let input: Option<overlay.Input> = .None
+    match event {
+        .Motion { x, y, state } => {
+            held = state
+            let at = overlay.Place { x: x, y: y }
+            input = .Some(overlay.Input.Motion { at: at, control: has_control(state) })
+        }
+        .Press { button, x, y, state, time_ms } => {
+            held = state
+            s.typist.composer.clear()
+            let at = overlay.Place { x: x, y: y }
+            input = .Some(overlay.Input.Press { button: button, at: at, time_ms: time_ms })
+        }
+        .Release { button, x, y, state } => {
+            held = state
+            let at = overlay.Place { x: x, y: y }
+            input = .Some(overlay.Input.Release { button: button, at: at })
+        }
+        .Key { code, state } => {
+            held = state
+            if !s.typist.board.is_repeating(code) { s.desk.press_once() }
+            input = s.typist.press(mut s.inner, code, state)
+        }
+        .Keyboard => s.load_layout(),
+        .Closed => return select.Verdict.Cancel,
+    }
+    let .Some(real) = input else { return select.Verdict.Open }
+    assert held < 1u32 << 15u32
+    s.inner.input(real, has_control(held), s.now_ms())?
+}
+
+/// With a layout that makes no sense, keys do nothing and the mouse still works.
+priv fn Cover.load_layout(mut s: Cover) needs { std.os.FdAtSys, std.os.Libc } {
+    let .Some(file) = s.desk.take_layout() else { return }
+    assert file >= 0i32
+    s.reader.read(file, mut s.typist.board) catch { _ => () }
+    s.typist.composer.clear()
+    host.close(file)
+}
+
+/// The numbers of `wp_cursor_shape_device_v1`.
+priv fn shape_number(c: select.Cursor) -> u32 {
+    match c {
+        .Arrow => 1u32,
+        .Move => 13u32,
+        .Across => 26u32,
+        .Along => 27u32,
+        .TopLeft | .BottomRight => 29u32,
+        .TopRight | .BottomLeft => 28u32,
+        .Cross => 8u32,
+    }
+}
+
+/// Brings the windows up to date in one step.
+priv fn Cover.paint(mut s: Cover)
+    needs { host.Sys, std.os.Libc, core.Original, store.Disk }
+    fails { way.Error, store.Error, std.os.Errno } {
+    let clear = s.darken()?
+    while s.inner.next_part() is .Some(part) { s.mark(part.monitor, part.area) }
+    let number: u64 = 0u64
+    for i in 0u64..s.desk.count {
+        let area = s.desk.area(i)
+        let side = s.desk.side(i)
+        let y = area.top
+        while y < area.bottom {
+            let x = area.left
+            while x < area.right {
+                if s.dirty[number] {
+                    s.dirty[number] = false
+                    s.paint_square(i, raster.Rect {
+                        left: x, top: y, right: x + side, bottom: y + side,
+                    }, clear)?
+                }
+                number += 1u64
+                x += side
+            }
+            y += side
+        }
+    }
+    assert number <= s.dirty.len()
+    s.drawn_ms = .Some(s.now_ms())
+    s.desk.present()?
+}
+
+/// Tells the compositor what to darken. Gives the part that it leaves, which may be a few pixels
+/// larger than the selection: its units can be larger than a pixel. The pixels between are ours.
+/// They lie in the same squares as the selection's border, so they are drawn whenever it moves.
+priv fn Cover.darken(mut s: Cover) -> raster.Rect
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let area = s.inner.session.look.area
+    let clear = s.inner.clear_area()
+    let i: u64 = 0u64
+    while s.desk.area(i) != area { i += 1u64 }
+    let rounded = s.desk.outward(i, clear)
+    let next = (i, rounded)
+    if s.lit is .Some(old) {
+        if old.0 != i { s.desk.darken(old.0, old.1, true)? }
+        if old == next { return rounded }
+    }
+    s.lit = .Some(next)
+    s.desk.darken(i, rounded, false)?
+    assert rounded.is_empty() || rounded.meet(area) == rounded
+    rounded
+}
+
+priv fn Cover.mark(mut s: Cover, i: u64, r: raster.Rect) {
+    let area = s.desk.area(i)
+    let side = s.desk.side(i)
+    assert !r.is_empty()
+    assert r.meet(area) == r
+    let y = area.top + (r.top - area.top) / side * side
+    while y < r.bottom {
+        let x = area.left + (r.left - area.left) / side * side
+        while x < r.right {
+            s.dirty[s.desk.patch_at(i, x, y)] = true
+            x += side
+        }
+        y += side
+    }
+}
+
+/// Draws the pixels of a square that differ from what the compositor shows. The others stay
+/// see-through, and a square without any goes away.
+priv fn Cover.paint_square(mut s: Cover, i: u64, square: raster.Rect, clear: raster.Rect)
+    needs { host.Sys, std.os.Libc, core.Original, store.Disk }
+    fails { way.Error, store.Error, std.os.Errno } {
+    let side = square.right - square.left
+    let size = (side * side * 4i64).to_u64()
+    let kept = square.meet(s.desk.area(i))
+    let is_blank = true
+    assert !kept.is_empty()
+    assert side <= way.PATCH_SIDE_MAX
+    for at in 0u64..size { s.square[at] = 0u8 }
+    let top = kept.top
+    while top < kept.bottom {
+        let band = raster.Rect {
+            left: kept.left, top: top, right: kept.right,
+            bottom: std.num.min(top + BAND, kept.bottom),
+        }
+        let stride = (band.right - band.left).to_u64() * 4u64
+        let bytes = stride * (band.bottom - band.top).to_u64()
+        let part = s.inner.render_change(
+            band, clear, mut s.band.slice_mut(0u64, bytes), mut s.plain.slice_mut(0u64, bytes),
+        )?
+        if !part.is_empty() { is_blank = false }
+        for y in part.top..part.bottom {
+            let from = (y - band.top).to_u64() * stride
+            let to = ((y - square.top) * side * 4i64).to_u64()
+            keep_changes(
+                s.band[from..from + stride], s.plain[from..from + stride],
+                mut s.square.slice_mut(to, to + stride),
+            )
+        }
+        top = band.bottom
+    }
+    if is_blank { return s.desk.hide_patch(i, square.left, square.top)? }
+    s.desk.show_patch(i, square.left, square.top, s.square[0u64..size])?
+}
+
+/// Copies the pixels that differ, blue first. `to` is empty before.
+priv fn keep_changes(pixels: [u8], plain: [u8], mut to: [u8]) {
+    assert pixels.len == plain.len
+    assert pixels.len == to.len
+    for i in 0u64..to.len / 4u64 {
+        let k = i * 4u64
+        let same = pixels[k] == plain[k] && pixels[k + 1u64] == plain[k + 1u64]
+            && pixels[k + 2u64] == plain[k + 2u64]
+        if same { continue }
+        to[k] = pixels[k + 2u64]
+        to[k + 1u64] = pixels[k + 1u64]
+        to[k + 2u64] = pixels[k]
+        to[k + 3u64] = 255u8
+    }
+}

@@ -1,0 +1,561 @@
+/// Windows over all monitors. The captured file is each window's background, so no picture is in
+/// memory twice. The darkness and everything drawn are small surfaces on top of it.
+namespace way
+
+const LAYER_TOP: u32 = 3u32
+const ALL_EDGES: u32 = 15u32
+/// The darkness lies around the selection in four pieces.
+const SHADES: u64 = 4u64
+/// Black that lets 65 of 255 through, in the order of `overlay`'s own 65 of 256.
+const SHADE: u32 = 0xBE00_0000u32
+/// Of the two parts of the buffer that is stretched, and the middle of it.
+const SHADE_SIDE: u64 = 16u64
+const SHADE_MIDDLE: i64 = 8i64 * 256i64
+const OPEN_MS: u64 = 2_000u64
+/// A window that is hidden gets no frame. We go on without it then.
+const FRAME_MS: u64 = 250u64
+/// The pointer enters a new window within this time, or not by itself.
+const NUDGE_MS: u64 = 40u64
+
+/// A small surface that belongs to a window.
+@derive(Copy)
+struct Small { surface: u32, joined: u32, view: u32 }
+
+/// The window of one monitor.
+@derive(Copy)
+struct Pane {
+    surface: u32
+    layer: u32
+    /// Catches the mouse on top of everything, or 0.
+    net: u32
+    view: u32
+    background: u32
+    /// What the compositor gave us, in its units.
+    width: i64
+    height: i64
+    serial: u32
+    has_size: bool
+    /// Pixels for each 120 units.
+    scale: i64
+    /// The smallest step in pixels that is also whole in units.
+    grid: i64
+    /// Our place in the row of monitors, in pixels.
+    area: raster.Rect
+    shades: [Small; 4]
+    shaded: [raster.Rect; 4]
+    changed: bool
+}
+
+pub struct Cover {
+    panes: [Pane; 16]
+    compositor: u32
+    joiner: u32
+    viewer: u32
+    layers: u32
+    /// Nowhere: the mouse passes through small surfaces.
+    nowhere: u32
+    shade_buffer: u32
+    pub closed: bool
+    /// The question when the last picture was shown, or 0.
+    frame: u32
+    frame_ns: u64
+    patches: Patches
+}
+
+priv fn no_pane() -> Pane {
+    let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    assert SHADES == 4u64
+    assert empty.is_empty()
+    Pane {
+        surface: 0u32, layer: 0u32, net: 0u32, view: 0u32, background: 0u32,
+        width: 0i64, height: 0i64,
+        serial: 0u32, has_size: false, scale: 120i64, grid: 1i64, area: empty,
+        shades: [Small { surface: 0u32, joined: 0u32, view: 0u32 }; 4], shaded: [empty; 4],
+        changed: false,
+    }
+}
+
+pub fn Cover.new() -> Cover {
+    assert MONITORS_MAX == 16u64
+    assert FRAME_MS < OPEN_MS
+    Cover {
+        panes: [no_pane(); 16], compositor: 0u32, joiner: 0u32, viewer: 0u32, layers: 0u32,
+        nowhere: 0u32, shade_buffer: 0u32, closed: false, frame: 0u32, frame_ns: 0u64,
+        patches: Patches.new(),
+    }
+}
+
+/// Gets what windows need, and says what is missing.
+pub fn Desk.begin_windows(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.cover.compositor == 0u32
+    if d.compositor.version < 4u32 { fail way.Error.Missing { name: "wl_compositor 4" } }
+    if d.joiner.version == 0u32 { fail way.Error.Missing { name: "wl_subcompositor" } }
+    if d.viewer.version == 0u32 { fail way.Error.Missing { name: "wp_viewporter" } }
+    if d.layers.version == 0u32 { fail way.Error.Missing { name: "zwlr_layer_shell_v1" } }
+    d.cover.compositor = d.bind(d.compositor, "wl_compositor", 4u32, Kind.Compositor)?
+    d.cover.joiner = d.bind(d.joiner, "wl_subcompositor", 1u32, Kind.Joiner)?
+    d.cover.viewer = d.bind(d.viewer, "wp_viewporter", 1u32, Kind.Viewer)?
+    d.cover.layers = d.bind(d.layers, "zwlr_layer_shell_v1", 4u32, Kind.Layers)?
+    d.cover.nowhere = d.create(d.cover.compositor, 1u32, Kind.Region)?
+    d.open_hand()?
+    assert d.cover.nowhere != 0u32
+}
+
+/// A request whose only field is the new object.
+fn Desk.create(mut d: Desk, from: u32, request: u32, kind: Kind) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let object = d.link.make(kind)?
+    assert from != 0u32
+    assert object != from
+    d.link.begin(from, request)?
+    d.link.put(object)
+    d.link.finish()
+    object
+}
+
+/// A request with these fields.
+fn Desk.tell(mut d: Desk, object: u32, request: u32, fields: [i64])
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert object != 0u32
+    assert fields.len <= 8u64
+    d.link.begin(object, request)?
+    for i in 0u64..fields.len { d.link.put((fields[i] & 0xFFFF_FFFFi64).to_u32()) }
+    d.link.finish()
+}
+
+/// Shows `buffer` on a surface, or nothing with 0. Needs a commit.
+fn Desk.attach(mut d: Desk, surface: u32, buffer: u32)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert surface != 0u32
+    assert surface != buffer
+    d.tell(surface, 1u32, [buffer.to_i64(), 0i64, 0i64])?
+    let all = SIDE_MAX * 2i64
+    if buffer != 0u32 { d.tell(surface, 9u32, [0i64, 0i64, all, all])? }
+}
+
+priv fn Desk.open_view(mut d: Desk, surface: u32) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let view = d.link.make(Kind.View)?
+    assert surface != 0u32
+    assert d.cover.viewer != 0u32
+    d.tell(d.cover.viewer, 1u32, [view.to_i64(), surface.to_i64()])?
+    view
+}
+
+/// Makes a small surface of a window. Later ones lie on top of earlier ones.
+fn Desk.join_piece(mut d: Desk, parent: u32) -> Small
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert parent != 0u32
+    let surface = d.create(d.cover.compositor, 0u32, Kind.Surface)?
+    let joined = d.link.make(Kind.Joined)?
+    let fields = [joined.to_i64(), surface.to_i64(), parent.to_i64()]
+    d.tell(d.cover.joiner, 1u32, fields)?
+    let view = d.open_view(surface)?
+    d.tell(surface, 5u32, [d.cover.nowhere.to_i64()])?
+    assert view != surface
+    Small { surface: surface, joined: joined, view: view }
+}
+
+/// Opens a window on every monitor. Each has a size when this comes back, but no picture yet.
+fn Desk.open_panes(mut d: Desk, typing: bool)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.cover.layers != 0u32
+    assert d.count > 0u64
+    for i in 0u64..d.count {
+        let surface = d.create(d.cover.compositor, 0u32, Kind.Surface)?
+        let view = d.open_view(surface)?
+        let layer = d.link.make(Kind.Layer)?
+        d.link.begin(d.cover.layers, 0u32)?
+        d.link.put(layer)
+        d.link.put(surface)
+        d.link.put(d.monitors[i].output)
+        d.link.put(LAYER_TOP)
+        d.link.put_text("shot")
+        d.link.finish()
+        d.tell(layer, 0u32, [0i64, 0i64])?
+        d.tell(layer, 1u32, [ALL_EDGES.to_i64()])?
+        d.tell(layer, 2u32, [-1i64])?
+        // One window with the keyboard is enough. More would pass it around.
+        if typing && i == 0u64 { d.tell(layer, 4u32, [1i64])? }
+        d.tell(surface, 6u32, [])?
+        d.cover.panes[i].surface = surface
+        d.cover.panes[i].layer = layer
+        d.cover.panes[i].view = view
+    }
+    let until = std.perf.now_ns() + OPEN_MS * 1_000_000u64
+    for i in 0u64..d.count {
+        while !d.cover.panes[i].has_size {
+            if d.cover.closed { fail way.Error.Failed }
+            d.step(until)?
+        }
+    }
+}
+
+fn Desk.on_layer(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let object = d.link.object
+    assert object != 0u32
+    for i in 0u64..d.count {
+        if d.cover.panes[i].layer != object { continue }
+        if d.link.event != 0u32 {
+            d.cover.closed = true
+            return
+        }
+        let serial = d.link.word()?
+        let width = d.link.number()?
+        let height = d.link.number()?
+        if width < 1i64 || width > SIDE_MAX || height < 1i64 || height > SIDE_MAX {
+            fail way.Error.Broken
+        }
+        d.tell(object, 6u32, [serial.to_i64()])?
+        let old = d.cover.panes[i]
+        // A window that shows a picture must keep its size, or the picture no longer fits.
+        if old.has_size && (old.width != width || old.height != height) {
+            if old.background != 0u32 { d.cover.closed = true }
+        }
+        d.cover.panes[i].width = width
+        d.cover.panes[i].height = height
+        d.cover.panes[i].has_size = true
+        return
+    }
+    assert d.count <= MONITORS_MAX
+}
+
+/// The monitor whose window this surface is.
+fn Desk.pane_of(d: Desk, surface: u32) -> Option<u64> {
+    assert d.count <= MONITORS_MAX
+    if surface == 0u32 { return .None }
+    for i in 0u64..d.count { 
+        let p = d.cover.panes[i]
+        if p.surface == surface || p.net == surface { return .Some(i) }
+    }
+    assert surface != 0u32
+    .None
+}
+
+/// The buffer with see-through black, and with nothing at all below it. The compositor stretches
+/// the middle of each, so that the edges stay sharp.
+priv fn Desk.make_shade(mut d: Desk)
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    let bytes: [u8; 2048] = [0u8; 2048]
+    let half = SHADE_SIDE * SHADE_SIDE
+    assert half * 8u64 == bytes.len
+    for i in 0u64..half { bytes[i * 4u64 + 3u64] = (SHADE >> 24u32).to_u8() }
+    let file = host.shared_file(4_096u64)?
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    host.write_at(fd, 0u64, bytes)?
+    let pool = d.make_pool(fd, 4_096u64)?
+    d.cover.shade_buffer = d.make_buffer(pool, 0u64, SHADE_SIDE, SHADE_SIDE * 2u64, 0u32)?
+    d.destroy(pool, 1u32)?
+    assert d.cover.shade_buffer != 0u32
+}
+
+fn Desk.make_pool(mut d: Desk, file: i32, size: u64) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert size > 0u64 && size < 1u64 << 31u64
+    assert d.memory_object != 0u32
+    let pool = d.link.make(Kind.Pool)?
+    d.link.begin(d.memory_object, 0u32)?
+    d.link.put(pool)
+    d.link.put(size.to_u32())
+    d.link.finish_with(file)?
+    pool
+}
+
+/// A buffer without gaps between its rows.
+fn Desk.make_buffer(
+    mut d: Desk, pool: u32, offset: u64, width: u64, height: u64, format: u32,
+) -> u32 needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let buffer = d.link.make(Kind.Buffer)?
+    assert pool != 0u32
+    assert width > 0u64 && height > 0u64
+    d.tell(pool, 0u32, [
+        buffer.to_i64(), offset.to_i64(), width.to_i64(), height.to_i64(),
+        width.to_i64() * 4i64, format.to_i64(),
+    ])?
+    buffer
+}
+
+/// Covers every monitor with its captured picture. Afterwards `sheet` gives the places.
+pub fn Desk.show_picture(mut d: Desk, sheet: Sheet)
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    assert sheet.count == d.count
+    assert d.pool != 0u32
+    d.open_panes(true)?
+    d.make_shade()?
+    for i in 0u64..d.count {
+        d.cover.panes[i].area = sheet.place(i)
+        d.cover.panes[i].scale = d.scale(i)
+        d.cover.panes[i].grid = grid_of(d.scale(i))
+        let rest = d.show_background(i)?
+        for k in 0u64..SHADES {
+            d.cover.panes[i].shades[k] = d.join_piece(d.cover.panes[i].surface)?
+        }
+        if rest { d.catch_input(i)? }
+        d.tell(d.cover.panes[i].surface, 6u32, [])?
+    }
+    d.begin_patches()?
+    // Wait until every window has the picture, so that a slow start is no part of a drag.
+    d.sync()?
+}
+
+/// Shows the captured picture. We never write into its file.
+///
+/// A size in units is rounded, so a monitor's last pixels may not make a whole unit. Stretching
+/// would blur everything, so the desktop shows through there. Says if that is so.
+priv fn Desk.show_background(mut d: Desk, i: u64) -> bool
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let p = d.cover.panes[i]
+    let s = d.takes[i].shot
+    let buffer = d.link.make(Kind.Buffer)?
+    // The same bytes under a name that has no see-through value.
+    let format = if s.is_red_first { FORMATS[2u64] } else { FORMATS[0u64] }
+    d.tell(d.pool, 0u32, [
+        buffer.to_i64(), s.offset.to_i64(), s.width.to_i64(), s.height.to_i64(),
+        s.stride.to_i64(), format.to_i64(),
+    ])?
+    d.cover.panes[i].background = buffer
+    d.tell(p.surface, 7u32, [s.straight_turn().to_i64()])?
+    // A step of the grid is whole in pixels and in units.
+    let step = p.grid * 120i64 / p.scale
+    let width = std.num.min(p.width, width_of(p.area) * 120i64 / p.scale) / step * step
+    let height = std.num.min(p.height, height_of(p.area) * 120i64 / p.scale) / step * step
+    if width == 0i64 || height == 0i64 { fail way.Error.Large }
+    let wide = width * p.scale / 120i64 * 256i64
+    let high = height * p.scale / 120i64 * 256i64
+    d.tell(p.view, 1u32, [0i64, 0i64, wide, high])?
+    d.tell(p.view, 2u32, [width, height])?
+    d.attach(p.surface, buffer)?
+    assert wide <= width_of(p.area) * 256i64
+    assert high <= height_of(p.area) * 256i64
+    width < p.width || height < p.height
+}
+
+/// Takes the mouse also where the background does not reach.
+priv fn Desk.catch_input(mut d: Desk, i: u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let p = d.cover.panes[i]
+    assert p.surface != 0u32
+    assert d.cover.shade_buffer != 0u32
+    let net = d.join_piece(p.surface)?
+    d.show_nothing(net, p.width, p.height)?
+    // No region is the whole surface.
+    d.tell(net.surface, 5u32, [0i64])?
+    d.tell(net.surface, 6u32, [])?
+    d.cover.panes[i].net = net.surface
+}
+
+/// Stretches the see-through pixels of the shade's buffer over a surface.
+fn Desk.show_nothing(mut d: Desk, s: Small, width: i64, height: i64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert width > 0i64
+    assert height > 0i64
+    let below = SHADE_MIDDLE + SHADE_SIDE.to_i64() * 256i64
+    d.tell(s.view, 1u32, [SHADE_MIDDLE, below, 256i64, 256i64])?
+    d.tell(s.view, 2u32, [width, height])?
+    d.attach(s.surface, d.cover.shade_buffer)?
+}
+
+fn width_of(r: raster.Rect) -> i64 { r.right - r.left }
+fn height_of(r: raster.Rect) -> i64 { r.bottom - r.top }
+
+priv fn grid_of(scale: i64) -> i64 {
+    let a = scale
+    let b: i64 = 120i64
+    assert scale > 0i64
+    for _ in 0u64..64u64 {
+        if b == 0i64 { break }
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    assert b == 0i64
+    scale / a
+}
+
+/// Where a monitor lies in the row, in pixels.
+pub fn Desk.area(d: Desk, i: u64) -> raster.Rect {
+    assert i < d.count
+    assert !d.cover.panes[i].area.is_empty()
+    d.cover.panes[i].area
+}
+
+/// `r` in the row of monitors, grown until its edges are whole in the compositor's units.
+pub fn Desk.outward(d: Desk, i: u64, r: raster.Rect) -> raster.Rect {
+    if r.is_empty() { return r }
+    let p = d.cover.panes[i]
+    let g = p.grid
+    assert g > 0i64
+    assert r.meet(p.area) == r
+    raster.Rect {
+        left: p.area.left + (r.left - p.area.left) / g * g,
+        top: p.area.top + (r.top - p.area.top) / g * g,
+        right: p.area.left + (r.right - p.area.left + g - 1i64) / g * g,
+        bottom: p.area.top + (r.bottom - p.area.top + g - 1i64) / g * g,
+    }.meet(p.area)
+}
+
+/// Pixels of a window to units, rounded up. Edges beyond the grid are edges of the monitor.
+fn Pane.units(p: Pane, at: i64) -> i64 {
+    assert at >= 0i64
+    assert p.scale > 0i64
+    (at * 120i64 + p.scale - 1i64) / p.scale
+}
+
+/// Darkens a monitor except for `clear`, which `outward` gave. Or not at all with `lit`.
+pub fn Desk.darken(mut d: Desk, i: u64, clear: raster.Rect, lit: bool)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let p = d.cover.panes[i]
+    let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let parts: [raster.Rect; 4] = [empty; 4]
+    let all = raster.Rect { left: 0i64, top: 0i64, right: p.width, bottom: p.height }
+    if !lit && clear.is_empty() { parts[0u64] = all }
+    if !lit && !clear.is_empty() {
+        let left = p.units(clear.left - p.area.left)
+        let top = p.units(clear.top - p.area.top)
+        let right = std.num.min(p.units(clear.right - p.area.left), p.width)
+        let bottom = std.num.min(p.units(clear.bottom - p.area.top), p.height)
+        parts = [
+            raster.Rect { left: 0i64, top: 0i64, right: p.width, bottom: top },
+            raster.Rect { left: 0i64, top: bottom, right: p.width, bottom: p.height },
+            raster.Rect { left: 0i64, top: top, right: left, bottom: bottom },
+            raster.Rect { left: right, top: top, right: p.width, bottom: bottom },
+        ]
+    }
+    for k in 0u64..SHADES { d.place_shade(i, k, parts[k])? }
+    assert d.cover.panes[i].shade_count() <= SHADES
+}
+
+priv fn Pane.shade_count(p: Pane) -> u64 {
+    let count: u64 = 0u64
+    for k in 0u64..SHADES { if !p.shaded[k].is_empty() { count += 1u64 } }
+    assert count <= SHADES
+    count
+}
+
+priv fn Desk.place_shade(mut d: Desk, i: u64, k: u64, r: raster.Rect)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let old = d.cover.panes[i].shaded[k]
+    let piece = d.cover.panes[i].shades[k]
+    assert piece.surface != 0u32
+    if old == r || old.is_empty() && r.is_empty() { return }
+    d.cover.panes[i].shaded[k] = r
+    d.cover.panes[i].changed = true
+    if r.is_empty() {
+        d.attach(piece.surface, 0u32)?
+        return d.tell(piece.surface, 6u32, [])?
+    }
+    assert width_of(r) > 0i64 && height_of(r) > 0i64
+    d.tell(piece.joined, 1u32, [r.left, r.top])?
+    if old.is_empty() {
+        d.tell(piece.view, 1u32, [SHADE_MIDDLE, SHADE_MIDDLE, 256i64, 256i64])?
+        d.attach(piece.surface, d.cover.shade_buffer)?
+    }
+    d.tell(piece.view, 2u32, [width_of(r), height_of(r)])?
+    d.tell(piece.surface, 6u32, [])?
+}
+
+fn Cover.late_ns(c: Cover) -> u64 {
+    assert c.frame != 0u32
+    assert c.frame_ns > 0u64
+    c.frame_ns + FRAME_MS * 1_000_000u64
+}
+
+/// Says if the last picture was shown, or does not come.
+pub fn Desk.is_ready(mut d: Desk) -> bool {
+    if d.cover.frame == 0u32 { return true }
+    assert d.cover.frame_ns > 0u64
+    let late = std.perf.now_ns() >= d.cover.late_ns()
+    // The answer may still come, and means nothing then.
+    if late { d.cover.frame = 0u32 }
+    late
+}
+
+/// Asks where the pointer is: windows that nobody sees learn it, and go away again.
+pub fn Desk.find_pointer(mut d: Desk) -> Option<u64>
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    d.begin_windows()?
+    d.open_panes(false)?
+    d.make_shade()?
+    for i in 0u64..d.count {
+        let p = d.cover.panes[i]
+        let own = Small { surface: p.surface, joined: 0u32, view: p.view }
+        d.show_nothing(own, p.width, p.height)?
+        d.tell(p.surface, 6u32, [])?
+    }
+    d.wait_pointer()?
+    let found = d.hand.inside
+    for i in 0u64..d.count {
+        let p = d.cover.panes[i]
+        d.destroy(p.view, 0u32)?
+        d.destroy(p.layer, 7u32)?
+        d.destroy(p.surface, 0u32)?
+        d.cover.panes[i] = no_pane()
+    }
+    d.hand.inside = .None
+    d.sync()?
+    assert d.hand.inside is .None
+    found
+}
+
+/// Waits a moment for the pointer to enter a window. A touch screen may have none.
+pub fn Desk.wait_pointer(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.count > 0u64
+    assert NUDGE_MS < FRAME_MS
+    if d.has_entered(NUDGE_MS)? { return }
+    d.nudge()?
+    let _ = d.has_entered(FRAME_MS - NUDGE_MS)?
+}
+
+priv fn Desk.has_entered(mut d: Desk, wait_ms: u64) -> bool
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let until = std.perf.now_ns() + wait_ms * 1_000_000u64
+    assert wait_ms > 0u64
+    assert wait_ms <= FRAME_MS
+    while d.hand.inside is .None && std.perf.now_ns() < until {
+        if !d.look(until)? { break }
+    }
+    d.hand.inside is .Some(_)
+}
+
+/// Sway 1.11 tells a new window about the pointer only when the pointer moves. So it is moved, by
+/// nothing at all.
+priv fn Desk.nudge(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let name = "zwlr_virtual_pointer_manager_v1"
+    let maker = d.bind(d.nudgers, name, 1u32, Kind.Nudgers)?
+    if maker == 0u32 { return }
+    assert d.hand.seat != 0u32
+    let nudger = d.link.make(Kind.Nudger)?
+    d.tell(maker, 0u32, [d.hand.seat.to_i64(), nudger.to_i64()])?
+    d.tell(nudger, 0u32, [0i64, 0i64, 0i64])?
+    d.tell(nudger, 4u32, [])?
+    d.destroy(nudger, 8u32)?
+    d.destroy(maker, 1u32)?
+    assert d.hand.inside is .None
+}
+
+/// Pixels for each of the compositor's units, on the monitor with the pointer.
+pub fn Desk.text_scale(d: Desk) -> f64 {
+    let i = d.hand.inside ?? 0u64
+    assert i < d.count
+    let scale = std.num.max(std.num.min(d.cover.panes[i].scale, 480i64), 120i64)
+    assert scale >= 120i64
+    scale.to_f64() / 120.0
+}
+
+/// Shows all changes of all windows, each window's at once.
+pub fn Desk.present(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.cover.frame == 0u32
+    for i in 0u64..d.count {
+        if !d.cover.panes[i].changed { continue }
+        d.cover.panes[i].changed = false
+        let surface = d.cover.panes[i].surface
+        if d.cover.frame == 0u32 {
+            d.cover.frame = d.create(surface, 3u32, Kind.Callback)?
+            d.cover.frame_ns = std.perf.now_ns()
+        }
+        d.tell(surface, 6u32, [])?
+    }
+    d.link.flush()?
+    assert d.link.out_size == 0u64
+}

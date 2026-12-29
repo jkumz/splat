@@ -48,10 +48,23 @@ pub struct Desk {
     sources_object: u32
     sessions_object: u32
     screens_object: u32
+    /// What only windows need.
+    compositor: Offer
+    joiner: Offer
+    viewer: Offer
+    layers: Offer
+    seat: Offer
+    shapes: Offer
+    nudgers: Offer
     /// The answer to our last `sync` came.
     synced: bool
+    sync_object: u32
     /// The pictures being taken, one for each monitor.
     takes: [Take; 16]
+    /// The file of the last capture, for windows that show it.
+    pool: u32
+    pub hand: Hand
+    pub cover: Cover
 }
 
 priv fn no_monitor() -> Monitor {
@@ -75,7 +88,20 @@ pub fn Desk.new(fd: i32) -> Desk {
         outputs: [none; 16], monitors: [no_monitor(); 16], count: 0u64,
         memory_object: 0u32, places_object: 0u32, sources_object: 0u32, sessions_object: 0u32,
         screens_object: 0u32, synced: false, takes: [no_take(); 16],
+        compositor: none, joiner: none, viewer: none, layers: none, seat: none,
+        shapes: none, nudgers: none,
+        sync_object: 0u32, pool: 0u32, hand: Hand.new(), cover: Cover.new(),
     }
+}
+
+/// Lets go of the files. Whoever owns the socket closes it, and the windows go with it.
+pub fn Desk.close(mut d: Desk) needs { std.os.Libc } {
+    d.link.close()
+    d.hand.close()
+    let file = d.cover.patches.file
+    if file >= 0i32 { host.close(file) }
+    d.cover.patches.file = -1i32
+    assert d.cover.patches.file < 0i32
 }
 
 /// Where the socket is, or none without a Wayland session.
@@ -121,7 +147,7 @@ pub fn Desk.open(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error 
 
 /// Asks for our own object for an offer. Gives 0 for one that is missing. Versions above ours
 /// may have events we do not know, and versions above theirs are refused.
-priv fn Desk.bind(mut d: Desk, offer: Offer, name: str, version: u32, kind: Kind) -> u32
+fn Desk.bind(mut d: Desk, offer: Offer, name: str, version: u32, kind: Kind) -> u32
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert version > 0u32
     assert d.registry != 0u32
@@ -143,6 +169,7 @@ pub fn Desk.sync(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error 
     d.link.put(answer)
     d.link.finish()
     d.synced = false
+    d.sync_object = answer
     let until = std.perf.now_ns() + WAIT_MS * 1_000_000u64
     while !d.synced { d.step(until)? }
     assert d.synced
@@ -153,23 +180,45 @@ fn Desk.step(mut d: Desk, until_ns: u64)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert until_ns > 0u64
     if std.perf.now_ns() >= until_ns { fail way.Error.Silent }
-    if !d.link.next(until_ns)? { fail way.Error.Silent }
+    if !d.look(until_ns)? { fail way.Error.Silent }
+}
+
+/// Handles one event. Gives false when none came until `until_ns`.
+fn Desk.look(mut d: Desk, until_ns: u64) -> bool
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if !d.link.next(until_ns)? { return false }
     match d.link.kind {
         Kind.Registry => d.on_registry()?,
-        Kind.Callback => { d.synced = true }
+        Kind.Callback => d.on_answer(),
         Kind.Output => d.on_output()?,
         Kind.Place => d.on_place()?,
         Kind.Session | Kind.Picture | Kind.Frame => d.on_take()?,
+        Kind.Layer => d.on_layer()?,
+        Kind.Buffer => d.on_release(),
+        Kind.Seat => d.on_seat()?,
+        Kind.Pointer => d.on_pointer()?,
+        Kind.Keyboard => d.on_keyboard()?,
         // Formats of `wl_shm` and the like say nothing that we need.
         _ => (),
     }
     assert d.count <= MONITORS_MAX
+    true
+}
+
+/// An answer to "tell me when": all is handled, a frame was shown, or a held key may repeat.
+priv fn Desk.on_answer(mut d: Desk) {
+    let object = d.link.object
+    assert object != 0u32
+    if object == d.sync_object { d.synced = true }
+    if object == d.cover.frame { d.cover.frame = 0u32 }
+    if object == d.hand.question { d.hand.question = 0u32 }
+    assert d.cover.frame != object
 }
 
 priv fn Desk.on_registry(mut d: Desk) fails { way.Error } {
     assert d.link.kind == Kind.Registry
     if d.link.event != 0u32 {
-        // A monitor that goes makes its picture fail.
+        // A monitor that goes makes its picture fail, and closes its window.
         return
     }
     let name = d.link.word()?
@@ -185,9 +234,19 @@ priv fn Desk.on_registry(mut d: Desk) fails { way.Error } {
         "ext_output_image_capture_source_manager_v1" => { d.sources = offer }
         "ext_image_copy_capture_manager_v1" => { d.sessions = offer }
         "zwlr_screencopy_manager_v1" => { d.screens = offer }
+        "wl_compositor" => { d.compositor = offer }
+        "wl_subcompositor" => { d.joiner = offer }
+        "wp_viewporter" => { d.viewer = offer }
+        "zwlr_layer_shell_v1" => { d.layers = offer }
+        "wp_cursor_shape_manager_v1" => { d.shapes = offer }
+        "zwlr_virtual_pointer_manager_v1" => { d.nudgers = offer }
+        "wl_seat" => { if d.seat.version == 0u32 { d.seat = offer } }
         "wl_output" => {
-            // One that is plugged in after the start is not ours to show.
-            if d.memory_object != 0u32 { return }
+            // The picture no longer matches the desktop.
+            if d.memory_object != 0u32 {
+                d.cover.closed = true
+                return
+            }
             if d.count == MONITORS_MAX { fail way.Error.Large }
             d.outputs[d.count] = offer
             d.count += 1u64

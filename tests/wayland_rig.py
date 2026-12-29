@@ -104,8 +104,8 @@ def noise(width, height, seed):
         rows.append(bytes(row))
     return b"".join(rows[y * 7 % 61] for y in range(height))
 
-def wall():
-    """Covers every monitor pixel by pixel. Gives the client and [(monitor, bgrx bytes)]."""
+def wall(pictures=None):
+    """Covers every monitor pixel by pixel, with noise or with one of `pictures` each. Gives the client and [(monitor, bgrx bytes)]."""
     client = Client()
     compositor, memory = client.bind("wl_compositor", 4), client.bind("wl_shm", 1)
     layers, views = client.bind("zwlr_layer_shell_v1", 4), client.bind("wp_viewporter", 1)
@@ -117,7 +117,7 @@ def wall():
     found = []
     for index, monitor in enumerate(monitors):
         width, height = monitor.upright()
-        pixels = noise(width, height, index)
+        pixels = pictures[index] if pictures else noise(width, height, index)
         file = os.memfd_create("wall")
         os.ftruncate(file, len(pixels))
         mmap.mmap(file, len(pixels))[:] = pixels
@@ -148,14 +148,28 @@ def wall():
     client.sync()
     return client, found
 
+CURSORS = {"left_ptr": 0x0101FF, "default": 0x01FF01, "crosshair": 0xFF0101, "move": 0xFFFF01,
+           "ew-resize": 0xFF01FF, "ns-resize": 0x01FFFF, "nwse-resize": 0xFF8001, "nesw-resize": 0x8001FF}
+
+def draw_cursors(folder, seen):
+    """A theme whose pointers are one pixel, see-through or each of its own colour."""
+    os.makedirs(os.path.join(folder, "test", "cursors"))
+    for name, colour in CURSORS.items():
+        colour = 0xFF << 24 | colour if seen else 0
+        data = b"Xcur" + struct.pack("<15I", 16, 0x10000, 1, 0xFFFD0002, 24, 28, 36, 0xFFFD0002, 24, 1, 1, 1, 0, 0, 50)
+        with open(os.path.join(folder, "test", "cursors", name), "wb") as file:
+            file.write(data + struct.pack("<I", colour))
+
 @contextlib.contextmanager
-def sway(lines, outputs=1):
+def sway(lines, outputs=1, cursors=False):
     """Runs sway with these settings, as the session of this process."""
     base = os.environ.get("RUN_DIR")
     with tempfile.TemporaryDirectory(prefix="sway-", dir=base) as folder:
         settings = os.path.join(folder, "config")
-        with open(settings, "w") as file: file.write("\n".join([*lines, "xwayland disable", ""]))
-        given = {"XDG_RUNTIME_DIR": folder, "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
+        with open(settings, "w") as file: file.write("\n".join([*lines, "seat seat0 xcursor_theme test 24", "xwayland disable", ""]))
+        draw_cursors(folder, cursors)
+        given = {"XCURSOR_PATH": folder, "XCURSOR_THEME": "test", "XCURSOR_SIZE": "24",
+                 "XDG_RUNTIME_DIR": folder, "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1",
                  "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": str(outputs)}
         command = shlex.split(os.environ.get("SWAY", "sway"))
         named = [f"{k}={v}" for k, v in given.items()] if "SWAY" in os.environ else []

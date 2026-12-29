@@ -157,7 +157,8 @@ priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
     assert size > 0u64
     assert size <= mac.CELL_SIZE
     let part = f.inner.render_change(
-        cell, mut f.cell.slice_mut(0u64, size), mut f.plain.slice_mut(0u64, size),
+        cell, f.inner.clear_area(), mut f.cell.slice_mut(0u64, size),
+        mut f.plain.slice_mut(0u64, size),
     )?
     if part.is_empty() {
         f.cover.clear_cell(left, top)

@@ -34,12 +34,54 @@ priv fn part(value: i64, a: i64, b: i64) -> i64 {
 
 /// Pixels for each 120 units of the desktop, rounded to what `wp_fractional_scale_v1` can say.
 /// `wl_output.scale` is rounded up, so it cannot be used.
-priv fn Desk.scale(d: Desk, i: u64) -> i64 {
+fn Desk.scale(d: Desk, i: u64) -> i64 {
     let (width, _) = d.takes[i].shot.size()
     let units = d.monitors[i].width
     assert units > 0i64
     assert width > 0i64
     std.num.max(part(width, 120i64, units), 1i64)
+}
+
+/// Lays the captured monitors side by side, each with its own pixels. For windows, which show
+/// every monitor's own pixels, too.
+pub fn Desk.row(d: Desk, map: host.Mapping) -> Sheet fails { way.Error } {
+    let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let sheet = Sheet {
+        map: map, pieces: [Piece { shot: no_take().shot, place: empty }; 16], count: d.count,
+        width: 0i64, height: 0i64,
+    }
+    for i in 0u64..d.count {
+        assert d.takes[i].stage == Stage.Ready
+        let (width, height) = d.takes[i].shot.size()
+        let place = raster.Rect {
+            left: sheet.width, top: 0i64, right: sheet.width + width, bottom: height,
+        }
+        if place.right > SHEET_SIDE_MAX { fail way.Error.Large }
+        sheet.pieces[i] = Piece { shot: d.takes[i].shot, place: place }
+        sheet.width = place.right
+        sheet.height = std.num.max(sheet.height, height)
+    }
+    assert sheet.width > 0i64 && sheet.height > 0i64
+    sheet
+}
+
+/// The turn that shows this picture upright. One that is upside down has another than its
+/// monitor.
+fn Shot.straight_turn(s: Shot) -> u32 {
+    if !s.is_upside_down { return s.turn }
+    let (width, height) = s.size()
+    let other = s
+    other.is_upside_down = false
+    for turn in 0u32..8u32 {
+        if turn % 2u32 != s.turn % 2u32 { continue }
+        other.turn = turn
+        let same = other.at(0i64, 0i64) == s.at(0i64, 0i64)
+            && other.at(width - 1i64, 0i64) == s.at(width - 1i64, 0i64)
+            && other.at(0i64, height - 1i64) == s.at(0i64, height - 1i64)
+        if same { return turn }
+    }
+    assert width == 1i64 || height == 1i64
+    s.turn
 }
 
 /// Lays the captured monitors out as they stand on the desktop. A single one keeps its own

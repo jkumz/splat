@@ -23,13 +23,15 @@ pub enum Error {
 @derive(Copy, Eq)
 pub enum Kind {
     Free, Display, Registry, Callback, Memory, Pool, Buffer, Output, Places, Place,
-    Sources, Source, Sessions, Session, Picture, Screens, Frame
+    Sources, Source, Sessions, Session, Picture, Screens, Frame,
+    Compositor, Surface, Region, Layers, Layer, Viewer, View, Joiner, Joined,
+    Seat, Pointer, Keyboard, Shapes, Shape, Nudgers, Nudger
 }
 
 /// A message is at most this long, because libwayland cannot build a longer one.
 const MESSAGE_MAX: u64 = 4_096u64
 const REQUEST_MAX: u64 = 256u64
-const OBJECTS_MAX: u64 = 1_024u64
+const OBJECTS_MAX: u64 = 16_384u64
 const DISPLAY: u32 = 1u32
 /// How long the compositor may take for an answer.
 pub const WAIT_MS: u64 = 5_000u64
@@ -49,6 +51,10 @@ pub struct Link {
     in_end: u64
     /// By object number. A dead one waits until the compositor has forgotten it as well.
     things: Vec<Thing>
+    /// No free number is below this one.
+    lowest: u64
+    /// The file that came with the event, or -1. Who wants it takes it.
+    file: i32
     /// The connection takes no more requests, but may still tell why.
     gone: bool
     /// The event that `next` gave: who sent it, its number, and its fields not yet read.
@@ -68,21 +74,41 @@ pub fn Link.new(fd: i32) -> Link {
         out: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), out_size: 0u64, request: 0u64,
         in: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), in_from: 0u64, in_end: 0u64,
         things: std.Vec.filled<Thing>(OBJECTS_MAX, Thing { kind: Kind.Free, dead: false }),
+        lowest: 2u64, file: -1i32,
         gone: false, object: 0u32, kind: Kind.Free, event: 0u32, at: 0u64, end: 0u64,
     }
     l.things[DISPLAY.to_u64()] = Thing { kind: Kind.Display, dead: false }
     l
 }
 
-pub fn Link.close(mut l: Link) needs { std.os.Libc } { l.stream.drop_files() }
+pub fn Link.close(mut l: Link) needs { std.os.Libc } {
+    l.drop_file()
+    l.stream.drop_files()
+}
+
+fn Link.drop_file(mut l: Link) needs { std.os.Libc } {
+    if l.file < 0i32 { return }
+    host.close(l.file)
+    l.file = -1i32
+    assert l.file < 0i32
+}
+
+/// Gives the event's file to the caller, who must close it.
+pub fn Link.take_file(mut l: Link) -> i32 {
+    let file = l.file
+    assert file >= 0i32
+    l.file = -1i32
+    file
+}
 
 /// Takes the lowest free number. The compositor refuses numbers that skip one.
 pub fn Link.make(mut l: Link, kind: Kind) -> u32 fails { way.Error } {
     assert kind != Kind.Free
     assert l.things.len() == OBJECTS_MAX
-    for i in 2u64..OBJECTS_MAX {
+    for i in l.lowest..OBJECTS_MAX {
         if l.things[i].kind == Kind.Free {
             l.things[i] = Thing { kind: kind, dead: false }
+            l.lowest = i + 1u64
             return i.to_u32()
         }
     }
@@ -251,11 +277,17 @@ fn Link.open_message(mut l: Link) -> bool fails { way.Error } {
 }
 
 /// Handles what concerns the connection itself. Says if the event is for the caller.
-fn Link.keep_message(mut l: Link) -> bool fails { way.Error } {
+fn Link.keep_message(mut l: Link) -> bool needs { std.os.Libc } fails { way.Error } {
     if l.object.to_u64() >= OBJECTS_MAX { fail way.Error.Broken }
     let thing = l.things[l.object.to_u64()]
     if thing.kind == Kind.Free { fail way.Error.Broken }
     l.kind = thing.kind
+    l.drop_file()
+    // Only a keyboard's layout brings a file, also when we let go of the keyboard already.
+    if thing.kind == Kind.Keyboard && l.event == 0u32 {
+        let .Some(file) = l.stream.take_file() else { fail way.Error.Broken }
+        l.file = file
+    }
     if thing.dead { return false }
     if thing.kind == Kind.Callback { l.retire(l.object) }
     if thing.kind != Kind.Display { return true }
@@ -266,6 +298,7 @@ fn Link.keep_message(mut l: Link) -> bool fails { way.Error } {
         fail way.Error.Broken
     }
     l.things[object] = Thing { kind: Kind.Free, dead: false }
+    l.lowest = std.num.min(l.lowest, object)
     false
 }
 

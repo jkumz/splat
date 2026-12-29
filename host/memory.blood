@@ -9,6 +9,8 @@ const SEAL_GROW: i32 = 4i32
 const SEAL_FUTURE_WRITE: i32 = 16i32
 const READ_ONLY: i32 = 1i32
 const SHARED: i32 = 1i32
+/// `FALLOC_FL_KEEP_SIZE` and `FALLOC_FL_PUNCH_HOLE`.
+const PUNCH_HOLE: i32 = 3i32
 const MAP_FAILED: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 pub const MEMORY_SIZE_MAX: u64 = 1u64 << 34u64
 
@@ -27,6 +29,42 @@ pub fn shared_file(size: u64) -> std.os.Fd
     if !claim(fd, size) { fail std.os.Errno { code: std.os.ENOSPC } }
     let _ = std.os.Libc.fcntl(fd, ADD_SEALS, SEAL_SHRINK)?
     file
+}
+
+/// Like `shared_file`, but it takes memory only where something is written, with `write_at`. The
+/// caller closes it.
+pub fn sparse_file(size: u64) -> i32 needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    assert size > 0u64
+    assert size <= MEMORY_SIZE_MAX
+    let fd = host.Sys.memfd_create(c"drawing", MAKE_CLOSED | MAKE_SEALABLE)?
+    errdefer { host.close(fd) }
+    let _ = host.Sys.ftruncate(fd, size.to_i64())?
+    let _ = std.os.Libc.fcntl(fd, ADD_SEALS, SEAL_SHRINK)?
+    fd
+}
+
+/// Running out of memory is an error here. Through a mapping it would end the program.
+pub fn write_at(fd: i32, from: u64, bytes: [u8]) needs { host.Sys } fails { std.os.Errno } {
+    assert fd >= 0i32
+    assert from + bytes.len <= MEMORY_SIZE_MAX
+    let done: u64 = 0u64
+    while done < bytes.len {
+        let left = std.ffi.CSize.from_u64(bytes.len - done)
+        let step = host.Sys.pwrite(
+            fd, bytes[done..bytes.len], left, (from + done).to_i64(),
+        )?
+        if step <= 0i64 { fail std.os.Errno { code: std.os.EIO } }
+        done += step.to_u64()
+    }
+    assert done == bytes.len
+}
+
+/// Gives the memory of a part of a file back. It reads as zeros then. If the system cannot do it,
+/// the file only stays as large as it is.
+pub fn free_part(fd: i32, from: u64, size: u64) needs { host.Sys } {
+    assert fd >= 0i32
+    assert size > 0u64 && from + size <= MEMORY_SIZE_MAX
+    let _ = host.Sys.fallocate(fd, PUNCH_HOLE, from.to_i64(), size.to_i64()) catch { _ => 0i32 }
 }
 
 /// From now on nobody can map the file for writing any more. Who has it mapped keeps it. Kernels

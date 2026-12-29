@@ -93,14 +93,14 @@ priv fn Desk.try_capture(mut d: Desk, wanted: [bool; 16], newer: bool) -> (std.o
     for i in 0u64..d.count {
         if d.takes[i].stage == Stage.Described { d.fetch(i, pool, newer)? }
     }
-    d.destroy(pool, 1u32)?
+    d.pool = pool
     d.wait_for(Stage.Ready)?
     host.freeze(fd)
     (move file, size)
 }
 
 /// Sends a request without fields after which the object is gone.
-priv fn Desk.destroy(mut d: Desk, object: u32, request: u32)
+fn Desk.destroy(mut d: Desk, object: u32, request: u32)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert object != 0u32
     assert request <= 8u32
@@ -325,6 +325,8 @@ priv fn Desk.on_frame(mut d: Desk, i: u64) fails { way.Error } {
 priv fn Desk.forget_takes(mut d: Desk)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert d.count <= MONITORS_MAX
+    if d.pool != 0u32 { d.destroy(d.pool, 1u32)? }
+    d.pool = 0u32
     for i in 0u64..d.count {
         let t = d.takes[i]
         let old = t.session == 0u32

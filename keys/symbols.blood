@@ -180,7 +180,7 @@ priv fn Reader.guess(r: Reader, row: Row) -> str fails { keys.Error } {
 
 priv fn Reader.kind_of(r: Reader, given: u32, row: Row) -> u8 fails { keys.Error } {
     let name = given
-    if name == 0u32 { name = hashed(std.bytes.of_str(r.guess(row)?).view_of()) }
+    if name == 0u32 { name = hashed_text(r.guess(row)?) }
     for i in 0u64..r.kinds.len() { if r.kinds[i].name == name { return i.to_u8() } }
     // A type that is not there counts as the first one.
     if r.kinds.len() == 0u64 { fail keys.Error.Broken }
