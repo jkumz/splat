@@ -1,8 +1,5 @@
 /// Typing a text: from keys to letters on the picture.
-namespace shot
-
-const STATE_ALT: u32 = 8u32
-const STATE_SUPER: u32 = 64u32
+namespace select
 
 pub struct Writer {
     priv typesetter: typeset.Typesetter
@@ -13,8 +10,6 @@ pub struct Writer {
     priv stale: bool
     /// Something was typed since the text was opened.
     priv touched: bool
-    /// The mark of a key that waits for its letter, or 0.
-    priv pending: u32
     /// The mark for the letter that is being typed now, or 0.
     priv mark: u32
     /// What the picture shows.
@@ -28,7 +23,7 @@ pub fn Writer.new(move family: str) -> Writer {
     assert family.len() < 256u64
     let w = Writer {
         typesetter: typeset.Typesetter.new(move family), typing: typeset.Typing.new(),
-        open: false, stale: false, touched: false, pending: 0u32, mark: 0u32,
+        open: false, stale: false, touched: false, mark: 0u32,
         size: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
         taken: 0u64,
@@ -37,27 +32,11 @@ pub fn Writer.new(move family: str) -> Writer {
     w
 }
 
-/// The character that a key types while a text is open. A key that waits for a letter types
-/// nothing yet.
-pub fn Selector.typed_by(mut s: Selector, code: u8, state: u32) -> u32 {
-    assert s.session.typing
-    assert s.writer.pending < 0x3100u32
-    if (state & (STATE_CONTROL | STATE_ALT | STATE_SUPER)) != 0u32 { return 0u32 }
-    let symbol = s.keys.symbol(code, state)
-    let mark = keys.dead_mark(symbol)
-    let waiting = s.writer.pending
-    if mark != 0u32 {
-        // Twice the same key gives the sign alone.
-        s.writer.pending = if waiting == mark { 0u32 } else { mark }
-        return if waiting == 0u32 { 0u32 } else { keys.dead_alone(waiting) }
-    }
-    let point = keys.typed(symbol)
-    // Shift and its like arrive as keys too, and must not end the wait for a letter.
-    if point == 0u32 || waiting == 0u32 { return point }
-    s.writer.pending = 0u32
-    if point == 0x20u32 { return keys.dead_alone(waiting) }
-    s.writer.mark = waiting
-    point
+/// The mark that goes onto the letter of the next key.
+pub fn Selector.combine(mut s: Selector, mark: u32) {
+    assert mark < 0x3100u32
+    s.writer.mark = if s.writer.open { mark } else { 0u32 }
+    assert s.writer.mark == 0u32 || s.session.typing
 }
 
 /// Steps of typing. Says if this was one.
@@ -80,7 +59,7 @@ pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step) -> bool
             s.writer.typing.point(x, y, s.writer.typesetter)
             s.writer.stale = true
         }
-        .Paste => s.paste.ask(),
+        .Paste => { s.wants_paste = true }
         _ => return false,
     }
     true
@@ -108,7 +87,6 @@ priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
     s.writer.typing.reset(old[0u64..size])
     s.writer.open = true
     s.writer.touched = false
-    s.writer.pending = 0u32
     s.writer.stale = true
     s.writer.size = s.session.look.size
     s.writer.colour = s.session.look.colour
@@ -129,8 +107,7 @@ priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
     match key {
         .Enter => { changed = s.writer.typing.insert(10u32) }
         .Backspace => {
-            // With a mark waiting, only the mark goes.
-            if s.writer.pending == 0u32 { changed = s.writer.typing.erase_back() }
+            changed = s.writer.typing.erase_back()
         }
         .Delete => { changed = s.writer.typing.erase_ahead() }
         .Left => { go = .Some(typeset.Go.Left) }
@@ -145,8 +122,6 @@ priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
             s.writer.mark = 0u32
         }
     }
-    let types = match key { .Letter(_) | .Other => true, _ => false }
-    if !types { s.writer.pending = 0u32 }
     if go is .Some(to) {
         s.settle_text()
         s.writer.typing.go(to, s.writer.typesetter)
@@ -221,7 +196,6 @@ pub fn Writer.add(mut w: Writer, point: u32) -> bool {
     assert w.open
     assert point == 10u32 || point >= 32u32
     let added = w.typing.insert(point)
-    w.pending = 0u32
     w.touched = w.touched || added
     w.stale = w.stale || added
     added

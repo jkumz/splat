@@ -444,11 +444,10 @@ pub fn Editor.is_behind(e: Editor) -> bool { !e.canvas.is_finished() }
 
 /// Repaints a slice of what changed. Gives true when the picture is right again. `damage` gets
 /// everything the window must then show again.
-pub fn Editor.work(mut e: Editor, original: [u8], mut damage: core.Damage) -> bool
-    needs { store.Disk } fails { store.Error } {
-    assert original.len > 0u64
+pub fn Editor.work(mut e: Editor, mut damage: core.Damage) -> bool
+    needs { store.Disk, core.Original } fails { store.Error } {
     if e.edited {
-        e.canvas.begin(mut e.history, original)?
+        e.canvas.begin(mut e.history)?
         damage.join(e.canvas.damage)
         e.edited = false
     }
@@ -465,15 +464,13 @@ pub fn Editor.work(mut e: Editor, original: [u8], mut damage: core.Damage) -> bo
 
 /// Copies finished pixels, with the open stroke on top, into `pixels`. The area must fit into one
 /// tile of the rasteriser.
-pub fn Editor.read(mut e: Editor, original: [u8], area: raster.Rect, mut pixels: [u8])
-    needs { store.Disk } fails { store.Error } {
+pub fn Editor.read(mut e: Editor, area: raster.Rect, mut pixels: [u8])
+    needs { store.Disk, core.Original } fails { store.Error } {
     let stride = (area.right - area.left).to_u64() * 4u64
     assert pixels.len == stride * (area.bottom - area.top).to_u64()
     for y in area.top..area.bottom {
         let at = (y - area.top).to_u64() * stride
-        e.canvas.read_span(
-            original, area.left.to_u64(), y.to_u64(), mut pixels[at..at + stride],
-        )
+        e.canvas.read_span(area.left.to_u64(), y.to_u64(), mut pixels[at..at + stride])
     }
     if !e.stroking || e.writer.reach(e.history.scale(), e.width).meet(area).is_empty() { return }
     e.writer.draw(

@@ -39,7 +39,8 @@ priv fn Sheet.row(area: raster.Rect, y: i64) -> (u64, u64) {
 }
 
 /// Seals the selected part of the edited picture.
-priv fn seal_edited(s: Selector, key: [u8]) needs { store.Disk } fails { store.Error } {
+priv fn seal_edited(s: select.Selector, key: [u8])
+    needs { core.Original, store.Disk } fails { store.Error } {
     let from = s.result()
     let size = pin_size(from)
     let sheet = Sheet.new(key)
@@ -50,8 +51,7 @@ priv fn seal_edited(s: Selector, key: [u8]) needs { store.Disk } fails { store.E
             let (at, end) = Sheet.row(area, y)
             let row = sheet.page.slice_mut(at, end)
             s.editor.canvas.read_span(
-                s.picture.view_of(), (from.left + area.left).to_u64(), (from.top + y).to_u64(),
-                mut row,
+                (from.left + area.left).to_u64(), (from.top + y).to_u64(), mut row,
             )
             // Red and blue change places, which is the same in both directions.
             x11.to_rgba(mut row)
@@ -95,9 +95,9 @@ pub fn pin_size(area: raster.Rect) -> pin.Size {
 }
 
 /// Pins the edited picture where it was on the desktop.
-pub fn pin_edited(s: Selector) -> Pinned
-    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
-        host.Spawn, x11.Kernel } {
+pub fn pin_edited(s: select.Selector) -> Pinned
+    needs { core.Original, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random,
+        host.Sys, host.Spawn, x11.Kernel } {
     let area = s.result()
     if !pin_size(area).is_allowed() { return Pinned.No }
     let (file, key) = begin_pin(pin_size(area)) catch { _ => return Pinned.No }

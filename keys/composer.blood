@@ -1,0 +1,43 @@
+/// Keys that wait for a letter: an accent first, then what it goes on.
+namespace keys
+
+const STATE_CONTROL: u32 = 4u32
+const STATE_ALT: u32 = 8u32
+const STATE_SUPER: u32 = 64u32
+
+pub struct Composer {
+    /// The mark of a key that waits for its letter, or 0.
+    priv pending: u32
+}
+
+/// What one key types: a character, or 0, and a mark that goes onto it, or 0.
+@derive(Copy, Eq)
+pub struct Letter { pub point: u32, pub mark: u32 }
+
+pub fn Composer.new() -> Composer { Composer { pending: 0u32 } }
+
+pub fn Composer.is_waiting(c: Composer) -> bool { c.pending != 0u32 }
+
+/// Another key, a click or a new text ends the wait.
+pub fn Composer.clear(mut c: Composer) { c.pending = 0u32 }
+
+pub fn Composer.type_symbol(mut c: Composer, symbol: u32, state: u32) -> Letter {
+    assert c.pending < 0x3100u32
+    let nothing = Letter { point: 0u32, mark: 0u32 }
+    if (state & (STATE_CONTROL | STATE_ALT | STATE_SUPER)) != 0u32 { return nothing }
+    let mark = dead_mark(symbol)
+    let waiting = c.pending
+    if mark != 0u32 {
+        // Twice the same key gives the sign alone.
+        c.pending = if waiting == mark { 0u32 } else { mark }
+        let alone = if waiting == 0u32 { 0u32 } else { dead_alone(waiting) }
+        return Letter { point: alone, mark: 0u32 }
+    }
+    let point = typed(symbol)
+    // Shift and its like arrive as keys too, and must not end the wait for a letter.
+    if point == 0u32 || waiting == 0u32 { return Letter { point: point, mark: 0u32 } }
+    c.pending = 0u32
+    if point == 0x20u32 { return Letter { point: dead_alone(waiting), mark: 0u32 } }
+    assert waiting >= 0x300u32
+    Letter { point: point, mark: waiting }
+}

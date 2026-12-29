@@ -4,8 +4,6 @@ namespace shot
 
 /// An owner that says nothing for this long is asked again with the next key press.
 const PASTE_MS: u64 = 2_000u64
-const TAB_WIDTH: u64 = 4u64
-const UNKNOWN_LETTER: u32 = 0xFFFDu32
 
 @derive(Copy, Eq)
 priv enum Stage {
@@ -18,7 +16,6 @@ priv enum Stage {
 
 pub struct Paste {
     priv stage: Stage
-    priv wanted: bool
     /// The owner has no UTF-8, so it was asked for Latin-1.
     priv latin: bool
     priv since_ms: u64
@@ -35,18 +32,15 @@ pub fn Paste.new() -> Paste {
     assert core.TEXT_MAX % 4u64 == 0u64
     assert core.TEXT_MAX <= 4_096u64
     Paste {
-        stage: Stage.Idle, wanted: false, latin: false, since_ms: 0u64, clipboard: 0u32,
+        stage: Stage.Idle, latin: false, since_ms: 0u64, clipboard: 0u32,
         utf8: 0u32, pieces: 0u32, place: 0u32,
         bytes: std.Vec.filled<u8>(core.TEXT_MAX, 0u8), size: 0u64,
     }
 }
 
-pub fn Paste.ask(mut p: Paste) { p.wanted = true }
-
 /// Asks the owner of the clipboard, if the user pressed Ctrl+V.
-pub fn Selector.begin_paste(mut s: Selector) needs { x11.Wire } fails { x11.Error } {
-    if !s.paste.wanted { return }
-    s.paste.wanted = false
+pub fn Front.begin_paste(mut s: Front) needs { x11.Wire } fails { x11.Error } {
+    if !s.inner.takes_paste() { return }
     let now = s.now_ms()
     assert now >= s.paste.since_ms
     if s.paste.stage != Stage.Idle && now - s.paste.since_ms < PASTE_MS { return }
@@ -66,10 +60,10 @@ pub fn Selector.begin_paste(mut s: Selector) needs { x11.Wire } fails { x11.Erro
 }
 
 /// Looks at an event that is neither input nor about our windows.
-pub fn Selector.hear_paste(mut s: Selector) needs { x11.Wire } fails { x11.Error } {
+pub fn Front.hear_paste(mut s: Front) needs { x11.Wire } fails { x11.Error } {
     if s.paste.stage == Stage.Idle { return }
     assert s.paste.place != 0u32
-    if !s.writer.open {
+    if !s.inner.is_writing() {
         s.paste.stage = Stage.Idle
         return
     }
@@ -94,7 +88,7 @@ pub fn Selector.hear_paste(mut s: Selector) needs { x11.Wire } fails { x11.Error
 }
 
 /// Reads the property, and uses the text if that was all of it.
-priv fn Selector.take_piece(mut s: Selector) needs { x11.Wire } fails { x11.Error } {
+priv fn Front.take_piece(mut s: Front) needs { x11.Wire } fails { x11.Error } {
     let own = s.link.own
     let place = s.paste.place
     let first = s.paste.stage == Stage.Asked
@@ -116,50 +110,6 @@ priv fn Selector.take_piece(mut s: Selector) needs { x11.Wire } fails { x11.Erro
     if p.more > 0u64 { s.link.delete_property(own, place)? }
     s.paste.stage = Stage.Idle
     if p.kind == x11.ATOM_STRING { s.paste.latin = true }
-    s.use_paste()
-}
-
-/// Puts the letters at the caret.
-priv fn Selector.use_paste(mut s: Selector) {
-    assert s.writer.open
-    let at: u64 = 0u64
-    let size = s.paste.size
-    assert size <= core.TEXT_MAX
-    let after_return = false
-    while at < size {
-        let c = s.paste.bytes[at]
-        let step = if s.paste.latin || c < 128u8 { 1u64 }
-            else { letter_size(s.paste.bytes[0u64..size], at) }
-        // The end may have been cut through a letter.
-        if step == 0u64 && at + 4u64 > size && size == core.TEXT_MAX { return }
-        let point = if step == 1u64 { c.to_u32() } else if step == 0u64 { UNKNOWN_LETTER }
-            else { decoded(s.paste.bytes[at..at + step]) }
-        at += std.num.max(step, 1u64)
-        let skipped = point == 10u32 && after_return
-        after_return = point == 13u32
-        if !skipped && !s.add_pasted(point) { return }
-    }
-}
-
-/// The number of a letter whose bytes are known to be right.
-priv fn decoded(b: [u8]) -> u32 {
-    assert b.len >= 2u64
-    assert b.len <= 4u64
-    let point = b[0u64].to_u32() & (0x7Fu32 >> b.len.to_u32())
-    for i in 1u64..b.len { point = point << 6u32 | (b[i] & 63u8).to_u32() }
-    point
-}
-
-/// Adds one letter. Control characters have no picture and are left out. Says if there is room.
-priv fn Selector.add_pasted(mut s: Selector, point: u32) -> bool {
-    assert point <= 0x10_FFFFu32
-    if point == 9u32 {
-        for _ in 0u64..TAB_WIDTH { if !s.writer.add(32u32) { return false } }
-        return true
-    }
-    let line_end = point == 13u32 || point == 10u32 || point == 0x2028u32 || point == 0x2029u32
-    if line_end { return s.writer.add(10u32) }
-    assert TAB_WIDTH > 0u64
-    if point < 32u32 || point >= 127u32 && point < 160u32 { return true }
-    s.writer.add(point)
+    s.composer.clear()
+    s.inner.paste(s.paste.bytes[0u64..s.paste.size], s.paste.latin)
 }

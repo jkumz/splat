@@ -1,0 +1,16 @@
+/// The selector without a window system: input goes in, decisions and painted areas come out.
+///
+/// The program that owns the windows calls it in this order: `work`, then `next_part` and `render`
+/// until nothing is left, then `input` for each event. Nothing here waits or opens anything.
+Package {
+    name: "select"
+    caps: []
+    deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "overlay", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "store", caps: [] },
+        Dep { name: "typeset", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

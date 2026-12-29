@@ -198,7 +198,7 @@ priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
 }
 
 /// Compresses the selected part of the edited picture.
-pub fn encode_edited(s: Selector) needs { png.Sink } fails { png.Error } {
+pub fn encode_edited(s: select.Selector) needs { png.Sink, core.Original } fails { png.Error } {
     let area = s.result()
     let width = (area.right - area.left).to_u64()
     assert width > 0u64
@@ -207,7 +207,7 @@ pub fn encode_edited(s: Selector) needs { png.Sink } fails { png.Error } {
     encoder.begin(width, (area.bottom - area.top).to_u64(), png.Colour.Rgb)?
     for y in area.top.to_u64()..area.bottom.to_u64() {
         s.editor.canvas.read_span(
-            s.picture.view_of(), area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
+            area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
         )
         encoder.row(row.view_of())?
     }
@@ -216,8 +216,8 @@ pub fn encode_edited(s: Selector) needs { png.Sink } fails { png.Error } {
 }
 
 /// Makes a new file with the edited picture and gives its path.
-priv fn save_edited(s: Selector, o: Options) -> str
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock }
+priv fn save_edited(s: select.Selector, o: Options) -> str
+    needs { core.Original, std.os.Libc, std.sys.Env, std.sys.Clock }
     fails { png.Error, TargetError, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
@@ -231,7 +231,7 @@ priv fn save_edited(s: Selector, o: Options) -> str
 }
 
 /// Lets the user select and draw. The connection ends here, which removes the windows.
-priv fn select(o: Options) -> (Selector, Verdict)
+priv fn interact(o: Options) -> (Front, Desktop, select.Verdict)
     needs { typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Random,
         std.sys.Clock }
@@ -251,11 +251,11 @@ priv fn select(o: Options) -> (Selector, Verdict)
         c.make_own()?
         // The server frees this with the connection, so a crash cannot leave it taken.
         if !c.lock_selection(c.atom("_SHOT_CAPTURE")?)? { fail Failure.Open }
-        let s = open_selector(move c, strips.borrow(), o)?
-        let verdict = s.run()?
-        assert verdict != Verdict.Open
+        let (s, desktop) = open_front(move c, strips.borrow(), o)?
+        let verdict = provide { core.Packed(desktop.bytes.view_of(), desktop.width) } { s.run()? }
+        assert verdict != select.Verdict.Open
         x11.keep_alive(WRITE_SECONDS)
-        (move s, verdict)
+        (move s, move desktop, verdict)
     }
 }
 
@@ -267,17 +267,27 @@ priv fn draw(o: Options) -> str
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
     assert o.gui
-    let (s, verdict) = select(o)?
-    assert verdict != Verdict.Open
+    let (s, desktop, verdict) = interact(o)?
+    assert verdict != select.Verdict.Open
     if std.sys.Env.var("SHOT_STATS") is .Some(_) {
         std.sys.Stdio.eprintln("allocations=${s.taken_later}")
     }
-    if verdict == Verdict.Cancel { fail Failure.Cancelled }
+    if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
+    provide { core.Packed(desktop.bytes.view_of(), desktop.width) } {
+        deliver(s.inner, verdict, o)?
+    }
+}
+
+/// Brings the edited picture to where the user wants it. Gives what to print.
+priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
+    needs { core.Original, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, x11.Kernel,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Failure, TargetError, png.Error, std.sys.IoError } {
     if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
-    let copying = verdict == Verdict.Copy || o.copy
-    let pinning = verdict == Verdict.Pin || o.pin
+    let copying = verdict == select.Verdict.Copy || o.copy
+    let pinning = verdict == select.Verdict.Pin || o.pin
     let other = o.raw || o.geometry || copying || pinning
-    let saving = verdict == Verdict.Save || o.path.len() > 0u64 || !other
+    let saving = verdict == select.Verdict.Save || o.path.len() > 0u64 || !other
     let path = if saving { save_edited(s, o)? } else { "" }
     assert saving == (path.len() > 0u64)
     let copied = !copying || copy_edited(s)

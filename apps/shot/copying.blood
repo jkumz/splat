@@ -49,9 +49,9 @@ pub fn open_private(size: u64) -> std.os.Fd
 }
 
 /// Copies the edited picture. Says if a program that stays has it now.
-pub fn copy_edited(s: Selector) -> bool
-    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
-        host.Spawn, x11.Kernel } {
+pub fn copy_edited(s: select.Selector) -> bool
+    needs { core.Original, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random,
+        host.Sys, host.Spawn, x11.Kernel } {
     let (file, key, writer) = begin_copy() catch { _ => return false }
     let fd = file.borrow().raw_fd()
     defer { try { std.os.close(move file)? } catch { _ => () } }

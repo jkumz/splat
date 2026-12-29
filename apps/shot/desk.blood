@@ -250,25 +250,6 @@ priv fn Desk.send_notice(mut d: Desk, now: u64) {
     d.notice_since = now
 }
 
-/// How many bytes the letter at `at` has. 0 if they are no UTF-8, which the bus would answer by
-/// closing the connection.
-pub fn letter_size(b: [u8], at: u64) -> u64 {
-    assert at < b.len
-    let first = b[at]
-    if first < 128u8 { return if first >= 32u8 && first != 127u8 { 1u64 } else { 0u64 } }
-    let size: u64 = if first >= 0xC2u8 && first < 0xE0u8 { 2u64 }
-        else if first >= 0xE0u8 && first < 0xF0u8 { 3u64 }
-        else if first >= 0xF0u8 && first < 0xF5u8 { 4u64 } else { 0u64 }
-    if size == 0u64 || at + size > b.len { return 0u64 }
-    for i in 1u64..size { if (b[at + i] & 0xC0u8) != 0x80u8 { return 0u64 } }
-    let next = b[at + 1u64]
-    // Longer forms than needed, halves of pairs, and numbers above the last letter.
-    if first == 0xE0u8 && next < 0xA0u8 || first == 0xEDu8 && next >= 0xA0u8 { return 0u64 }
-    if first == 0xF0u8 && next < 0x90u8 || first == 0xF4u8 && next >= 0x90u8 { return 0u64 }
-    assert size <= 4u64
-    size
-}
-
 /// Copies text for a notification, whose server may read markup in it.
 priv fn clean(from: [u8], mut to: [u8]) -> u64 {
     assert to.len >= 5u64
@@ -276,7 +257,7 @@ priv fn clean(from: [u8], mut to: [u8]) -> u64 {
     let size: u64 = 0u64
     while at < from.len && size + 5u64 <= to.len {
         let c = from[at]
-        let step = letter_size(from, at)
+        let step = core.letter_size(from, at)
         let word = if c == 38u8 { "&amp;" } else if c == 60u8 { "&lt;" }
             else if c == 62u8 { "&gt;" } else if step == 0u64 { "?" } else { "" }
         for i in 0u64..word.len() { to[size + i] = word.byte(i) }

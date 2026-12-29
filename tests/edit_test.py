@@ -2,7 +2,8 @@
 
 Usage: python3 -I edit_test.py REPLAY WORKDIR
 The model below knows nothing of slots, versions or damage. It keeps the list a user would expect
-and the final list is drawn by a fresh run with one single paint.
+and the final list is drawn by a fresh run with one single paint. That run also reads the untouched
+picture in the other byte order and with gaps between the rows, as macOS and Wayland keep it.
 """
 import concurrent.futures
 import copy
@@ -23,13 +24,13 @@ KINDS = ["line", "arrow", "curved", "outline", "box", "ellipse", "marker", "coun
 failures = []
 
 
-def replay(name, lines, picture, frames=256, scale=1.0, output="raw"):
+def replay(name, lines, picture, frames=256, scale=1.0, output="raw", shown=False):
     height, width = picture.shape[:2]
     script, source, out = (WORK / f"{name}.{kind}" for kind in ("txt", "in", output))
     script.write_text("\n".join(lines) + "\n")
     source.write_bytes(picture.tobytes())
     done = subprocess.run([PROGRAM, script, source, str(width), str(height), out, WORK, str(int(scale * 256)),
-                           str(frames)], capture_output=True, text=True, timeout=100, check=False)
+                           str(frames), *(["shown"] if shown else [])], capture_output=True, text=True, timeout=100, check=False)
     source.unlink()
     if done.returncode:
         return None, done.stderr[-700:]
@@ -165,7 +166,7 @@ def session(seed):
     model.run(140)
     scale = [1.0, 1.25, 2.0][seed % 3]
     edited, first = replay(f"s{seed}", model.lines, BASE, [16, 256][seed % 2], scale)
-    fresh, second = replay(f"f{seed}", model.fresh(), BASE, 256, scale)
+    fresh, second = replay(f"f{seed}", model.fresh(), BASE, 256, scale, shown=True)
     if edited is None or fresh is None:
         return f"{seed}: {first} {second}"
     if "allocations=0" not in first:

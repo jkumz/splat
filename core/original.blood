@@ -1,0 +1,57 @@
+/// Where the untouched picture comes from. X11 keeps it packed in our memory; other systems keep
+/// it in memory that they still show, in their own order of bytes.
+namespace core
+
+/// Fills `pixels` with red, green, blue and 255, from column `left` of row `y` on.
+pub service Original {
+    fn read(left: u64, y: u64, mut pixels: [u8])
+}
+
+/// Three bytes a pixel, rows without gaps. `width` is in pixels.
+pub layer Packed(bytes: [u8], width: u64): Original {
+    fn read(left: u64, y: u64, mut pixels: [u8]) {
+        let count = pixels.len / 4u64
+        assert left + count <= width
+        assert (y + 1u64) * width * PACKED <= bytes.len
+        let from = (y * width + left) * PACKED
+        unpack(bytes[from..from + count * PACKED], mut pixels)
+    }
+}
+
+/// Blue, green, red and a byte that does not count, `stride` bytes from row to row.
+pub layer Shown(bytes: [u8], width: u64, stride: u64): Original {
+    fn read(left: u64, y: u64, mut pixels: [u8]) {
+        let count = pixels.len / 4u64
+        assert left + count <= width
+        assert width * 4u64 <= stride
+        let from = y * stride + left * 4u64
+        turn(bytes[from..from + count * 4u64], mut pixels)
+    }
+}
+
+/// Blue, green, red to red, green, blue, 255.
+pub fn turn(from: [u8], mut to: [u8]) {
+    assert from.len == to.len
+    assert to.len % 4u64 == 0u64
+    let order: [u8; 16] = [
+        2u8, 1u8, 0u8, 128u8, 6u8, 5u8, 4u8, 128u8, 10u8, 9u8, 8u8, 128u8, 14u8, 13u8, 12u8, 128u8,
+    ]
+    let alpha: [u8; 16] = [
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+    ]
+    let places = std.simd.u8x16.from_array(order)
+    let opaque = std.simd.u8x16.from_array(alpha)
+    let i: u64 = 0u64
+    while i + 16u64 <= to.len {
+        let v = std.simd.u8x16.load(from, i).swizzle(places) | opaque
+        std.simd.u8x16.store(v, mut to, i)
+        i += 16u64
+    }
+    while i < to.len {
+        to[i] = from[i + 2u64]
+        to[i + 1u64] = from[i + 1u64]
+        to[i + 2u64] = from[i]
+        to[i + 3u64] = 255u8
+        i += 4u64
+    }
+}

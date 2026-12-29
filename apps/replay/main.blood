@@ -1,5 +1,7 @@
 namespace replay
 
+/// Bytes after each row when the ninth argument asks for the other kind of picture.
+const GAP: u64 = 192u64
 const HELP: str = "usage: replay SCRIPT INPUT.rgba WIDTH HEIGHT OUTPUT SCRATCH_DIR SCALE FRAMES
 Output ending in .png is a PNG, anything else is raw RGBA. SCALE is in 1/256.
 Script lines:
@@ -174,8 +176,8 @@ priv fn change(mut s: Session, mut w: Words, text: [u8], moving: bool)
 }
 
 /// Runs one line. A refused edit is counted and the session goes on, as the real tool will.
-priv fn run_line(mut s: Session, mut w: Words, text: [u8], original: [u8])
-    needs { store.Disk } fails { store.Error, std.Malformed } {
+priv fn run_line(mut s: Session, mut w: Words, text: [u8])
+    needs { store.Disk, core.Original } fails { store.Error, std.Malformed } {
     let word = w.next(text)
     if word.0 == word.1 { return }
     if is_word(text, word, "add") {
@@ -198,23 +200,23 @@ priv fn run_line(mut s: Session, mut w: Words, text: [u8], original: [u8])
     } else if is_word(text, word, "redo") {
         let _ = s.history.redo(mut s.canvas.damage)?
     } else if is_word(text, word, "paint") {
-        finish(mut s, original)?
+        finish(mut s)?
     } else { fail std.Malformed { at: word.0 } }
 }
 
-priv fn finish(mut s: Session, original: [u8]) needs { store.Disk } fails { store.Error } {
-    s.canvas.begin(mut s.history, original)?
+priv fn finish(mut s: Session) needs { store.Disk, core.Original } fails { store.Error } {
+    s.canvas.begin(mut s.history)?
     while !s.canvas.work(mut s.history, SLICE)? { }
     assert s.canvas.is_finished()
 }
 
-priv fn run_script(mut s: Session, text: [u8], original: [u8])
-    needs { store.Disk } fails { store.Error, std.Malformed } {
+priv fn run_script(mut s: Session, text: [u8])
+    needs { store.Disk, core.Original } fails { store.Error, std.Malformed } {
     let at: u64 = 0u64
     while at < text.len {
         let end = std.bytes.find_byte(text, at, text.len, 10u8)
         let words = Words { at: at, end: end }
-        run_line(mut s, mut words, text, original) catch {
+        run_line(mut s, mut words, text) catch {
             store.Error.NoSpace => { s.refused += 1u64 }
             store.Error.Disk => fail store.Error.Disk
             store.Error.Corrupt => fail store.Error.Corrupt
@@ -222,13 +224,13 @@ priv fn run_script(mut s: Session, text: [u8], original: [u8])
         }
         at = end + 1u64
     }
-    finish(mut s, original)?
+    finish(mut s)?
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Random }
     fails { std.sys.IoError, std.os.Errno, store.Error, png.Error, std.Malformed, std.Overflow } {
     let args = std.os.args()
-    if args.len() != 8u64 {
+    if args.len() < 8u64 || args.len() > 9u64 {
         std.sys.Stdio.eprintln(HELP)
         fail std.Malformed { at: 0u64 }
     }
@@ -237,8 +239,6 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.s
     let width = std.text.parse_u64(args[2u64])?
     let height = std.text.parse_u64(args[3u64])?
     assert original.len() == width * height * 4u64
-    let packed = std.Vec.filled<u8>(width * height * core.PACKED, 0u8)
-    core.pack(original.view_of(), mut packed.slice_mut(0u64, width * height * core.PACKED))
     let scale = std.text.parse_u64(args[6u64])?.to_f64() / 256.0
     let frames = std.text.parse_u64(args[7u64])?
     let scratch = store.open_scratch(args[5u64])?
@@ -252,23 +252,61 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.s
         writer: core.StrokeWriter.new(),
         refused: 0u64,
     }
+    if args.len() == 9u64 {
+        let stride = width * 4u64 + GAP
+        let shown = as_shown(original.view_of(), width, height, stride)
+        provide { core.Shown(shown.view_of(), width, stride) } {
+            run(mut s, script.view_of(), scratch.borrow().raw_fd(), args[4u64], width, height)?
+        }
+        return
+    }
+    let packed = std.Vec.filled<u8>(width * height * core.PACKED, 0u8)
+    core.pack(original.view_of(), mut packed.slice_mut(0u64, width * height * core.PACKED))
+    provide { core.Packed(packed.view_of(), width) } {
+        run(mut s, script.view_of(), scratch.borrow().raw_fd(), args[4u64], width, height)?
+    }
+}
+
+/// The same picture as macOS and Wayland keep it: blue first, and with a gap after each row.
+priv fn as_shown(from: [u8], width: u64, height: u64, stride: u64) -> Vec<u8> {
+    assert stride >= width * 4u64
+    assert from.len == width * height * 4u64
+    let to = std.Vec.filled<u8>(stride * height, 0x55u8)
+    for y in 0u64..height {
+        for x in 0u64..width {
+            let a = (y * width + x) * 4u64
+            let b = y * stride + x * 4u64
+            for k in 0u64..3u64 { to[b + k] = from[a + 2u64 - k] }
+        }
+    }
+    to
+}
+
+/// Runs the script, writes the picture and says what it took.
+priv fn run(
+    mut s: Session, script: [u8], scratch: i32, path: str, width: u64, height: u64,
+)
+    needs { core.Original, std.sys.Stdio, std.os.Libc }
+    fails { std.os.Errno, store.Error, png.Error, std.Malformed } {
+    assert width > 0u64
+    assert height > 0u64
     let encoder = png.Encoder.new(width)
     let row = std.Vec.filled<u8>(width * 4u64, 0u8)
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
-    let out = std.os.open_bytes(args[4u64], flags, 384u32)?
+    let out = std.os.open_bytes(path, flags, 384u32)?
     defer { try { std.os.close(move out)? } catch { _ => () } }
-    let compressed = args[4u64].ends_with(".png")
+    let compressed = path.ends_with(".png")
     let resident = std.perf.rss_bytes().unwrap_or(0u64)
     let allocations = std.perf.heap_allocs()
     let started = std.perf.now_ns()
-    provide { std.os.FdAtSys, store.Disk.File(scratch.borrow().raw_fd()) } {
-        run_script(mut s, script.view_of(), packed.view_of())?
+    provide { std.os.FdAtSys, store.Disk.File(scratch) } {
+        run_script(mut s, script)?
     }
     let edited = std.perf.now_ns()
     provide { png.Sink.File(out.borrow().raw_fd()) } {
         if compressed { encoder.begin(width, height, png.Colour.Rgb)? }
         for y in 0u64..height {
-            s.canvas.read_row(packed.view_of(), y, mut row.slice_mut(0u64, width * 4u64))
+            s.canvas.read_row(y, mut row.slice_mut(0u64, width * 4u64))
             if compressed { encoder.row(row.view_of())? } else { png.Sink.write(row.view_of())? }
         }
         if compressed { encoder.finish()? }

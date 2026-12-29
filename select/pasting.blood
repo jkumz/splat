@@ -1,0 +1,62 @@
+/// Letters from the clipboard into the text that is being typed.
+namespace select
+
+const TAB_WIDTH: u64 = 4u64
+const UNKNOWN_LETTER: u32 = 0xFFFDu32
+
+/// The user pressed the keys for pasting since the last question.
+pub fn Selector.takes_paste(mut s: Selector) -> bool {
+    let wanted = s.wants_paste
+    assert !wanted || s.session.typing || !s.writer.open
+    s.wants_paste = false
+    assert !s.wants_paste
+    wanted
+}
+
+/// A text is open, so letters from the clipboard have a place.
+pub fn Selector.is_writing(s: Selector) -> bool { s.writer.open }
+
+/// Puts letters at the caret: UTF-8, or Latin-1. What does not fit is left out.
+pub fn Selector.paste(mut s: Selector, text: [u8], latin: bool) {
+    assert s.writer.open
+    let at: u64 = 0u64
+    let size = text.len
+    assert size <= core.TEXT_MAX
+    let after_return = false
+    while at < size {
+        let c = text[at]
+        let step = if latin || c < 128u8 { 1u64 }
+            else { core.letter_size(text[0u64..size], at) }
+        // The end may have been cut through a letter.
+        if step == 0u64 && at + 4u64 > size && size == core.TEXT_MAX { return }
+        let point = if step == 1u64 { c.to_u32() } else if step == 0u64 { UNKNOWN_LETTER }
+            else { decoded(text[at..at + step]) }
+        at += std.num.max(step, 1u64)
+        let skipped = point == 10u32 && after_return
+        after_return = point == 13u32
+        if !skipped && !s.add_pasted(point) { return }
+    }
+}
+
+/// The number of a letter whose bytes are known to be right.
+priv fn decoded(b: [u8]) -> u32 {
+    assert b.len >= 2u64
+    assert b.len <= 4u64
+    let point = b[0u64].to_u32() & (0x7Fu32 >> b.len.to_u32())
+    for i in 1u64..b.len { point = point << 6u32 | (b[i] & 63u8).to_u32() }
+    point
+}
+
+/// Adds one letter. Control characters have no picture and are left out. Says if there is room.
+priv fn Selector.add_pasted(mut s: Selector, point: u32) -> bool {
+    assert point <= 0x10_FFFFu32
+    if point == 9u32 {
+        for _ in 0u64..TAB_WIDTH { if !s.writer.add(32u32) { return false } }
+        return true
+    }
+    let line_end = point == 13u32 || point == 10u32 || point == 0x2028u32 || point == 0x2029u32
+    if line_end { return s.writer.add(10u32) }
+    assert TAB_WIDTH > 0u64
+    if point < 32u32 || point >= 127u32 && point < 160u32 { return true }
+    s.writer.add(point)
+}

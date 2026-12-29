@@ -1,0 +1,340 @@
+/// The interactive selector: the session, the editor and what the windows must show again.
+namespace select
+
+/// Nobody touched the selector for this long and nothing was selected, so it goes away.
+const IDLE_MS: u64 = 300_000u64
+/// Annotation pages in memory: 64 of 4 KiB.
+const FRAMES: u64 = 64u64
+const CELL: i64 = 64i64
+/// 512 pixels, the widest area the rasteriser takes.
+const RUN_CELLS: i64 = 8i64
+pub const MONITORS_MAX: u64 = 16u64
+/// The most bytes that `render` fills at once: 8 cells of 64 x 64 pixels.
+pub const PART_SIZE: u64 = 131_072u64
+
+/// What the program knows before the user touches anything. Places are pixels of the desktop.
+pub struct Start {
+    pub scale: f64
+    pub monitors: Vec<raster.Rect>
+    /// Where the pointer is.
+    pub at: overlay.Place
+    /// The command line says already what shall happen, so one button finishes.
+    pub output: bool
+    /// Letting go of the button finishes at once.
+    pub hasty: bool
+    /// Tool sizes from the settings, 0 for none.
+    pub sizes: [u32; 12]
+    pub colour: Option<raster.Colour>
+    /// Selected from the start, inside the desktop.
+    pub preset: Option<raster.Rect>
+    /// The font family for texts, empty for the system's.
+    pub font: str
+}
+
+/// Everything the selector owns. All memory is taken in `Selector.new`.
+pub struct Selector {
+    pub session: overlay.Session
+    pub editor: overlay.Editor
+    priv monitors: Vec<raster.Rect>
+    priv size: raster.Rect
+    /// What the windows must show again.
+    priv damage: core.Damage
+    priv writer: Writer
+    /// The user wants the clipboard's text at the caret.
+    priv wants_paste: bool
+    priv tile: raster.Tile
+    /// The look that the windows show, once `damage` is painted.
+    priv shown: overlay.Look
+    /// Where `next_part` goes on: monitor, row and column of cells.
+    priv next: (u64, i64, i64)
+    priv active_ms: u64
+}
+
+/// What the user decided.
+@derive(Copy, Eq)
+pub enum Verdict { Open, Cancel, Accept, Save, Copy, Pin }
+
+/// A piece of one monitor that must be shown again. It fits into `PART_SIZE` bytes.
+@derive(Copy, Eq)
+pub struct Part { pub monitor: u64, pub area: raster.Rect }
+
+@derive(Copy, Eq)
+pub enum Cursor {
+    Arrow, Move, Across, Along, TopLeft, TopRight, BottomLeft, BottomRight, Cross,
+}
+
+/// The desktop is `size`, from 0, 0 on. `key` encrypts what goes to the disk.
+pub fn Selector.new(move start: Start, size: raster.Rect, key: [u8]) -> Selector {
+    assert size.left == 0i64
+    assert size.top == 0i64
+    assert start.monitors.len() > 0u64
+    assert start.monitors.len() <= MONITORS_MAX
+    let width = size.right.to_u64()
+    let height = size.bottom.to_u64()
+    let area = monitor_at(start.monitors.view_of(), start.at)
+    let session = overlay.Session.new(start.scale, area, start.output, start.hasty)
+    session.prefer(start.sizes, start.colour)
+    if start.preset is .Some(box) { session.preset(box) }
+    let damage = core.Damage.new(width, height)
+    let _ = damage.add(size)
+    let look = session.look
+    let scale = start.scale
+    Selector {
+        session: session,
+        editor: overlay.Editor.new(store.Pool.new(FRAMES, key), width, height, scale),
+        monitors: start.monitors.clone(), size: size, damage: move damage,
+        writer: Writer.new(start.font.clone()), wants_paste: false, tile: raster.Tile.new(),
+        shown: look, next: (0u64, 0i64, 0i64), active_ms: 0u64,
+    }
+}
+
+/// The monitor at a place. Places between monitors belong to the first one.
+pub fn monitor_at(monitors: [raster.Rect], p: overlay.Place) -> raster.Rect {
+    assert monitors.len > 0u64
+    assert monitors.len <= MONITORS_MAX
+    for area in monitors { if overlay.contains(area, p) { return area } }
+    monitors[0u64]
+}
+
+/// Brings everything up to date for this moment, as far as one slice of work goes. Gives true when
+/// `next_part` may be asked.
+pub fn Selector.work(mut s: Selector, now_ms: u64) -> bool
+    needs { core.Original, store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
+    assert !s.size.is_empty()
+    assert now_ms >= s.active_ms
+    s.session.tick(now_ms)
+    let done = s.editor.work(mut s.damage)?
+    // While a long repaint runs, keys gather and are shown together after it.
+    if done && s.show_text()? { done = s.editor.work(mut s.damage)? }
+    // Work may have caught up with a drag.
+    s.look_again()?
+    overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
+    s.shown = s.session.look
+    s.next = (0u64, -1i64, 0i64)
+    done
+}
+
+/// How long the program may wait for input before it calls `work` again.
+pub fn Selector.wait_ms(s: Selector, most: u64) -> u64 {
+    assert most > 0u64
+    let wait = s.session.wait_ms(most)
+    assert wait <= most
+    wait
+}
+
+/// Nobody has used it for so long that it should go away.
+pub fn Selector.is_forgotten(s: Selector, now_ms: u64) -> bool {
+    assert now_ms >= s.active_ms
+    assert IDLE_MS > 0u64
+    let quiet = !s.session.look.selected && !s.editor.history.can_undo()
+    quiet && now_ms - s.active_ms > IDLE_MS
+}
+
+/// After the decision: finishes the picture slice by slice. Gives true when it is done.
+pub fn Selector.settle(mut s: Selector) -> bool needs { core.Original, store.Disk }
+    fails { store.Error } {
+    let done = s.editor.work(mut s.damage)?
+    assert done || s.editor.is_behind()
+    assert !done || !s.editor.is_behind()
+    done
+}
+
+/// The windows lost what they showed there.
+pub fn Selector.damage_area(mut s: Selector, area: raster.Rect) {
+    assert !s.size.is_empty()
+    let _ = s.damage.add(area)
+    assert !s.damage.is_empty() || area.meet(s.size).is_empty()
+}
+
+pub fn Selector.is_stroking(s: Selector) -> bool { s.editor.is_stroking() }
+
+pub fn Selector.is_typing(s: Selector) -> bool { s.session.typing }
+
+/// Pieces of memory that finding the fonts took, once.
+pub fn Selector.font_allocs(s: Selector) -> u64 { s.writer.taken }
+
+/// The user moved, pressed or let go of something, or typed.
+pub fn Selector.input(mut s: Selector, what: overlay.Input, control: bool, now_ms: u64)
+    -> Verdict
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys } fails { store.Error } {
+    assert now_ms >= s.active_ms
+    s.active_ms = now_ms
+    // Whether a press is inside the text depends on all the keys before it.
+    if what is .Press { .. } { let _ = s.show_text()? }
+    match what {
+        .Press { at, .. } | .Motion { at, .. } => {
+            if !s.session.locked {
+                s.session.enter(monitor_at(s.monitors.view_of(), at))
+            }
+        }
+        _ => {}
+    }
+    assert s.session.now_ms <= s.active_ms
+    let step = s.session.on(what)
+    s.obey(step, control)?
+}
+
+/// Carries out what the session asks for.
+priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Verdict
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys } fails { store.Error } {
+    assert s.session.look.size > 0u32
+    assert s.session.look.size <= overlay.SIZE_MAX
+    let step = asked
+    if s.writer.open {
+        if s.session.typing { s.restyle_text() } else { s.end_writing()? }
+    }
+    if step == overlay.Step.Probe {
+        let found = s.editor.pick(s.session.press, s.session.scale)?
+        step = s.session.picked(found)
+    }
+    if s.obey_writing(step)? { return Verdict.Open }
+    if s.session.look.object is .Some(object) {
+        if s.obey_object(step, object)? { return Verdict.Open }
+    }
+    match step {
+        .Accept => return Verdict.Accept,
+        .Save => return Verdict.Save,
+        .Pin => return Verdict.Pin,
+        .Copy => return Verdict.Copy,
+        .Cancel => return Verdict.Cancel,
+        .Begin => {
+            let .Some(tool) = s.session.look.tool else { assert false }
+            let size = s.session.look.size
+            s.editor.begin(tool, size, s.session.look.colour, s.session.press)?
+        }
+        .Extend => s.editor.extend(s.session.at, control, mut s.damage)?,
+        .Finish => s.editor.finish()?,
+        .Abandon => s.editor.abandon(mut s.damage)?,
+        .Undo => s.editor.undo()?,
+        .Redo => s.editor.redo()?,
+        _ => {}
+    }
+    s.look_again()?
+    Verdict.Open
+}
+
+/// Steps that only concern the selected annotation. Says if this was one.
+priv fn Selector.obey_object(mut s: Selector, step: overlay.Step, object: overlay.Object) -> bool
+    needs { store.Disk } fails { store.Error } {
+    let slot = object.slot
+    assert slot != core.NONE
+    assert step != overlay.Step.Probe
+    assert object.width > 0u32
+    match step {
+        .Grasp => s.editor.grasp(slot, s.session.knob, s.session.press)?,
+        .Delete => s.editor.delete(slot)?,
+        .Recolour => s.editor.recolour(slot, s.session.look.colour)?,
+        .Resize => s.editor.resize(slot, s.session.wanted_size)?,
+        _ => return false,
+    }
+    s.look_again()?
+    true
+}
+
+/// An edit may have changed or removed the selected annotation.
+priv fn Selector.look_again(mut s: Selector) needs { store.Disk } fails { store.Error } {
+    let .Some(object) = s.session.look.object else { return }
+    let now = s.editor.describe(object.slot)?
+    assert now is .None || !s.size.is_empty()
+    s.session.refresh(now)
+    assert s.session.look.object == now
+}
+
+/// The pointer's shape at its place.
+pub fn Selector.cursor(s: Selector) -> Cursor {
+    assert !s.session.look.area.is_empty()
+    if s.session.look.hover is .Some(_) || s.session.look.wheel { return Cursor.Arrow }
+    match s.session.grip() {
+        .Inside => Cursor.Move,
+        .Left | .Right => Cursor.Across,
+        .Top | .Bottom => Cursor.Along,
+        .TopLeft => Cursor.TopLeft,
+        .TopRight => Cursor.TopRight,
+        .BottomLeft => Cursor.BottomLeft,
+        .BottomRight => Cursor.BottomRight,
+        .None => Cursor.Cross,
+    }
+}
+
+/// The next damaged piece: a run of up to 8 cells. `None` when everything is shown.
+///
+/// Every piece must then be rendered and shown, before anything else is asked of the selector.
+pub fn Selector.next_part(mut s: Selector) -> Option<Part> {
+    assert !s.editor.is_behind()
+    if s.damage.is_empty() { return .None }
+    let (monitor, row, column) = s.next
+    while monitor < s.monitors.len() {
+        let area = s.monitors[monitor]
+        let cells = s.damage.span(area)
+        if row < cells.top {
+            row = cells.top
+            column = cells.left
+        }
+        while row < cells.bottom {
+            while column < cells.right {
+                let to = s.run_end(row, column, cells.right)
+                if to > column {
+                    s.next = (monitor, row, to)
+                    return .Some(Part { monitor: monitor, area: s.run_area(area, row, column, to) })
+                }
+                column += 1i64
+            }
+            row += 1i64
+            column = cells.left
+        }
+        monitor += 1u64
+        row = -1i64
+    }
+    s.damage.clear()
+    assert s.damage.is_empty()
+    .None
+}
+
+priv fn Selector.run_area(s: Selector, monitor: raster.Rect, row: i64, from: i64, to: i64)
+    -> raster.Rect {
+    assert from < to
+    let area = raster.Rect {
+        left: from * CELL, top: row * CELL, right: to * CELL, bottom: (row + 1i64) * CELL,
+    }.meet(monitor).meet(s.size)
+    assert !area.is_empty()
+    area
+}
+
+/// Where the damaged cells that start at `from` end.
+priv fn Selector.run_end(s: Selector, row: i64, from: i64, end: i64) -> i64 {
+    assert from < end
+    let to = from
+    let most = std.num.min(end, from + RUN_CELLS)
+    while to < most && s.damage.has(to.to_u64(), row.to_u64()) { to += 1i64 }
+    assert to >= from
+    assert to - from <= RUN_CELLS
+    to
+}
+
+/// Fills `pixels` with what the windows show in `area`: red, green, blue, 255.
+pub fn Selector.render(mut s: Selector, area: raster.Rect, mut pixels: [u8])
+    needs { core.Original, store.Disk } fails { store.Error } {
+    assert area.meet(s.size) == area
+    assert pixels.len <= PART_SIZE
+    s.editor.read(area, mut pixels)?
+    overlay.paint(s.shown, s.session, mut s.tile, area, mut pixels)
+}
+
+/// The part of the desktop to keep.
+pub fn Selector.result(s: Selector) -> raster.Rect {
+    let r = s.session.result()
+    assert !r.is_empty()
+    assert r.meet(s.size) == r
+    r
+}
+
+/// The selection as stock prints it, relative to its monitor.
+pub fn Selector.geometry(s: Selector) -> str {
+    let r = s.result()
+    let area = s.session.look.area
+    assert r.left >= area.left
+    assert r.top >= area.top
+    "${r.right - r.left}x${r.bottom - r.top}+${r.left - area.left}+${r.top - area.top}"
+}

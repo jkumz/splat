@@ -1,12 +1,10 @@
-/// The interactive selector: connects the X11 windows, the session and the editor.
+/// The selector on X11: windows over the monitors, input held by us, pixels through the server.
 namespace shot
 
 /// Between two signs of life. The process ends if it hangs longer than this with all input held.
 const ALIVE_SECONDS: u32 = 20u32
 /// The longest wait for input, well below `ALIVE_SECONDS`.
 const WAIT_MS: u64 = 5_000u64
-/// Nobody touched the selector for this long and nothing was selected, so it goes away.
-const IDLE_MS: u64 = 300_000u64
 /// How long another program may hold the input, for example an open menu.
 const GRAB_MS: u64 = 10_000u64
 const GRAB_RETRY_MS: u64 = 50u64
@@ -14,48 +12,31 @@ const GRAB_RETRY_MS: u64 = 50u64
 const REGRAB_MS: u64 = 250u64
 /// Events handled before painting again.
 const BATCH_MAX: u64 = 1_024u64
-/// Annotation pages in memory: 64 of 4 KiB.
-const FRAMES: u64 = 64u64
-const CELL: i64 = 64i64
-/// 512 pixels, the widest area the rasteriser takes.
-const RUN_CELLS: i64 = 8i64
 
 const STATE_SHIFT: u32 = 1u32
 const STATE_CONTROL: u32 = 4u32
 
-/// Everything the selector owns. All memory is taken in `Selector.new`.
-pub struct Selector {
+pub struct Front {
     priv link: x11.Connection
     priv screen: x11.Screen
-    priv keys: keys.KeyMap
-    priv session: overlay.Session
-    pub editor: overlay.Editor
-    /// The desktop as it was, three bytes a pixel.
-    pub picture: Vec<u8>
-    priv size: raster.Rect
-    /// What the windows must show again.
-    priv damage: core.Damage
-    writer: Writer
+    priv board: keys.KeyMap
+    priv composer: keys.Composer
+    pub inner: select.Selector
     paste: Paste
     priv strip: Vec<u8>
-    priv tile: raster.Tile
-    /// The look that the windows show, once `damage` is painted.
-    priv shown: overlay.Look
     /// All mouse and keyboard input comes to us.
     priv held: bool
     /// Something is in front of the windows, for example a screen locker.
     priv covered: bool
     priv started_ns: u64
-    priv active_ms: u64
     /// Pieces of memory taken when the first picture was complete, and since then outside of
     /// the start of the text tool. There must be none.
     priv taken_first: u64
     pub taken_later: u64
 }
 
-/// What the user decided.
-@derive(Copy, Eq)
-pub enum Verdict { Open, Cancel, Accept, Save, Copy, Pin }
+/// The desktop as it was, three bytes a pixel.
+pub struct Desktop { pub bytes: Vec<u8>, pub width: u64 }
 
 /// Moves the desktop out of the shared file, from its end, giving the file's memory back on the
 /// way. So the picture is never in memory twice.
@@ -91,75 +72,78 @@ pub fn scale_of(dpi: Option<u64>) -> f64 {
     scale
 }
 
-/// The monitor at a place. Places between monitors belong to the first one.
-priv fn monitor_at(s: x11.Screen, p: overlay.Place) -> raster.Rect {
-    assert s.count() > 0u64
-    assert s.count() <= x11.MONITORS_MAX
-    for i in 0u64..s.count() { if overlay.contains(s.area(i), p) { return s.area(i) } }
-    s.area(0u64)
-}
-
 /// Copies the desktop, then covers every monitor with a window that shows the copy.
-pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Options)
-    -> Selector
+pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Options)
+    -> (Front, Desktop)
     needs { x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Random,
         std.sys.Clock }
     fails { Failure, x11.Error, std.os.Errno } {
     let dpi = link.text_dpi()?
     assert o.gui
-    let everything = Options {
+    let (plan, file) = take(mut link, whole_desktop())?
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    assert plan.area.left == 0i64
+    assert plan.area.top == 0i64
+    let width = plan.area.right.to_u64()
+    let size = width * plan.area.bottom.to_u64() * core.PACKED
+    let desktop = Desktop { bytes: std.Vec.filled<u8>(size, 0u8), width: width }
+    absorb(mut file, plan, mut desktop.bytes)?
+    let screen = x11.Screen.open(mut link, strips)?
+    // The input comes first. Covering a selector that already runs would make it let go.
+    take_input(screen, mut link)?
+    let monitors: Vec<raster.Rect> = []
+    for i in 0u64..plan.count {
+        screen.cover(mut link, plan.monitors[i])?
+        monitors.push(plan.monitors[i])
+    }
+    let board = keys.KeyMap.new()
+    link.load_keys(mut board, screen.keys_major())?
+    let (x, y) = link.pointer()?
+    let start = begin(o, scale_of(dpi), move monitors, overlay.Place { x: x, y: y })?
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let front = Front {
+        link: move link, screen: screen, board: move board, composer: keys.Composer.new(),
+        inner: select.Selector.new(move start, plan.area, key.view_of()), paste: Paste.new(),
+        strip: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
+        held: true, covered: false, started_ns: std.perf.now_ns(),
+        taken_first: 0u64, taken_later: 0u64,
+    }
+    (move front, move desktop)
+}
+
+priv fn whole_desktop() -> Options {
+    Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
         raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
         pins: false, pack: false, pin: false, stay: false, hotkey: .None, tray: false,
         notices: false, tell: false, folder: "",
         sizes: [0u32; 12], colour: .None, smooth: true,
     }
-    let (plan, file) = take(mut link, everything)?
-    defer { try { std.os.close(move file)? } catch { _ => () } }
-    assert plan.area.left == 0i64
-    assert plan.area.top == 0i64
-    let width = plan.area.right.to_u64()
-    let height = plan.area.bottom.to_u64()
-    let picture = std.Vec.filled<u8>(width * height * core.PACKED, 0u8)
-    absorb(mut file, plan, mut picture)?
-    let screen = x11.Screen.open(mut link, strips)?
-    // The input comes first. Covering a selector that already runs would make it let go.
-    take_input(screen, mut link)?
-    for i in 0u64..plan.count { screen.cover(mut link, plan.monitors[i])? }
-    let layout = keys.KeyMap.new()
-    link.load_keys(mut layout, screen.keys_major())?
-    let (x, y) = link.pointer()?
-    let area = monitor_at(screen, overlay.Place { x: x, y: y })
-    let scale = scale_of(dpi)
-    // The command line says already what shall happen, so one button finishes.
-    let output = o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin
-    let session = overlay.Session.new(scale, area, output, o.hasty)
-    session.prefer(o.sizes, o.colour)
+}
+
+/// Puts the command line and the settings into the selector's words.
+pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overlay.Place)
+    -> select.Start fails { Failure } {
+    assert monitors.len() > 0u64
+    let area = select.monitor_at(monitors.view_of(), at)
+    let preset: Option<raster.Rect> = .None
     if o.crop is .Some(r) {
         let box = raster.Rect {
             left: area.left + r.left, top: area.top + r.top,
             right: area.left + r.left + r.width, bottom: area.top + r.top + r.height,
         }.meet(area)
         if box.is_empty() { fail Failure.Outside }
-        session.preset(box)
+        preset = .Some(box)
     }
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
-    let damage = core.Damage.new(width, height)
-    let _ = damage.add(plan.area)
-    let look = session.look
-    Selector {
-        link: move link, screen: screen, keys: move layout, session: session,
-        editor: overlay.Editor.new(store.Pool.new(FRAMES, key.view_of()), width, height, scale),
-        picture: move picture, size: plan.area, damage: move damage,
-        writer: Writer.new(o.font.clone()), paste: Paste.new(),
-        strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8),
-        tile: raster.Tile.new(), shown: look,
-        held: true, covered: false, started_ns: std.perf.now_ns(), active_ms: 0u64,
-        taken_first: 0u64, taken_later: 0u64,
+    assert scale >= 1.0
+    select.Start {
+        scale: scale, monitors: move monitors, at: at,
+        output: o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin,
+        hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
     }
 }
 
-pub fn Selector.now_ms(s: Selector) -> u64 {
+pub fn Front.now_ms(s: Front) -> u64 {
     let now = std.perf.now_ns()
     assert now >= s.started_ns
     assert now - s.started_ns < 1u64 << 62u64
@@ -167,36 +151,28 @@ pub fn Selector.now_ms(s: Selector) -> u64 {
 }
 
 /// Runs until the user decides.
-pub fn Selector.run(mut s: Selector) -> Verdict
-    needs { x11.Wire, x11.Kernel, store.Disk, std.os.FdAtSys, std.sys.Clock, typeset.Dl,
-        typeset.Hb, std.Unsafe,
-        std.sys.Env, std.os.Libc }
+pub fn Front.run(mut s: Front) -> select.Verdict
+    needs { x11.Wire, x11.Kernel, core.Original, store.Disk, std.os.FdAtSys, std.sys.Clock,
+        typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { Failure, x11.Error, store.Error, std.os.Errno } {
     assert s.held
     assert !s.covered
-    let verdict = Verdict.Open
-    while verdict == Verdict.Open {
+    let verdict = select.Verdict.Open
+    while verdict == select.Verdict.Open {
         x11.keep_alive(ALIVE_SECONDS)
-        s.session.tick(s.now_ms())
-        let done = s.editor.work(s.picture.view_of(), mut s.damage)?
-        // While a long repaint runs, keys gather and are shown together after it.
-        if done && s.show_text()? { done = s.editor.work(s.picture.view_of(), mut s.damage)? }
-        // Work may have caught up with a drag.
-        s.look_again()?
-        overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
-        s.shown = s.session.look
+        let done = s.inner.work(s.now_ms())?
         if done { s.paint()? }
         if done && s.taken_first == 0u64 { s.taken_first = std.perf.heap_allocs() }
-        s.screen.point(mut s.link, cursor_of(s.session))?
+        s.screen.point(mut s.link, shape_of(s.inner.cursor()))?
         if !s.held && !s.covered { s.held = s.screen.grab(mut s.link)? }
         let most = if s.held { WAIT_MS } else { REGRAB_MS }
-        verdict = s.listen(if done { s.session.wait_ms(most) } else { 0u64 })?
-        let quiet = !s.session.look.selected && !s.editor.history.can_undo()
-        if quiet && s.now_ms() - s.active_ms > IDLE_MS { verdict = Verdict.Cancel }
+        verdict = s.listen(if done { s.inner.wait_ms(most) } else { 0u64 })?
+        if verdict == select.Verdict.Open && s.inner.is_forgotten(s.now_ms()) {
+            verdict = select.Verdict.Cancel
+        }
     }
-    while !s.editor.work(s.picture.view_of(), mut s.damage)? { x11.keep_alive(ALIVE_SECONDS) }
-    assert !s.editor.is_behind()
-    s.taken_later = std.perf.heap_allocs() - s.taken_first - s.writer.taken
+    while !s.inner.settle()? { x11.keep_alive(ALIVE_SECONDS) }
+    s.taken_later = std.perf.heap_allocs() - s.taken_first - s.inner.font_allocs()
     verdict
 }
 
@@ -215,7 +191,7 @@ priv fn take_input(screen: x11.Screen, mut link: x11.Connection)
 
 /// Handles what the user did. Movement is skipped when newer movement is waiting, except while
 /// a pencil follows it.
-priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
+priv fn Front.listen(mut s: Front, wait_ms: u64) -> select.Verdict
     needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     let wait = wait_ms
@@ -225,8 +201,9 @@ priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
         let .Some(event) = s.screen.next(mut s.link, wait)? else { break }
         wait = 0u64
         if event is .Motion { x, y, state } {
-            if s.editor.is_stroking() { let _ = s.move_to(overlay.Place { x: x, y: y }, state)? }
-            else { moved = .Some((overlay.Place { x: x, y: y }, state)) }
+            let at = overlay.Place { x: x, y: y }
+            if s.inner.is_stroking() { let _ = s.move_to(at, state)? }
+            else { moved = .Some((at, state)) }
             continue
         }
         if moved is .Some(m) {
@@ -236,27 +213,24 @@ priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
         if event is .Other { s.hear_paste()? }
         let verdict = s.handle(event)?
         s.begin_paste()?
-        if verdict != Verdict.Open { return verdict }
+        if verdict != select.Verdict.Open { return verdict }
     }
     if moved is .Some(m) { let _ = s.move_to(m.0, m.1)? }
     // Nothing is left over that could be taken for the next event.
     assert s.link.left == 0u64
-    Verdict.Open
+    select.Verdict.Open
 }
 
-priv fn Selector.move_to(mut s: Selector, at: overlay.Place, state: u32) -> Verdict
+priv fn Front.move_to(mut s: Front, at: overlay.Place, state: u32) -> select.Verdict
     needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
         std.os.FdAtSys } fails { store.Error } {
-    assert !s.size.is_empty()
-    s.active_ms = s.now_ms()
-    assert s.active_ms < 1u64 << 40u64
-    if !s.session.locked { s.session.enter(monitor_at(s.screen, at)) }
     let control = (state & STATE_CONTROL) != 0u32
-    let step = s.session.on(overlay.Input.Motion { at: at, control: control })
-    s.obey(step, control)?
+    let now = s.now_ms()
+    assert now < 1u64 << 40u64
+    s.inner.input(overlay.Input.Motion { at: at, control: control }, control, now)?
 }
 
-priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
+priv fn Front.handle(mut s: Front, event: x11.Event) -> select.Verdict
     needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     assert !(event is .Motion { .. })
@@ -265,10 +239,8 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
     match event {
         .Press { button, x, y, state: held, time_ms } => {
             state = held
-            // Whether a press is inside the text depends on all the keys before it.
-            let _ = s.show_text()?
+            s.composer.clear()
             let at = overlay.Place { x: x, y: y }
-            if !s.session.locked { s.session.enter(monitor_at(s.screen, at)) }
             input = .Some(overlay.Input.Press { button: button, at: at, time_ms: time_ms })
         }
         .Release { button, x, y, state: held } => {
@@ -278,14 +250,10 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
         }
         .Key { code, state: held } => {
             state = held
-            let point = if s.session.typing { s.typed_by(code, held) } else { 0u32 }
-            input = .Some(overlay.Input.Key {
-                key: s.key_of(code, held), point: point, control: (held & STATE_CONTROL) != 0u32,
-                shift: (held & STATE_SHIFT) != 0u32,
-            })
+            input = s.key_input(code, held)
         }
-        .Damaged(area) => { let _ = s.damage.add(area) }
-        .Keyboard => s.link.load_keys(mut s.keys, s.screen.keys_major())?,
+        .Damaged(area) => s.inner.damage_area(area),
+        .Keyboard => s.link.load_keys(mut s.board, s.screen.keys_major())?,
         .Covered => {
             // A screen locker needs the input more than we do.
             if s.held { s.screen.release(mut s.link)? }
@@ -294,90 +262,42 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
         }
         .Uncovered => { s.covered = false }
         // The picture no longer matches the desktop.
-        .Monitors => return Verdict.Cancel,
+        .Monitors => return select.Verdict.Cancel,
         _ => {}
     }
-    let .Some(real) = input else { return Verdict.Open }
-    s.active_ms = s.now_ms()
-    assert s.session.now_ms <= s.active_ms
-    let step = s.session.on(real)
-    s.obey(step, (state & STATE_CONTROL) != 0u32)?
+    let .Some(real) = input else { return select.Verdict.Open }
+    s.inner.input(real, (state & STATE_CONTROL) != 0u32, s.now_ms())?
 }
 
-/// Carries out what the session asks for.
-priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Verdict
-    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
-        std.os.FdAtSys } fails { store.Error } {
-    assert s.session.look.size > 0u32
-    assert s.session.look.size <= overlay.SIZE_MAX
-    let step = asked
-    if s.writer.open {
-        if s.session.typing { s.restyle_text() } else { s.end_writing()? }
-    }
-    if step == overlay.Step.Probe {
-        let found = s.editor.pick(s.session.press, s.session.scale)?
-        step = s.session.picked(found)
-    }
-    if s.obey_writing(step)? { return Verdict.Open }
-    if s.session.look.object is .Some(object) {
-        if s.obey_object(step, object)? { return Verdict.Open }
-    }
-    match step {
-        .Accept => return Verdict.Accept,
-        .Save => return Verdict.Save,
-        .Pin => return Verdict.Pin,
-        .Copy => return Verdict.Copy,
-        .Cancel => return Verdict.Cancel,
-        .Begin => {
-            let .Some(tool) = s.session.look.tool else { assert false }
-            let size = s.session.look.size
-            s.editor.begin(tool, size, s.session.look.colour, s.session.press)?
+/// What a key means. `None` when it only took back a waiting accent.
+priv fn Front.key_input(mut s: Front, code: u8, state: u32) -> Option<overlay.Input> {
+    let key = s.key_of(code, state)
+    let letter = keys.Letter { point: 0u32, mark: 0u32 }
+    if s.inner.is_typing() {
+        letter = s.composer.type_symbol(s.board.symbol(code, state), state)
+        if key == overlay.Key.Backspace && s.composer.is_waiting() {
+            s.composer.clear()
+            return .None
         }
-        .Extend => s.editor.extend(s.session.at, control, mut s.damage)?,
-        .Finish => s.editor.finish()?,
-        .Abandon => s.editor.abandon(mut s.damage)?,
-        .Undo => s.editor.undo()?,
-        .Redo => s.editor.redo()?,
-        _ => {}
-    }
-    s.look_again()?
-    Verdict.Open
-}
-
-/// Steps that only concern the selected annotation. Says if this was one.
-priv fn Selector.obey_object(mut s: Selector, step: overlay.Step, object: overlay.Object) -> bool
-    needs { store.Disk } fails { store.Error } {
-    let slot = object.slot
-    assert slot != core.NONE
-    assert step != overlay.Step.Probe
-    assert object.width > 0u32
-    match step {
-        .Grasp => s.editor.grasp(slot, s.session.knob, s.session.press)?,
-        .Delete => s.editor.delete(slot)?,
-        .Recolour => s.editor.recolour(slot, s.session.look.colour)?,
-        .Resize => s.editor.resize(slot, s.session.wanted_size)?,
-        _ => return false,
-    }
-    s.look_again()?
-    true
-}
-
-/// An edit may have changed or removed the selected annotation.
-priv fn Selector.look_again(mut s: Selector) needs { store.Disk } fails { store.Error } {
-    let .Some(object) = s.session.look.object else { return }
-    let now = s.editor.describe(object.slot)?
-    assert now is .None || !s.size.is_empty()
-    s.session.refresh(now)
-    assert s.session.look.object == now
+        let types = match key { .Letter(_) | .Other => true, _ => false }
+        if !types { s.composer.clear() }
+    } else { s.composer.clear() }
+    s.inner.combine(letter.mark)
+    assert letter.mark == 0u32 || letter.point != 0u32
+    assert letter.point <= 0x10_FFFFu32
+    .Some(overlay.Input.Key {
+        key: key, point: letter.point, control: (state & STATE_CONTROL) != 0u32,
+        shift: (state & STATE_SHIFT) != 0u32,
+    })
 }
 
 /// Shortcuts must also work with a layout without Latin letters, so its other groups are tried.
-priv fn Selector.key_of(s: Selector, code: u8, state: u32) -> overlay.Key {
-    let key = key_from(s.keys.symbol(code, state))
+priv fn Front.key_of(s: Front, code: u8, state: u32) -> overlay.Key {
+    let key = key_from(s.board.symbol(code, state))
     if key != overlay.Key.Other { return key }
     assert key == overlay.Key.Other
     for group in 0u64..4u64 {
-        let other = key_from(s.keys.symbol_in(code, state, group))
+        let other = key_from(s.board.symbol_in(code, state, group))
         if other is .Letter(_) { return other }
     }
     key
@@ -402,84 +322,31 @@ priv fn key_from(symbol: u32) -> overlay.Key {
     }
 }
 
-priv fn cursor_of(s: overlay.Session) -> x11.Cursor {
-    assert !s.look.area.is_empty()
-    if s.look.hover is .Some(_) || s.look.wheel { return x11.Cursor.Arrow }
-    match s.grip() {
-        .Inside => x11.Cursor.Move,
-        .Left | .Right => x11.Cursor.Across,
-        .Top | .Bottom => x11.Cursor.Along,
+priv fn shape_of(c: select.Cursor) -> x11.Cursor {
+    match c {
+        .Arrow => x11.Cursor.Arrow,
+        .Move => x11.Cursor.Move,
+        .Across => x11.Cursor.Across,
+        .Along => x11.Cursor.Along,
         .TopLeft => x11.Cursor.TopLeft,
         .TopRight => x11.Cursor.TopRight,
         .BottomLeft => x11.Cursor.BottomLeft,
         .BottomRight => x11.Cursor.BottomRight,
-        .None => x11.Cursor.Cross,
+        .Cross => x11.Cursor.Cross,
     }
 }
 
-/// Shows every damaged cell, in runs of up to 8 cells.
-priv fn Selector.paint(mut s: Selector)
-    needs { x11.Wire, store.Disk, std.os.FdAtSys }
+/// Shows every damaged piece.
+priv fn Front.paint(mut s: Front)
+    needs { x11.Wire, core.Original, store.Disk, std.os.FdAtSys }
     fails { x11.Error, store.Error, std.os.Errno } {
-    if s.damage.is_empty() { return }
-    assert !s.editor.is_behind()
-    for index in 0u64..s.screen.count() {
-        let area = s.screen.area(index)
-        let cells = s.damage.span(area)
-        for row in cells.top..cells.bottom {
-            let from = cells.left
-            for _ in cells.left..cells.right {
-                if from >= cells.right { break }
-                let to = s.run_end(row, from, cells.right)
-                if to > from { s.paint_run(index, row, from, to)? }
-                from = if to > from { to } else { from + 1i64 }
-            }
-        }
+    assert s.strip.len() == select.PART_SIZE
+    assert select.PART_SIZE <= x11.STRIP_SIZE
+    while s.inner.next_part() is .Some(part) {
+        let size = x11.picture_size(part.area)
+        s.inner.render(part.area, mut s.strip.slice_mut(0u64, size))?
+        // The same swap of red and blue works both ways.
+        x11.to_rgba(mut s.strip.slice_mut(0u64, size))
+        s.screen.show(mut s.link, part.monitor, part.area, s.strip[0u64..size])?
     }
-    s.damage.clear()
-    assert s.damage.is_empty()
-}
-
-/// Where the damaged cells that start at `from` end.
-priv fn Selector.run_end(s: Selector, row: i64, from: i64, end: i64) -> i64 {
-    assert from < end
-    let to = from
-    let most = std.num.min(end, from + RUN_CELLS)
-    while to < most && s.damage.has(to.to_u64(), row.to_u64()) { to += 1i64 }
-    assert to >= from
-    assert to - from <= RUN_CELLS
-    to
-}
-
-priv fn Selector.paint_run(mut s: Selector, index: u64, row: i64, from: i64, to: i64)
-    needs { x11.Wire, store.Disk, std.os.FdAtSys }
-    fails { x11.Error, store.Error, std.os.Errno } {
-    let area = raster.Rect {
-        left: from * CELL, top: row * CELL, right: to * CELL, bottom: (row + 1i64) * CELL,
-    }.meet(s.screen.area(index)).meet(s.size)
-    assert !area.is_empty()
-    let size = x11.picture_size(area)
-    assert size <= x11.STRIP_SIZE
-    s.editor.read(s.picture.view_of(), area, mut s.strip.slice_mut(0u64, size))?
-    overlay.paint(s.shown, s.session, mut s.tile, area, mut s.strip.slice_mut(0u64, size))
-    // The same swap of red and blue works both ways.
-    x11.to_rgba(mut s.strip.slice_mut(0u64, size))
-    s.screen.show(mut s.link, index, area, s.strip[0u64..size])?
-}
-
-/// The part of the desktop to keep.
-pub fn Selector.result(s: Selector) -> raster.Rect {
-    let r = s.session.result()
-    assert !r.is_empty()
-    assert r.meet(s.size) == r
-    r
-}
-
-/// The selection as stock prints it, relative to its monitor.
-pub fn Selector.geometry(s: Selector) -> str {
-    let r = s.result()
-    let area = s.session.look.area
-    assert r.left >= area.left
-    assert r.top >= area.top
-    "${r.right - r.left}x${r.bottom - r.top}+${r.left - area.left}+${r.top - area.top}"
 }

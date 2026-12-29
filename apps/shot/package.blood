@@ -14,6 +14,7 @@ Package {
         Dep { name: "pin", caps: [] },
         Dep { name: "png", caps: [] },
         Dep { name: "raster", caps: [] },
+        Dep { name: "select", caps: [], allow_ffi: true },
         Dep { name: "store", caps: [] },
         Dep { name: "typeset", caps: [], allow_ffi: true },
         Dep { name: "x11", caps: [], allow_ffi: true },
