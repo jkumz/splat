@@ -10,6 +10,9 @@ pub shareable extern service Pasteboard {
     @objc("clearContents") fn clear(board: Object) -> i64
     @objc("changeCount") fn count(board: Object) -> i64
     @objc("setData:forType:") fn put(board: Object, data: Object, kind: Object) -> bool
+    @objc("dataForType:") fn take(board: Object, kind: Object) -> Option<Object>
+    @objc("bytes") fn bytes(of: Object) -> u64
+    @objc("length") fn size(of: Object) -> u64
     @objc("appendBytes:length:") fn append(to: Object, @ptr from: [u8], size: u64)
 }
 
@@ -48,4 +51,22 @@ pub fn Bundle.offer(b: Bundle) -> bool needs { Shots, Kit, Pasteboard } fails { 
     let done = Pasteboard.put(board, b.data, kind)
     assert board.raw != kind.raw
     done && Pasteboard.count(board) == mine
+}
+
+/// Copies the text on the clipboard, as UTF-8, and gives its size. What does not fit is left out.
+/// Gives 0 if there is no text.
+pub fn copied_text(mut to: [u8]) -> u64 needs { System, Shots, Kit, Pasteboard }
+    fails { Error } {
+    assert to.len > 0u64
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let board = Pasteboard.general(class(c"NSPasteboard")?)
+    let kind = Kit.text(class(c"NSString")?, c"public.utf8-plain-text")
+    let .Some(data) = Pasteboard.take(board, kind) else { return 0u64 }
+    let size = std.num.min(Pasteboard.size(data), to.len)
+    if size == 0u64 { return 0u64 }
+    let from = Pasteboard.bytes(data)
+    assert from != 0u64
+    let _ = System.copy_out(mut to, from, std.ffi.CSize.from_u64(size))
+    size
 }

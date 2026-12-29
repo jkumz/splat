@@ -75,7 +75,7 @@ pub fn open_front(number: u32, picture: mac.Surface, output: bool, key: [u8]) ->
 /// Runs until the user decides, then removes the window and finishes the picture.
 pub fn Front.run(mut f: Front) -> select.Verdict
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands,
-        mac.Layout, core.Original, store.Disk,
+        mac.Layout, mac.Pasteboard, core.Original, store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { mac.Error, store.Error } {
     let verdict = select.Verdict.Open
@@ -193,7 +193,7 @@ priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
     needs { mac.System, mac.Shots, mac.Kit, mac.Hands,
-        mac.Layout, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+        mac.Layout, mac.Pasteboard, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         std.Unsafe, std.sys.Env, std.os.Libc } fails { mac.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<mac.Event> = .None
@@ -211,12 +211,24 @@ priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
         let from = mac.uptime_ns()
         if event is .Key { pressed_ns, took_ns, .. } { f.trace.key(pressed_ns, took_ns, from) }
         let verdict = f.handle(event)?
+        f.paste()?
         f.trace.add(Phase.Handling, from, mac.uptime_ns())
         if verdict != select.Verdict.Open { return verdict }
     }
     if moved is .Some(m) { return f.handle(m)? }
     assert wait <= WAIT_MS
     select.Verdict.Open
+}
+
+/// Puts the clipboard's text at the caret, if the user asked for it.
+priv fn Front.paste(mut f: Front) needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard }
+    fails { mac.Error } {
+    if !f.inner.takes_paste() || !f.inner.is_writing() { return }
+    let text: [u8; 4096] = [0u8; 4096]
+    assert text.len == core.TEXT_MAX
+    let size = mac.copied_text(mut text)?
+    assert size <= text.len
+    if size > 0u64 { f.inner.paste(text[0u64..size], false) }
 }
 
 /// Command is what Control is elsewhere. Both work.

@@ -28,6 +28,7 @@ Package {
             "pointPixelScale",
             "captureSampleBufferWithFilter:configuration:completionHandler:",
             "code", "generalPasteboard", "clearContents", "changeCount", "setData:forType:",
+            "dataForType:", "bytes",
             "appendBytes:length:",
             "addSublayer:", "arrowCursor", "backingScaleFactor", "begin", "characterAtIndex:",
             "characters", "charactersIgnoringModifiers", "commit", "crosshairCursor",

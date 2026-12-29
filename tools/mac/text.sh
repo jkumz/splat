@@ -2,7 +2,8 @@
 # text.sh: how fast typing is, and where the selector's memory goes. Needs somebody at the keyboard.
 #
 # Covers the display under the pointer twice, for at most 60 seconds each, and saves two pictures.
-# With "look" only the second part runs. It changes no clipboard. Nothing looks into the program while somebody types: that may stop it.
+# With "look" only the second part runs. The first one puts a short text on
+# the clipboard. Nothing looks into the program while somebody types: that may stop it.
 set -u
 cd "$(dirname "$0")" || exit 1
 mkdir -p pictures
@@ -22,7 +23,9 @@ export SHOT_STATS=1
     }
     if [ "${1:-}" != look ]; then
     echo "1. Drag a selection, press T, click inside it. Type a few lines, also with Backspace and"
-    echo "   with a key held down. Press Escape once to finish the text, then Enter."
+    echo "   with a key held down. Then Cmd+V: the word pasted appears. Press"
+    echo "   Escape once to finish the text, then Enter."
+    printf 'pasted: zażółć 日本 %s' "$(date +%H:%M)" | pbcopy
     read -r -p "   Press Return to start " _ < /dev/tty
     session type
     fi
