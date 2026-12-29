@@ -1,0 +1,9 @@
+/// A pinned picture: encrypted tiles in a file, turned and scaled when they are shown.
+Package {
+    name: "pin"
+    caps: []
+    deps: [
+        Dep { name: "raster", caps: [] },
+        Dep { name: "store", caps: [] },
+    ]
+}

@@ -1,0 +1,105 @@
+/// Sizes, tiles and quarter turns of a pinned picture.
+///
+/// Why square tiles: a turned picture is read just as fast as an upright one, and any part of it
+/// can be shown without reading the rest.
+namespace pin
+
+/// One tile fills one encrypted page: 64 x 64 pixels of blue, green, red and an unused byte.
+pub const TILE: u64 = 64u64
+pub const SIDE_MAX: u64 = 16_384u64
+pub const PIXELS_MAX: u64 = 67_108_864u64
+const _FITS: () = assert TILE * TILE * 4u64 == store.PAGE_SIZE
+
+@derive(Copy, Eq)
+pub struct Size { pub width: u64, pub height: u64 }
+
+pub fn Size.is_allowed(s: Size) -> bool {
+    if s.width == 0u64 || s.height == 0u64 { return false }
+    if s.width > SIDE_MAX || s.height > SIDE_MAX { return false }
+    s.width * s.height <= PIXELS_MAX
+}
+
+pub fn Size.turned(s: Size, turns: u64) -> Size {
+    assert turns < 4u64
+    if turns % 2u64 == 0u64 { s } else { Size { width: s.height, height: s.width } }
+}
+
+pub fn Size.tiles(s: Size) -> u64 {
+    assert s.is_allowed()
+    ((s.width + TILE - 1u64) / TILE) * ((s.height + TILE - 1u64) / TILE)
+}
+
+/// Bytes that the file of a picture has, no more and no less.
+pub fn Size.stored(s: Size) -> u64 { s.tiles() * store.STORED_SIZE }
+
+/// The pixels in tile `number`. Tiles count from left to right, then down.
+pub fn Size.tile_area(s: Size, number: u64) -> raster.Rect {
+    assert number < s.tiles()
+    let across = (s.width + TILE - 1u64) / TILE
+    let left = number % across * TILE
+    let top = number / across * TILE
+    assert left < s.width && top < s.height
+    raster.Rect {
+        left: left.to_i64(), top: top.to_i64(),
+        right: std.num.min(left + TILE, s.width).to_i64(),
+        bottom: std.num.min(top + TILE, s.height).to_i64(),
+    }
+}
+
+/// What a pin shows: its picture, turned clockwise, then scaled to `shown`.
+@derive(Copy, Eq)
+pub struct Look {
+    pub original: Size
+    pub turns: u64
+    pub shown: Size
+    pub smooth: bool
+}
+
+/// The shown size before turning.
+pub fn Look.flat(l: Look) -> Size { l.shown.turned(l.turns) }
+
+pub fn Look.is_exact(l: Look) -> bool { l.flat() == l.original }
+
+/// Where the pixels of `area`, a part of what is shown, lie before turning.
+pub fn Look.flat_area(l: Look, area: raster.Rect) -> raster.Rect {
+    let size = l.flat()
+    let width = size.width.to_i64()
+    let height = size.height.to_i64()
+    assert l.turns < 4u64
+    assert area.left >= 0i64 && area.top >= 0i64
+    match l.turns {
+        0u64 => area,
+        1u64 => raster.Rect {
+            left: area.top, right: area.bottom,
+            top: height - area.right, bottom: height - area.left,
+        },
+        2u64 => raster.Rect {
+            left: width - area.right, right: width - area.left,
+            top: height - area.bottom, bottom: height - area.top,
+        },
+        _ => raster.Rect {
+            left: width - area.bottom, right: width - area.top,
+            top: area.left, bottom: area.right,
+        },
+    }
+}
+
+/// How to walk through a target while walking through the picture before turning: where its
+/// first pixel goes, and how far apart neighbours are, in bytes.
+@derive(Copy)
+pub struct Walk { pub start: i64, pub across: i64, pub down: i64 }
+
+/// `width` and `height` are those of the target, with `stride` bytes from row to row.
+pub fn walk(turns: u64, width: u64, height: u64, stride: u64) -> Walk {
+    assert turns < 4u64
+    assert width > 0u64 && height > 0u64 && stride >= width * 4u64
+    let row = stride.to_i64()
+    let last_column = (width.to_i64() - 1i64) * 4i64
+    let last_row = (height.to_i64() - 1i64) * row
+    match turns {
+        0u64 => Walk { start: 0i64, across: 4i64, down: row },
+        1u64 => Walk { start: last_column, across: row, down: -4i64 },
+        2u64 => Walk { start: last_row + last_column, across: -4i64, down: -row },
+        _ => Walk { start: last_row, across: -row, down: 4i64 },
+    }
+}

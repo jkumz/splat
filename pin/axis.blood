@@ -1,0 +1,117 @@
+/// Which source pixels make one shown pixel, along one direction, and how much each counts.
+///
+/// Weights are whole numbers that always sum to 1, so a flat colour stays exactly what it is.
+namespace pin
+
+/// The most pixels of one direction that are worked on at a time.
+pub const BLOCK: u64 = 128u64
+/// A weight of 1.
+const ONE: i64 = 16_384i64
+/// Every source pixel once, plus the shared ones at the borders of each shown pixel.
+const WEIGHTS: u64 = SIDE_MAX + 4u64 * BLOCK
+
+@derive(Copy, Eq)
+pub enum Filter {
+    Nearest
+    /// Area average when shrinking a lot.
+    Area
+    /// Catmull-Rom, the sharpest that does not ring much.
+    Cubic
+}
+
+pub struct Axis {
+    /// First source pixel, how many, and where their weights begin.
+    pub first: [u32; 128]
+    pub count: [u32; 128]
+    pub at: [u32; 128]
+    pub weights: Vec<i16>
+    pub size: u64
+}
+
+pub fn Axis.new() -> Axis {
+    assert BLOCK == 128u64
+    assert WEIGHTS > SIDE_MAX
+    Axis {
+        first: [0u32; 128], count: [0u32; 128], at: [0u32; 128],
+        weights: std.Vec.filled<i16>(WEIGHTS, 0i16), size: 0u64,
+    }
+}
+
+pub fn Axis.memory_bytes(a: Axis) -> u64 { a.weights.len() * 2u64 + 3u64 * 4u64 * BLOCK }
+
+/// The first source pixel that any of the shown pixels needs, and one past the last.
+pub fn Axis.reach(a: Axis) -> (u64, u64) {
+    assert a.size > 0u64
+    let last = a.size - 1u64
+    let end = (a.first[last] + a.count[last]).to_u64()
+    assert end > a.first[0u64].to_u64()
+    (a.first[0u64].to_u64(), end)
+}
+
+/// Weight of a source pixel whose centre is `distance` source pixels away, before scaling to 1.
+priv fn weigh(filter: Filter, distance: f64, step: f64) -> f64 {
+    assert step > 0.0
+    let x = distance.abs()
+    if filter == Filter.Area {
+        if step <= 1.0 { return std.num.max(0.0, 1.0 - x) }
+        // How much of the source pixel lies inside a box as wide as one shown pixel.
+        let half = step / 2.0
+        let low = std.num.max(x - 0.5, -half)
+        let high = std.num.min(x + 0.5, half)
+        return std.num.max(0.0, high - low)
+    }
+    assert filter == Filter.Cubic
+    let t = if step > 1.0 { x / step } else { x }
+    if t < 1.0 { return (1.5 * t - 2.5) * t * t + 1.0 }
+    if t < 2.0 { return ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0 }
+    0.0
+}
+
+/// Works out the weights for `size` shown pixels from `start` on, when `from` source pixels
+/// become `to`.
+pub fn Axis.aim(mut a: Axis, from: u64, to: u64, start: u64, size: u64, filter: Filter) {
+    assert from > 0u64 && from <= SIDE_MAX && to > 0u64 && to <= SIDE_MAX
+    assert size > 0u64 && size <= BLOCK && start + size <= to
+    a.size = size
+    let used: u64 = 0u64
+    for i in 0u64..size {
+        a.at[i] = used.to_u32()
+        if filter == Filter.Nearest {
+            a.first[i] = (((start + i) * 2u64 + 1u64) * from / (to * 2u64)).to_u32()
+            a.count[i] = 1u32
+            a.weights[used] = ONE.to_i16()
+        } else {
+            a.aim_one(i, start + i, from, to, filter)
+        }
+        used += a.count[i].to_u64()
+    }
+    assert used <= WEIGHTS
+}
+
+priv fn Axis.aim_one(mut a: Axis, i: u64, shown: u64, from: u64, to: u64, filter: Filter) {
+    let step = from.to_f64() / to.to_f64()
+    let centre = (shown.to_f64() + 0.5) * step - 0.5
+    let wide = std.num.max(step, 1.0)
+    let reach = if filter == Filter.Cubic { 2.0 * wide } else { 0.5 * wide + 0.5 }
+    let low = std.num.max((centre - reach).ceil(), 0.0).to_u64()
+    let high = std.num.min((centre + reach).floor(), from.to_f64() - 1.0).to_u64()
+    assert low <= high && high < from
+    let total = 0.0
+    for k in low..high + 1u64 { total += weigh(filter, k.to_f64() - centre, step) }
+    assert total > 0.0
+    let at = a.at[i].to_u64()
+    assert at + high - low < WEIGHTS
+    let left = ONE
+    let largest = at
+    for k in low..high + 1u64 {
+        let share = weigh(filter, k.to_f64() - centre, step) / total * ONE.to_f64()
+        let w = (share + 0.5).floor().to_i64()
+        a.weights[at + k - low] = w.to_i16()
+        left -= w
+        if w > a.weights[largest].to_i64() { largest = at + k - low }
+    }
+    // What rounding lost goes where it shows least.
+    a.weights[largest] = (a.weights[largest].to_i64() + left).to_i16()
+    a.first[i] = low.to_u32()
+    a.count[i] = (high + 1u64 - low).to_u32()
+}

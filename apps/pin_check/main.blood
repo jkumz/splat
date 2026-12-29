@@ -1,0 +1,84 @@
+namespace pin_check
+
+/// Seals a raw picture, 4 bytes a pixel, tile by tile.
+priv fn seal(input: [u8], size: pin.Size, key: [u8]) needs { store.Disk } fails { store.Error } {
+    assert input.len == size.width * size.height * 4u64
+    let sealer = store.Sealer.new(key)
+    let page = std.Vec.filled<u8>(store.PAGE_SIZE, 0u8)
+    for tile in 0u64..size.tiles() {
+        let area = size.tile_area(tile)
+        std.slice.fill(mut page.slice_mut(0u64, store.PAGE_SIZE), 0u8)
+        let count = (area.right - area.left).to_u64() * 4u64
+        for y in area.top.to_u64()..area.bottom.to_u64() {
+            let from = (y * size.width + area.left.to_u64()) * 4u64
+            let to = (y - area.top.to_u64()) * pin.TILE * 4u64
+            let _ = std.slice.copy_bytes(
+                mut page.slice_mut(to, to + count), input[from..from + count],
+            )
+        }
+        sealer.write(tile, page.view_of())?
+    }
+}
+
+/// Arguments: raw picture, width, height, folder for the tiles, then for each job: turns, shown
+/// width, shown height, 1 for smooth, block width, block height, output file.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, store.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    assert args.len() >= 11u64 && args.len() % 7u64 == 4u64
+    let size = pin.Size {
+        width: std.text.parse_u64(args[1u64])?, height: std.text.parse_u64(args[2u64])?,
+    }
+    let input = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
+    let file = store.open_scratch(args[3u64])?
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let painter = pin.Painter.new()
+    provide { std.os.FdAtSys } { provide { store.Disk.File(file.borrow().raw_fd()) } {
+        seal(input.view_of(), size, key.view_of())?
+        painter.unlock(key.view_of())
+        let n: u64 = 4u64
+        while n < args.len() {
+            show(mut painter, size, args[n..n + 7u64])?
+            n += 7u64
+        }
+    } }
+}
+
+priv fn show(mut painter: pin.Painter, size: pin.Size, words: [str])
+    needs { store.Disk, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, store.Error, std.Malformed, std.Overflow } {
+    assert words.len == 7u64
+    let look = pin.Look {
+        original: size, turns: std.text.parse_u64(words[0u64])?,
+        shown: pin.Size {
+            width: std.text.parse_u64(words[1u64])?, height: std.text.parse_u64(words[2u64])?,
+        },
+        smooth: words[3u64] == "1",
+    }
+    let wide = std.text.parse_u64(words[4u64])?
+    let high = std.text.parse_u64(words[5u64])?
+    let stride = look.shown.width * 4u64
+    let out = std.Vec.filled<u8>(stride * look.shown.height, 0u8)
+    let allocations = std.perf.heap_allocs()
+    let started = std.perf.now_ns()
+    for row in 0u64..(look.shown.height + high - 1u64) / high {
+        for column in 0u64..(look.shown.width + wide - 1u64) / wide {
+            let left = column * wide
+            let top = row * high
+            let area = raster.Rect {
+                left: left.to_i64(), top: top.to_i64(),
+                right: std.num.min(left + wide, look.shown.width).to_i64(),
+                bottom: std.num.min(top + high, look.shown.height).to_i64(),
+            }
+            let at = top * stride + left * 4u64
+            painter.paint(look, area, mut out.slice_mut(at, out.len()), stride)?
+        }
+    }
+    let elapsed = (std.perf.now_ns() - started) / 1000u64
+    let made = std.perf.heap_allocs() - allocations
+    std.sys.Fs.write(words[6u64], out)?
+    std.sys.Stdio.eprintln(
+        "us=${elapsed} allocations=${made} buffers=${painter.memory_bytes()}",
+    )
+}
