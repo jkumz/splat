@@ -52,6 +52,7 @@ pub shareable extern service Shots {
     @indirect fn colours(f: u64, display: u32) -> Option<Object>
     @indirect fn event(f: u64, source: u64) -> Option<Object>
     @indirect fn place(f: u64, event: Object) -> Point
+    @indirect fn bounds(f: u64, display: u32) -> Rect
     @objc("frame") fn frame(display: Object) -> Rect
 }
 

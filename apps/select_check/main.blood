@@ -11,6 +11,7 @@ after each row. OUTPUT gets the kept part as red, green, blue, 255. Session line
 Prints the decision, the selection, and what the windows and the kept part hash to."
 const GAP: u64 = 192u64
 const FILE_MAX: u64 = 1u64 << 30u64
+const CELL: i64 = 64i64
 const LINES_MAX: u64 = 100_000u64
 /// One slice of work takes milliseconds, so this many means that it never ends.
 const SLICES_MAX: u64 = 100_000u64
@@ -21,8 +22,13 @@ priv struct Front {
     /// What the windows show: red, green, blue, 255.
     window: Vec<u8>
     part: Vec<u8>
+    /// The same window as macOS builds it: only cells that differ from the darkened picture.
+    cells: Vec<bool>
+    sparse: Vec<u8>
+    plain: Vec<u8>
     width: u64
     height: u64
+    monitors: Vec<raster.Rect>
     now_ms: u64
     parts: u64
 }
@@ -97,14 +103,71 @@ priv fn Front.show(mut f: Front)
             let to = (y * f.width + a.left.to_u64()) * 4u64
             f.window.copy_from_slice(to, f.part[at..at + stride], 0u64, stride)
         }
+        f.keep_cells(a)?
         f.parts += 1u64
     }
+}
+
+/// Keeps the cells of a part that differ from the darkened picture.
+priv fn Front.keep_cells(mut f: Front, a: raster.Rect)
+    needs { core.Original, store.Disk } fails { store.Error } {
+    assert a.left % CELL == 0i64 || a.right - a.left <= CELL
+    let left = a.left
+    while left < a.right {
+        let cell = raster.Rect {
+            left: left, top: a.top, right: std.num.min((left / CELL + 1i64) * CELL, a.right),
+            bottom: a.bottom,
+        }
+        let size = ((cell.right - cell.left) * (cell.bottom - cell.top)).to_u64() * 4u64
+        let row = (cell.right - cell.left).to_u64() * 4u64
+        let differs = f.inner.render_change(
+            cell, mut f.part.slice_mut(0u64, size), mut f.plain.slice_mut(0u64, size),
+        )?
+        for y in 0u64..(cell.bottom - cell.top).to_u64() {
+            let to = ((cell.top.to_u64() + y) * f.width + cell.left.to_u64()) * 4u64
+            f.sparse.copy_from_slice(to, f.part[y * row..(y + 1u64) * row], 0u64, row)
+            // One mark for each pixel, since monitors may begin inside a cell.
+            for x in 0u64..row / 4u64 { f.cells[to / 4u64 + x] = differs }
+        }
+        left = cell.right
+    }
+}
+
+/// Builds the window from the kept cells and the darkened picture. Says if it is another one.
+priv fn Front.is_sparse_wrong(f: Front) -> bool needs { core.Original } {
+    let row = std.Vec.filled<u8>(f.width * 4u64, 0u8)
+    let clear = f.inner.clear_area()
+    let monitor = f.inner.session.look.area
+    let size = f.width * 4u64
+    for y in 0u64..f.height {
+        core.Original.read(0u64, y, mut row.slice_mut(0u64, size))
+        for x in 0u64..f.width {
+            let p = overlay.Place { x: x.to_i64(), y: y.to_i64() }
+            let at = (y * f.width + x) * 4u64
+            let dark = overlay.contains(monitor, p) && !overlay.contains(clear, p)
+            for k in 0u64..3u64 {
+                let seen = f.window[at + k]
+                let own = if f.cells[y * f.width + x] { f.sparse[at + k] } else {
+                    let plain = row[x * 4u64 + k].to_u32()
+                    if dark { (plain * 65u32 >> 8u32).to_u8() } else { plain.to_u8() }
+                }
+                if own != seen && f.is_on_monitor(p) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn Front.is_on_monitor(f: Front, p: overlay.Place) -> bool {
+    for m in f.monitors.view_of() { if overlay.contains(m, p) { return true } }
+    false
 }
 
 /// Paints everything again and compares. Says if a part had been forgotten.
 priv fn Front.is_stale(mut f: Front) -> bool
     needs { core.Original, store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
     f.show()?
+    if f.is_sparse_wrong() { return true }
     let before = f.window.clone()
     std.slice.fill(mut f.window.slice_mut(0u64, before.len()), 0u8)
     f.inner.damage_area(raster.Rect {
@@ -216,6 +279,7 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
         at = next
     }
     assert monitors.len() > 0u64
+    let kept = monitors.clone()
     let start = select.Start {
         scale: 1.0, monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
         output: true, hasty: false, sizes: [0u32; 12], colour: .None, preset: .None, font: "",
@@ -228,6 +292,9 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
         inner: select.Selector.new(move start, size, key.view_of()),
         window: std.Vec.filled<u8>(width * height * 4u64, 0u8),
         part: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
+        cells: std.Vec.filled<bool>(width * height, false),
+        sparse: std.Vec.filled<u8>(width * height * 4u64, 0u8),
+        plain: std.Vec.filled<u8>(select.PART_SIZE, 0u8), monitors: move kept,
         width: width, height: height, now_ms: 0u64, parts: 0u64,
     }, at)
 }

@@ -24,8 +24,8 @@ HEADERS = [
     "%s.framework/Versions/%s/Headers/%s.h" % (framework, version, name)
     for framework, version, names in [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
-         "NSStatusBarButton NSEvent NSPanel"),
-        ("Foundation", "C", "NSArray NSDate NSString NSError"),
+         "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor"),
+        ("Foundation", "C", "NSArray NSData NSDate NSString NSError"),
         ("QuartzCore", "A", "CALayer CATransaction"),
         ("ScreenCaptureKit", "A", "SCShareableContent SCStream SCScreenshotManager"),
     ] for name in names.split()]

@@ -1,0 +1,51 @@
+/// The clipboard. macOS keeps the bytes itself, so nobody has to stay for them.
+///
+/// Only finished PNG bytes are offered. Qt's converter to TIFF leaks a picture for each request;
+/// macOS makes other formats itself when a program asks for them.
+namespace mac
+
+@target(os: "macos")
+pub shareable extern service Pasteboard {
+    @objc("generalPasteboard") fn general(c: Object) -> Object
+    @objc("clearContents") fn clear(board: Object) -> i64
+    @objc("changeCount") fn count(board: Object) -> i64
+    @objc("setData:forType:") fn put(board: Object, data: Object, kind: Object) -> bool
+    @objc("appendBytes:length:") fn append(to: Object, @ptr from: [u8], size: u64)
+}
+
+/// Bytes on their way to the clipboard. The system's memory holds them, it grows as needed.
+pub struct Bundle { priv data: Object }
+
+pub fn Bundle.new() -> Bundle needs { System, Shots, Kit } fails { Error } {
+    let _ = open_framework("AppKit")?
+    let kind = class(c"NSMutableData")?
+    let data = Kit.init(Kit.alloc(kind))
+    assert data.raw != 0u64
+    assert data.raw != kind.raw
+    Bundle { data: data }
+}
+
+pub fn Bundle.add(b: Bundle, bytes: [u8]) needs { Pasteboard } {
+    assert b.data.raw != 0u64
+    assert bytes.len <= 1u64 << 30u64
+    if bytes.len > 0u64 { Pasteboard.append(b.data, bytes, bytes.len) }
+}
+
+pub fn Bundle.drop(move b: Bundle) needs { Shots } {
+    assert b.data.raw != 0u64
+    assert b.data.raw % 8u64 == 0u64
+    Shots.drop(b.data)
+}
+
+/// Puts the bytes on the clipboard as a PNG. Gives false if another program copied in between.
+pub fn Bundle.offer(b: Bundle) -> bool needs { Shots, Kit, Pasteboard } fails { Error } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let board = Pasteboard.general(class(c"NSPasteboard")?)
+    let mine = Pasteboard.clear(board)
+    let kind = Kit.text(class(c"NSString")?, c"public.png")
+    assert kind.raw != 0u64
+    let done = Pasteboard.put(board, b.data, kind)
+    assert board.raw != kind.raw
+    done && Pasteboard.count(board) == mine
+}

@@ -1,176 +1,124 @@
 namespace shot_mac
 
-const HELP: str = "Take a screenshot on macOS.
-
-usage: shot        [--hotkey KEY]
-       shot full   [-p PATH] [-r] [-d MS]
-       shot screen [-n NUMBER] [-p PATH] [-r] [-d MS]
-
-  (no command)     stay in the background and start screen with a hotkey
-  --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
-                   taken by their place on a US keyboard
-  full             every display, each in a file of its own
-  screen           one display, by default the one under the pointer
-  -n, --number N   which display, counted from 0
-  -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
-  -r, --raw        write the PNG to standard output (one display only)
-  -d, --delay MS   wait this many milliseconds first
-  -h, --help       show this text
-
-Pictures keep the display's own colours and carry its colour profile.
-Exit status: 0 done, 1 error"
 const PERMISSION: str = "macOS does not let this program see the screen yet. Allow it in System
 Settings, Privacy & Security, Screen & System Audio Recording, then run it again. When it is
 started from a terminal, the terminal needs the permission."
 /// Stock Flameshot's.
 const DEFAULT_KEY: str = "Cmd+Shift+X"
-const DELAY_MAX: u64 = 3_600_000u64
+const EXIT_CANCELLED: u8 = 2u8
 /// Every part has its own limit. This one ends the program if the system hangs elsewhere.
 const ALARM_SECONDS: u32 = 60u32
 
-enum Usage { Bad(str) }
-
-enum Failure { Permission, Several, Missing { count: u64 } }
-
-struct Options {
-    /// Stay in the background and wait for this.
-    hotkey: Option<mac.Chord>
-    full: bool
-    number: Option<u64>
-    path: str
-    raw: bool
-    delay_ms: u64
-    help: bool
+pub enum Failure {
+    Permission, Several, Missing { count: u64 }, Cancelled
+    /// Where the picture was saved instead.
+    NotCopied { path: str }
 }
 
-priv fn number_from(text: str, most: u64) -> u64 fails { Usage } {
-    assert most > 0u64
-    let value = std.text.parse_u64(text) catch {
-        _ => fail Usage.Bad("not a number: ${text}")
-    }
-    if value > most { fail Usage.Bad("too large: ${text}") }
-    assert value <= most
-    value
-}
-
-priv fn parse(args: Vec<str>) -> Options fails { Usage } {
-    let o = Options {
-        hotkey: .None, full: false, number: .None, path: "", raw: false, delay_ms: 0u64,
-        help: false,
-    }
-    if args.len() == 0u64 || args[0u64] == "--hotkey" {
-        let text = if args.len() == 2u64 { args[1u64] } else { DEFAULT_KEY }
-        if args.len() == 1u64 || args.len() > 2u64 { fail Usage.Bad("--hotkey takes one key") }
-        o.hotkey = mac.parse_chord(text)
-        if o.hotkey is .None { fail Usage.Bad("cannot use the hotkey ${text}") }
-        return o
-    }
-    match args[0u64] {
-        "full" => { o.full = true }
-        "screen" => {}
-        "-h" | "--help" => { o.help = true }
-        _ => fail Usage.Bad("unknown command ${args[0u64]}"),
-    }
-    let i: u64 = 1u64
-    while i < args.len() {
-        let name = args[i]
-        i += 1u64
-        if name == "-r" || name == "--raw" { o.raw = true } else {
-            if name == "-h" || name == "--help" { o.help = true } else {
-                if i == args.len() { fail Usage.Bad("${name} is unknown or needs a value") }
-                let value = args[i]
-                i += 1u64
-                match name {
-                    "-p" | "--path" => { o.path = value.clone() }
-                    "-d" | "--delay" => { o.delay_ms = number_from(value, DELAY_MAX)? }
-                    "-n" | "--number" => { o.number = .Some(number_from(value, 1_000u64)?) }
-                    _ => fail Usage.Bad("unknown option ${name}"),
-                }
-            }
-        }
-    }
-    if o.full && o.number is .Some(_) { fail Usage.Bad("-n goes with screen") }
-    assert o.delay_ms <= DELAY_MAX
-    o
-}
-
-/// Compresses the surface row by row, so only one row is ever copied.
-priv fn encode(s: mac.Surface, profile: Option<Vec<u8>>)
-    needs { png.Sink, mac.System, mac.Shots } fails { png.Error, mac.Error } {
-    let size = s.width * 4u64
-    assert size > 0u64
-    let encoder = png.Encoder.new(s.width)
-    let shown = std.Vec.filled<u8>(size, 0u8)
-    let row = std.Vec.filled<u8>(size, 0u8)
-    encoder.begin(s.width, s.height, png.Colour.Rgb)?
-    if profile is .Some(p) { encoder.profile(p.view_of())? }
-    let from = s.lock()?
-    for y in 0u64..s.height {
-        s.row(from, y, mut shown.slice_mut(0u64, size))
-        core.turn(shown.view_of(), mut row.slice_mut(0u64, size))
-        encoder.row(row.view_of())?
-    }
-    s.unlock()?
-    encoder.finish()?
-    assert row.len() == size
-}
-
-/// Takes one display and saves it. Gives the path, or nothing for standard output.
+/// Takes the displays one after another, each into its own file.
 priv fn shoot(number: u32, o: Options) -> str
-    needs { mac.System, mac.Shots, mac.Blocks, std.os.Libc, std.sys.Env, std.sys.Clock }
-    fails { mac.Error, png.Error, files.Error, std.sys.IoError } {
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
+        std.sys.Clock }
+    fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
     assert number != 0u32
     let surface = mac.capture(number, 1i64)?
     defer { surface.drop() }
+    let size = Size { width: surface.width, height: surface.height }
     let profile = mac.profile_of(number)?
-    if o.raw {
-        provide { png.Sink.File(1i32) } { encode(surface, profile)? }
-        return ""
+    let from = surface.lock()?
+    provide { Frozen(from, surface.stride, surface.width, surface.height) } {
+        provide { Whole } { hand_out(size, profile, wish_of(o, false, false), o)? }
     }
-    let now = std.time.local(std.sys.Clock.wall())?
-    let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
-    let failed = false
-    provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-        encode(surface, profile) catch { _ => { failed = true } }
+}
+
+/// Lets the user select and draw on the display under the pointer. Gives what to print.
+priv fn draw(number: u32, o: Options) -> str
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
+        std.os.Errno } {
+    assert o.gui
+    let surface = mac.capture(number, 1i64)?
+    defer { surface.drop() }
+    let profile = mac.profile_of(number)?
+    let from = surface.lock()?
+    let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
+    defer { try { std.os.close(move scratch)? } catch { _ => () } }
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let ends = o.raw || o.geometry || o.copy || o.path.len() > 0u64
+    provide {
+        Frozen(from, surface.stride, surface.width, surface.height),
+        store.Disk.File(scratch.borrow().raw_fd()),
+    } {
+        let f = open_front(number, surface, ends, key.view_of())?
+        let verdict = f.run()?
+        assert verdict != select.Verdict.Open
+        let _ = mac.System.alarm(ALARM_SECONDS)
+        if std.sys.Env.var("SHOT_STATS") is .Some(_) { say_footprint() }
+        if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
+        let area = f.inner.result()
+        let size = Size {
+            width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
+        }
+        // Pins do not exist here yet, so that button saves.
+        let save = verdict == select.Verdict.Save || verdict == select.Verdict.Pin
+        let wish = wish_of(o, save, verdict == select.Verdict.Copy)
+        let path = provide { Edited(f.inner, area.left.to_u64(), area.top.to_u64()) } {
+            hand_out(size, profile, wish, o)?
+        }
+        if !o.geometry { return path }
+        if path.len() > 0u64 { "${f.inner.geometry()}\n${path}" } else { f.inner.geometry() }
     }
-    let path = target.finish(failed)?
-    assert path.len() > 0u64
-    path
+}
+
+priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
+    let f = mac.footprint()
+    assert f.now > 0u64
+    std.sys.Stdio.eprintln("footprint KiB: now ${f.now / 1024u64}, peak ${f.peak / 1024u64}")
 }
 
 priv fn run(o: Options)
-    needs { mac.System, mac.Shots, mac.Blocks, std.os.Libc, std.sys.Env, std.sys.Clock,
-        std.sys.Stdio }
-    fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
+        std.os.Errno } {
     assert o.delay_ms <= DELAY_MAX
     if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
     // A refused capture can show only the wallpaper, so this comes before each one.
     if !mac.may_capture()? { fail Failure.Permission }
     let _ = mac.System.alarm(ALARM_SECONDS)
-    let all = mac.displays()?
-    defer { all.drop() }
-    if o.full && o.raw && all.count > 1u64 { fail Failure.Several }
-    let first: u64 = 0u64
-    let end = all.count
-    if !o.full {
-        first = if o.number is .Some(n) { n } else { all.under_pointer()? }
-        if first >= all.count { fail Failure.Missing { count: all.count } }
-        end = first + 1u64
-    }
+    let numbers: [u32; 16] = [0u32; 16]
+    let (first, end) = choose_displays(o, mut numbers)?
     assert first < end
     for i in first..end {
-        let path = shoot(all.number(i), o)?
-        if path.len() > 0u64 {
-            // The picture is saved, whoever has closed our output.
-            std.sys.Stdio.write_out("${path}\n") catch { _ => () }
-        }
+        let words = if o.gui { draw(numbers[i], o)? } else { shoot(numbers[i], o)? }
+        // The picture is safe, whoever has closed our output.
+        if words.len() > 0u64 { std.sys.Stdio.write_out("${words}\n") catch { _ => () } }
     }
+}
+
+/// Which displays to take, as a range of `numbers`.
+priv fn choose_displays(o: Options, mut numbers: [u32; 16]) -> (u64, u64)
+    needs { mac.System, mac.Shots, mac.Blocks } fails { Failure, mac.Error } {
+    let all = mac.displays()?
+    defer { all.drop() }
+    assert all.count <= mac.DISPLAYS_MAX
+    for i in 0u64..all.count { numbers[i] = all.number(i) }
+    if o.full {
+        if o.raw && all.count > 1u64 { fail Failure.Several }
+        return (0u64, all.count)
+    }
+    let one = if o.number is .Some(n) { n } else { all.under_pointer()? }
+    if one >= all.count { fail Failure.Missing { count: all.count } }
+    (one, one + 1u64)
 }
 
 /// Waits for the hotkey for ever. Comes back only when that is impossible.
 priv fn stay(key: mac.Chord) -> u8
     needs { mac.System, mac.Shots, mac.Keys, mac.Start, std.sys.Env, std.sys.Stdio } {
-    let s = mac.Starter.new("screen") catch { _ => return stop("cannot find my own file") }
+    let s = mac.Starter.new("gui") catch { _ => return stop("cannot find my own file") }
     assert key.key < 128u32
     s.save_memory()
     let done = s.wait(key.key, key.modifiers) catch {
@@ -189,7 +137,8 @@ priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
-pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Random,
+    std.sys.Stdio } {
     let o = parse(std.os.args()) catch {
         Usage.Bad(text) => return stop("${text} (see shot --help)")
     }
@@ -201,10 +150,19 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Std
         return stop("refusing to write a PNG to a terminal, redirect it or use -p")
     }
     provide { std.Unsafe } {
-        provide { mac.System, mac.Shots, mac.Blocks, mac.Keys, mac.Start } {
+        provide {
+            mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+            mac.Keys, mac.Start, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+        } {
             if o.hotkey is .Some(key) { return stay(key) }
             run(o) catch {
                 Failure.Permission => return stop(PERMISSION),
+                Failure.Cancelled => return EXIT_CANCELLED,
+                Failure.NotCopied { path } =>
+                    return stop("not copied. The picture was saved: ${path}"),
+                store.Error.NoSpace => return stop("the disk is full"),
+                store.Error.Disk | store.Error.Corrupt => return stop("the disk failed"),
+                std.os.Errno { code } => return stop("no temporary file, error ${code}"),
                 Failure.Several => return stop("-r takes one display, use screen"),
                 Failure.Missing { count } => return stop("there are ${count} displays, from 0 on"),
                 files.Error.Suffix => return stop("only PNG is written, end the path in .png"),

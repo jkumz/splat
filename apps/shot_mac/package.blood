@@ -6,7 +6,12 @@ Package {
         Dep { name: "core", caps: [] },
         Dep { name: "files", caps: [] },
         Dep { name: "mac", caps: [], allow_ffi: true },
+        Dep { name: "overlay", caps: [] },
         Dep { name: "png", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "select", caps: [], allow_ffi: true },
+        Dep { name: "store", caps: [] },
+        Dep { name: "typeset", caps: [], allow_ffi: true },
     ]
     ffi: Ffi {}
 }

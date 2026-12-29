@@ -1,0 +1,165 @@
+/// What the user does, as numbers: AppKit's events without AppKit's objects.
+namespace mac
+
+const EVERYTHING: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const SHIFT_HELD: u64 = 0x2_0000u64
+pub const CONTROL_HELD: u64 = 0x4_0000u64
+pub const COMMAND_HELD: u64 = 0x10_0000u64
+/// Fingers on a trackpad move the wheel by points. This many make one step of a wheel.
+const POINTS_PER_STEP: f64 = 16.0
+const STEPS_MAX: u64 = 5u64
+
+@target(os: "macos")
+pub shareable extern service Hands {
+    @objc("type") fn kind(e: Object) -> u64
+    @objc("locationInWindow") fn place(e: Object) -> Point
+    @objc("timestamp") fn seconds(e: Object) -> f64
+    @objc("modifierFlags") fn flags(e: Object) -> u64
+    @objc("keyCode") fn key(e: Object) -> u16
+    @objc("characters") fn letters(e: Object) -> Option<Object>
+    @objc("charactersIgnoringModifiers") fn plain_letters(e: Object) -> Option<Object>
+    @objc("length") fn size(text: Object) -> u64
+    @objc("characterAtIndex:") fn letter(text: Object, at: u64) -> u16
+    @objc("scrollingDeltaY") fn wheel(e: Object) -> f64
+    @objc("hasPreciseScrollingDeltas") fn is_fine(e: Object) -> bool
+    @objc("arrowCursor") fn arrow(c: Object) -> Object
+    @objc("crosshairCursor") fn cross(c: Object) -> Object
+    @objc("openHandCursor") fn hand(c: Object) -> Object
+    @objc("resizeLeftRightCursor") fn across(c: Object) -> Object
+    @objc("resizeUpDownCursor") fn along(c: Object) -> Object
+    @objc("set") fn use_cursor(c: Object)
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Arrow, Cross, Hand, Across, Along }
+
+/// Places are pixels from the top left of the window.
+@derive(Copy)
+pub enum Event {
+    Press { button: u8, x: i64, y: i64, time_ms: u32, flags: u64 }
+    Release { button: u8, x: i64, y: i64, flags: u64 }
+    Motion { x: i64, y: i64, flags: u64 }
+    /// Steps of the wheel, up is positive.
+    Wheel { steps: i64, x: i64, y: i64, time_ms: u32, flags: u64 }
+    /// The key's place, its letter without Command, and the character that it types.
+    Key { place: u16, letter: u32, point: u32, flags: u64 }
+    Other
+}
+
+/// The part of a wheel step that has not been reported yet.
+pub struct Input { priv rest: f64 }
+
+pub fn Input.new() -> Input { Input { rest: 0.0 } }
+
+/// The next event, or nothing after `wait_ms`.
+pub fn App.next(a: App, c: Cover, mut i: Input, wait_ms: u64) -> Option<Event>
+    needs { Shots, Kit, Hands } fails { Error } {
+    assert wait_ms <= 60_000u64
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
+    let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
+    let event = i.read(c, e)
+    // Ours are handled here. AppKit gets the rest, such as changes of the screen.
+    if event is .Other { Kit.send_event(a.app, e) }
+    assert pool != 0u64
+    .Some(event)
+}
+
+priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event needs { Shots, Hands } {
+    let kind = Hands.kind(e)
+    let flags = Hands.flags(e)
+    assert c.width > 0u64
+    if kind == 10u64 { return key_event(e, flags) }
+    let mouse = kind >= 1u64 && kind <= 7u64 || kind == 22u64 || kind >= 25u64 && kind <= 27u64
+    if !mouse { return Event.Other }
+    let (x, y) = c.pixel_at(Hands.place(e))
+    let time_ms = ((Hands.seconds(e) * 1_000.0).to_u64() & 0xFFFF_FFFFu64).to_u32()
+    match kind {
+        1u64 => Event.Press { button: 1u8, x: x, y: y, time_ms: time_ms, flags: flags },
+        2u64 => Event.Release { button: 1u8, x: x, y: y, flags: flags },
+        3u64 => Event.Press { button: 3u8, x: x, y: y, time_ms: time_ms, flags: flags },
+        4u64 => Event.Release { button: 3u8, x: x, y: y, flags: flags },
+        25u64 => Event.Press { button: 2u8, x: x, y: y, time_ms: time_ms, flags: flags },
+        26u64 => Event.Release { button: 2u8, x: x, y: y, flags: flags },
+        22u64 => Event.Wheel {
+            steps: i.steps(e), x: x, y: y, time_ms: time_ms, flags: flags,
+        },
+        _ => Event.Motion { x: x, y: y, flags: flags },
+    }
+}
+
+/// Turns the wheel's movement into whole steps, a few at a time.
+priv fn Input.steps(mut i: Input, e: Object) -> i64 needs { Hands } {
+    let moved = Hands.wheel(e)
+    if !(moved.abs() < 10_000.0) { return 0i64 }
+    if !Hands.is_fine(e) {
+        i.rest = 0.0
+        return if moved > 0.0 { 1i64 } else if moved < 0.0 { -1i64 } else { 0i64 }
+    }
+    i.rest += moved / POINTS_PER_STEP
+    let whole = i.rest.trunc()
+    i.rest -= whole
+    assert i.rest.abs() < 1.0
+    let most = STEPS_MAX.to_f64()
+    std.num.max(std.num.min(whole, most), -most).to_i64()
+}
+
+/// Points from the bottom left to pixels from the top left, kept inside the window.
+priv fn Cover.pixel_at(c: Cover, p: Point) -> (i64, i64) {
+    let x = (p.x * c.scale).floor()
+    let y = (c.height.to_f64() - p.y * c.scale).floor()
+    let right = (c.width - 1u64).to_f64()
+    let bottom = (c.height - 1u64).to_f64()
+    let left = std.num.max(std.num.min(x, right), 0.0).to_i64()
+    let top = std.num.max(std.num.min(y, bottom), 0.0).to_i64()
+    assert left >= 0i64 && left < c.width.to_i64()
+    assert top >= 0i64 && top < c.height.to_i64()
+    (left, top)
+}
+
+/// The first character of a text, or 0. Two halves of one character are put together.
+priv fn first_of(text: Option<Object>) -> u32 needs { Hands } {
+    let .Some(from) = text else { return 0u32 }
+    let size = Hands.size(from)
+    if size == 0u64 || size > 64u64 { return 0u32 }
+    let one = Hands.letter(from, 0u64).to_u32()
+    if one < 0xD800u32 || one > 0xDFFFu32 { return one }
+    if one > 0xDBFFu32 || size < 2u64 { return 0u32 }
+    let two = Hands.letter(from, 1u64).to_u32()
+    if two < 0xDC00u32 || two > 0xDFFFu32 { return 0u32 }
+    let point = 0x1_0000u32 + ((one - 0xD800u32) << 10u32) + (two - 0xDC00u32)
+    assert point >= 0x1_0000u32
+    assert point <= 0x10_FFFFu32
+    point
+}
+
+priv fn key_event(e: Object, flags: u64) -> Event needs { Hands } {
+    let place = Hands.key(e)
+    let letter = first_of(Hands.plain_letters(e))
+    let point = first_of(Hands.letters(e))
+    // Apple gives the arrow and function keys numbers in the private range.
+    let types = point >= 32u32 && point != 127u32 && (point < 0xF700u32 || point > 0xF8FFu32)
+    let held = (flags & (CONTROL_HELD | COMMAND_HELD)) != 0u64
+    assert point <= 0x10_FFFFu32
+    assert letter <= 0x10_FFFFu32
+    Event.Key {
+        place: place, letter: letter, point: if types && !held { point } else { 0u32 },
+        flags: flags,
+    }
+}
+
+/// The pointer's shape. macOS may ignore it while another program is the active one.
+pub fn point(shape: Shape) needs { Shots, Hands } fails { Error } {
+    let c = class(c"NSCursor")?
+    let cursor = match shape {
+        .Arrow => Hands.arrow(c),
+        .Cross => Hands.cross(c),
+        .Hand => Hands.hand(c),
+        .Across => Hands.across(c),
+        .Along => Hands.along(c),
+    }
+    assert cursor.raw != 0u64
+    assert cursor.raw != c.raw
+    Hands.use_cursor(cursor)
+}

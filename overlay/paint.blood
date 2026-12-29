@@ -47,6 +47,14 @@ pub fn paint(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut 
     if look.wheel { paint_wheel(look, s.scale, mut t, area, mut pixels, stride) }
 }
 
+/// Only the darkened picture around the selection, without any control. For systems that do this
+/// part themselves.
+pub fn paint_dim(look: Look, area: raster.Rect, mut pixels: [u8]) {
+    let stride = (area.right - area.left).to_u64() * 4u64
+    assert pixels.len == stride * (area.bottom - area.top).to_u64()
+    if !area.meet(look.area).is_empty() { dim_outside(look, area, mut pixels, stride) }
+}
+
 priv fn dim_outside(look: Look, area: raster.Rect, mut pixels: [u8], stride: u64) {
     assert stride > 0u64
     assert !area.is_empty()

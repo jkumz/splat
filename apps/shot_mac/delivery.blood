@@ -1,0 +1,92 @@
+/// Where a finished picture goes: a file, the clipboard or standard output.
+namespace shot_mac
+
+@derive(Copy)
+pub struct Size { pub width: u64, pub height: u64 }
+
+/// Fills one row of the finished picture with red, green, blue and 255.
+pub service Rows {
+    fn read_row(y: u64, mut pixels: [u8])
+}
+
+/// The display as it was.
+layer Whole: Rows needs { core.Original } {
+    fn read_row(y: u64, mut pixels: [u8]) { core.Original.read(0u64, y, mut pixels) }
+}
+
+/// The selected part with what was drawn on it.
+layer Edited(s: select.Selector, left: u64, top: u64): Rows needs { core.Original } {
+    fn read_row(y: u64, mut pixels: [u8]) {
+        s.editor.canvas.read_span(left, top + y, mut pixels)
+    }
+}
+
+/// PNG bytes on their way to the clipboard.
+layer Clip(to: mac.Bundle): png.Sink needs { mac.Pasteboard } {
+    fn write(bytes: [u8]) fails { png.Error } { to.add(bytes) }
+}
+
+@derive(Copy)
+pub struct Wish { pub raw: bool, pub copy: bool, pub save: bool }
+
+/// What the options and the user's last button ask for. Saving is what happens otherwise.
+pub fn wish_of(o: Options, save: bool, copy: bool) -> Wish {
+    let w = Wish { raw: o.raw, copy: copy || o.copy, save: save || o.path.len() > 0u64 }
+    if !w.raw && !w.copy && !o.geometry { w.save = true }
+    assert w.raw || w.copy || w.save || o.geometry
+    w
+}
+
+priv fn encode(size: Size, profile: Option<Vec<u8>>) needs { png.Sink, Rows }
+    fails { png.Error } {
+    let bytes = size.width * 4u64
+    assert bytes > 0u64
+    let encoder = png.Encoder.new(size.width)
+    let row = std.Vec.filled<u8>(bytes, 0u8)
+    encoder.begin(size.width, size.height, png.Colour.Rgb)?
+    if profile is .Some(p) { encoder.profile(p.view_of())? }
+    for y in 0u64..size.height {
+        Rows.read_row(y, mut row.slice_mut(0u64, bytes))
+        encoder.row(row.view_of())?
+    }
+    encoder.finish()?
+    assert row.len() == bytes
+}
+
+priv fn save(size: Size, profile: Option<Vec<u8>>, o: Options) -> str
+    needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
+    let now = std.time.local(std.sys.Clock.wall())?
+    let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
+    let failed = false
+    provide { png.Sink.File(target.file.borrow().raw_fd()) } {
+        encode(size, profile) catch { _ => { failed = true } }
+    }
+    let path = target.finish(failed)?
+    assert path.len() > 0u64
+    path
+}
+
+priv fn copy(size: Size, profile: Option<Vec<u8>>) -> bool
+    needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard } {
+    assert size.width > 0u64
+    let bundle = mac.Bundle.new() catch { _ => return false }
+    defer { bundle.drop() }
+    let good = true
+    provide { Clip(bundle) } { encode(size, profile) catch { _ => { good = false } } }
+    good && (bundle.offer() catch { _ => false })
+}
+
+/// Does everything that was wished for. Gives the path, if there is a file.
+pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, o: Options) -> str
+    needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
+        std.sys.Clock }
+    fails { Failure, png.Error, files.Error, std.sys.IoError } {
+    assert size.height > 0u64
+    if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile)? } }
+    let copied = !w.copy || copy(size, profile)
+    // The drawing must not be lost, whatever is wrong with the clipboard.
+    let path = if w.save || !copied { save(size, profile, o)? } else { "" }
+    if !copied { fail Failure.NotCopied { path: path } }
+    assert w.save == (path.len() > 0u64)
+    path
+}

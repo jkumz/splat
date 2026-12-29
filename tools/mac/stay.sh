@@ -1,23 +1,29 @@
 #!/bin/bash
-# stay.sh: the program that waits for the hotkey. Needs somebody at the keyboard for 30 seconds.
+# stay.sh: the program that waits for the hotkey. Needs somebody at the keyboard for 40 seconds.
 #
-# Uses Control+Option+Command+K. Pictures go to ~/Pictures, as they will later. Ends only the
-# program that it started, and keeps the answer in stay.txt beside itself.
+# Uses Control+Option+Command+K. Ends only what it started, and keeps the answer in stay.txt.
 set -u
 cd "$(dirname "$0")" || exit 1
-pictures() { find ~/Pictures -maxdepth 1 -name '*.png' | wc -l | tr -d ' '; }
+# Prints how many different selectors ran in this many seconds, and ends the last one.
+count_for() {
+    local seen="" child
+    for _ in $(seq $(($1 * 5))); do
+        child=$(pgrep -P "$pid")
+        case " $seen " in *" $child "*) ;; *) seen="$seen $child";; esac
+        sleep 0.2
+    done
+    [ -n "$child" ] && kill "$child" 2>/dev/null
+    echo "$seen" | wc -w | tr -d ' '
+}
 {
     ./shot --hotkey Ctrl+Alt+Cmd+K & pid=$!
     sleep 5
     ./mac_check of "$pid" 2>&1
-    before=$(pictures)
-    echo "HOLD Control+Option+Command+K down for 5 seconds, then let go (10 seconds)"
-    sleep 10
-    held=$(pictures)
-    echo "pictures from holding: $((held - before)), must be 1"
-    echo "PRESS it 5 times, about once a second (10 seconds)"
-    sleep 10
-    echo "pictures from pressing: $(($(pictures) - held)), must be 5"
+    echo "HOLD Control+Option+Command+K for 5 seconds. A selector appears: let it be (12 seconds)"
+    echo "selectors from holding: $(count_for 12), must be 1"
+    sleep 1
+    echo "PRESS it once, then Escape. Do that 3 times (20 seconds)"
+    echo "selectors from pressing: $(count_for 20), must be 3"
     ./mac_check of "$pid" 2>&1
     kill "$pid"
 } 2>&1 | tee stay.txt

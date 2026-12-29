@@ -1,0 +1,291 @@
+/// The selector's window: the frozen picture, the darkened part around the selection, and a cell
+/// of 64 x 64 pixels wherever something is drawn.
+///
+/// Why cells: a second full-size buffer would double the memory. Only cells that differ from the
+/// darkened picture exist. macOS wants points from the bottom, everything else here is in pixels
+/// from the top; `Cover.place` is the only function that converts.
+namespace mac
+
+pub const CELL: u64 = 64u64
+pub const CELL_SIZE: u64 = 16_384u64
+/// Black with this much strength leaves 65 of 256, as `overlay` darkens.
+const DARK: f32 = 0.746_093_75f32
+const DARK_PARTS: u64 = 4u64
+const NOTHING: Object = Object { raw: 0u64 }
+/// Red comes first, and the fourth byte does not count.
+const RED_FIRST: u32 = 5u32
+
+@target(os: "macos")
+pub shareable extern service Layers {
+    fn make_class(parent: Object, name: std.ffi.CStr, extra: u64) -> u64
+        = "objc_allocateClassPair"
+    fn use_class(c: u64) = "objc_registerClassPair"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn add_method(c: u64, name: u64, call: std.ffi.CFn<fn(u64, u64) -> u8>,
+        types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("mac_yes") fn yes_call() -> std.ffi.CFn<fn(u64, u64) -> u8>
+    @objc("screens") fn screens(c: Object) -> Object
+    @objc("backingScaleFactor") fn scale(screen: Object) -> f64
+    @objc("begin") fn begin(c: Object)
+    @objc("commit") fn commit(c: Object)
+    @objc("flush") fn flush(c: Object)
+    @objc("setDisableActions:") fn no_animation(c: Object, yes: bool)
+    @objc("addSublayer:") fn add(layer: Object, below: Object)
+    @objc("setFrame:") fn set_frame(layer: Object, move at: Rect)
+    @objc("setHidden:") fn set_hidden(layer: Object, yes: bool)
+    @objc("setOpacity:") fn set_opacity(layer: Object, part: f32)
+    @objc("setBackgroundColor:") fn set_background(layer: Object, colour: Object)
+    @objc("setMagnificationFilter:") fn set_enlarging(layer: Object, name: Object)
+    @objc("setMinificationFilter:") fn set_reducing(layer: Object, name: Object)
+    @objc("setEdgeAntialiasingMask:") fn set_soft_edges(layer: Object, edges: u32)
+    @objc("makeKeyWindow") fn take_keys(window: Object)
+    @objc("setAcceptsMouseMovedEvents:") fn want_moves(window: Object, yes: bool)
+    @indirect fn colour(f: u64, grey: f64, alpha: f64) -> Option<Object>
+    @indirect fn space(f: u64, display: u32) -> Option<Object>
+    @indirect fn data(f: u64, how: u64, @ptr from: [u8], size: i64) -> Option<Object>
+    @indirect fn provider(f: u64, data: Object) -> Option<Object>
+    @indirect fn image(f: u64, width: u64, height: u64, part_bits: u64, bits: u64, stride: u64,
+        space: Object, order: u32, provider: Object, decode: u64, smooth: bool, intent: i32)
+        -> Option<Object>
+}
+
+/// The answer to "may this window have the keyboard".
+@c_fn("mac_yes")
+pub fn on_ask(_this: u64, _name: u64) -> u8 { 1u8 }
+
+/// Functions of CoreGraphics and CoreFoundation, looked up once.
+@derive(Copy)
+priv struct Calls { data: u64, provider: u64, image: u64 }
+
+pub struct Cover {
+    pub window: Object
+    priv root: Object
+    priv dark: [Object; 4]
+    /// One layer per cell, made when first needed. `shown` says which are visible.
+    priv cells: Vec<Object>
+    priv shown: Vec<bool>
+    priv columns: u64
+    pub width: u64
+    pub height: u64
+    /// Pixels per point.
+    priv scale: f64
+    priv calls: Calls
+    priv space: Object
+    priv transaction: Object
+    priv layer: Object
+    priv nearest: Object
+}
+
+/// The panel class that takes the keyboard. Borderless windows refuse it otherwise.
+priv fn panel_class() -> Object needs { Shots, Layers } fails { Error } {
+    let made = Layers.make_class(class(c"NSPanel")?, c"ShotPanel", 0u64)
+    if made == 0u64 { fail Error.Memory }
+    let added = Layers.add_method(
+        made, Layers.selector(c"canBecomeKeyWindow"), Layers.yes_call(), c"B@:",
+    )
+    assert added
+    Layers.use_class(made)
+    assert made % 8u64 == 0u64
+    Object { raw: made }
+}
+
+/// The screen that shows this display.
+priv fn screen_of(number: u32) -> Object needs { System, Shots, Kit, Layers } fails { Error } {
+    assert number != 0u32
+    let screens = Layers.screens(class(c"NSScreen")?)
+    let count = Shots.count(screens)
+    let bounds_of = symbol(open_framework("CoreGraphics")?, c"CGDisplayBounds")?
+    let wanted = Shots.bounds(bounds_of, number)
+    // Both have the same left edge and size. Only the direction of y differs, and the first
+    // screen's height converts it.
+    if count == 0u64 || count > DISPLAYS_MAX { fail Error.NoDisplay }
+    let first = Kit.frame(Shots.item(screens, 0u64))
+    for i in 0u64..count {
+        let screen = Shots.item(screens, i)
+        let f = Kit.frame(screen)
+        let top = first.height - f.y - f.height
+        if f.x == wanted.x && top == wanted.y && f.width == wanted.width { return screen }
+    }
+    assert wanted.width >= 0.0
+    fail Error.NoDisplay
+}
+
+/// Covers the display with its own picture. Nothing is copied.
+pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
+    needs { System, Shots, Kit, Layers } fails { Error } {
+    assert a.app.raw != 0u64
+    let screen = screen_of(number)?
+    let area = Kit.frame(screen)
+    let scale = picture.width.to_f64() / area.width
+    if !(scale >= 0.5) || scale > 8.0 { fail Error.BadPicture }
+    let window = Kit.init_panel(
+        Kit.alloc(panel_class()?), move area, BORDERLESS_NONACTIVATING, BUFFERED, false,
+    )
+    prepare_window(window)
+    let layer = class(c"CALayer")?
+    let root = Kit.init(Kit.alloc(layer))
+    Kit.set_contents(root, .Some(picture.object))
+    let view = Kit.view_of(window)
+    Kit.set_layer(view, root)
+    Kit.wants_layer(view, true)
+    let graphics = open_framework("CoreGraphics")?
+    let .Some(space) = Layers.space(symbol(graphics, c"CGDisplayCopyColorSpace")?, number) else {
+        fail Error.NoDisplay
+    }
+    let columns = (picture.width + CELL - 1u64) / CELL
+    let count = columns * ((picture.height + CELL - 1u64) / CELL)
+    let c = Cover {
+        window: window, root: root, dark: [NOTHING; 4],
+        cells: std.Vec.filled<Object>(count, NOTHING), shown: std.Vec.filled<bool>(count, false),
+        columns: columns, width: picture.width, height: picture.height, scale: scale,
+        calls: Calls {
+            data: symbol(open_framework("CoreFoundation")?, c"CFDataCreate")?,
+            provider: symbol(graphics, c"CGDataProviderCreateWithCFData")?,
+            image: symbol(graphics, c"CGImageCreate")?,
+        },
+        space: space, transaction: class(c"CATransaction")?, layer: layer,
+        nearest: Kit.keep(Kit.text(class(c"NSString")?, c"nearest")),
+    }
+    c.add_dark(symbol(graphics, c"CGColorCreateGenericGray")?)?
+    c
+}
+
+priv fn prepare_window(window: Object) needs { Kit, Layers } {
+    assert window.raw != 0u64
+    assert LEVEL > 0i64
+    Kit.set_released(window, false)
+    Kit.set_level(window, LEVEL)
+    Kit.set_shadow(window, false)
+    Kit.set_opaque(window, true)
+    Kit.set_spaces(window, EVERYWHERE)
+    Kit.set_animation(window, NO_ANIMATION)
+    Kit.set_hides(window, false)
+    Layers.want_moves(window, true)
+}
+
+priv fn Cover.new_layer(c: Cover) -> Object needs { Kit, Layers } {
+    let one = Kit.init(Kit.alloc(c.layer))
+    assert one.raw != 0u64
+    assert one.raw != c.layer.raw
+    Layers.set_enlarging(one, c.nearest)
+    Layers.set_reducing(one, c.nearest)
+    Layers.set_soft_edges(one, 0u32)
+    Layers.add(c.root, one)
+    one
+}
+
+priv fn Cover.add_dark(mut c: Cover, make_colour: u64) needs { Shots, Kit, Layers }
+    fails { Error } {
+    assert make_colour != 0u64
+    let .Some(black) = Layers.colour(make_colour, 0.0, 1.0) else { fail Error.Memory }
+    for i in 0u64..DARK_PARTS {
+        c.dark[i] = c.new_layer()
+        Layers.set_background(c.dark[i], black)
+        Layers.set_opacity(c.dark[i], DARK)
+        Layers.set_hidden(c.dark[i], true)
+    }
+    assert c.dark[0u64].raw != c.dark[1u64].raw
+    Shots.drop(black)
+}
+
+/// Pixels from the top left to points from the bottom left.
+priv fn Cover.place(c: Cover, left: u64, top: u64, right: u64, bottom: u64) -> Rect {
+    assert left <= right && right <= c.width
+    assert top <= bottom && bottom <= c.height
+    Rect {
+        x: left.to_f64() / c.scale, y: (c.height - bottom).to_f64() / c.scale,
+        width: (right - left).to_f64() / c.scale, height: (bottom - top).to_f64() / c.scale,
+    }
+}
+
+/// All changes until `end` appear together, and without the usual fading.
+pub fn Cover.begin(c: Cover) needs { Layers } {
+    assert c.transaction.raw != 0u64
+    assert c.cells.len() == c.shown.len()
+    Layers.begin(c.transaction)
+    Layers.no_animation(c.transaction, true)
+}
+
+pub fn Cover.end(c: Cover) needs { Layers } {
+    assert c.transaction.raw != 0u64
+    assert c.cells.len() == c.shown.len()
+    Layers.commit(c.transaction)
+}
+
+/// Darkens everything but this part: above, left, right and below it.
+pub fn Cover.darken(c: Cover, left: u64, top: u64, right: u64, bottom: u64) needs { Layers } {
+    assert left <= right
+    assert top <= bottom
+    let parts: [(u64, u64, u64, u64); 4] = [
+        (0u64, 0u64, c.width, top), (0u64, top, left, bottom),
+        (right, top, c.width, bottom), (0u64, bottom, c.width, c.height),
+    ]
+    for i in 0u64..DARK_PARTS {
+        let (x, y, x_end, y_end) = parts[i]
+        let empty = x >= x_end || y >= y_end
+        Layers.set_hidden(c.dark[i], empty)
+        if !empty { Layers.set_frame(c.dark[i], c.place(x, y, x_end, y_end)) }
+    }
+}
+
+/// Shows these pixels, red first, in the cell that begins at `left`, `top`.
+pub fn Cover.show_cell(
+    mut c: Cover, left: u64, top: u64, width: u64, height: u64, pixels: [u8],
+) needs { Shots, Kit, Layers } fails { Error } {
+    assert left % CELL == 0u64 && top % CELL == 0u64
+    assert width <= CELL && height <= CELL
+    assert pixels.len == width * height * 4u64
+    let at = top / CELL * c.columns + left / CELL
+    let .Some(data) = Layers.data(c.calls.data, 0u64, pixels, pixels.len.to_i64()) else {
+        fail Error.Memory
+    }
+    defer Shots.drop(data)
+    let .Some(provider) = Layers.provider(c.calls.provider, data) else { fail Error.Memory }
+    defer Shots.drop(provider)
+    let .Some(image) = Layers.image(
+        c.calls.image, width, height, 8u64, 32u64, width * 4u64, c.space, RED_FIRST, provider,
+        0u64, false, 0i32,
+    ) else { fail Error.Memory }
+    defer Shots.drop(image)
+    if c.cells[at] == NOTHING {
+        c.cells[at] = c.new_layer()
+        Layers.set_frame(c.cells[at], c.place(left, top, left + width, top + height))
+    }
+    Kit.set_contents(c.cells[at], .Some(image))
+    if !c.shown[at] { Layers.set_hidden(c.cells[at], false) }
+    c.shown[at] = true
+}
+
+/// Nothing is drawn in this cell any more. Its pixels are given back.
+pub fn Cover.clear_cell(mut c: Cover, left: u64, top: u64) needs { Kit, Layers } {
+    assert left % CELL == 0u64 && top % CELL == 0u64
+    let at = top / CELL * c.columns + left / CELL
+    assert at < c.cells.len()
+    if !c.shown[at] { return }
+    Layers.set_hidden(c.cells[at], true)
+    Kit.set_contents(c.cells[at], .None)
+    c.shown[at] = false
+}
+
+/// Appears, with the keyboard.
+pub fn Cover.appear(c: Cover) needs { Kit, Layers } {
+    assert c.window.raw != 0u64
+    assert c.root.raw != 0u64
+    Kit.show(c.window)
+    Layers.take_keys(c.window)
+}
+
+/// The window goes, and with it everything that it shows.
+pub fn Cover.close(c: Cover) needs { Kit, Layers } {
+    assert c.window.raw != 0u64
+    Kit.hide(c.window, 0u64)
+    Kit.set_contents(c.root, .None)
+    Layers.flush(c.transaction)
+    assert c.root.raw != 0u64
+}
+
+pub fn Cover.pixels_per_point(c: Cover) -> f64 {
+    assert c.scale > 0.0
+    assert c.scale <= 8.0
+    c.scale
+}

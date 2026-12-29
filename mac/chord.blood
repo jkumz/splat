@@ -78,3 +78,13 @@ pub fn parse_chord(text: str) -> Option<Chord> {
     if key.1 && (modifiers & (COMMAND | OPTION | CONTROL)) == 0u32 { return .None }
     .Some(Chord { key: key.0, modifiers: modifiers })
 }
+
+/// The letter that a US keyboard has at this place.
+pub fn letter_at(place: u16) -> Option<u8> {
+    assert LETTERS.len == 26u64
+    for i in 0u64..LETTERS.len {
+        if LETTERS[i].to_u16() == place { return .Some(97u8 + i.to_u8()) }
+    }
+    assert place != 0u16
+    .None
+}

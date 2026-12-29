@@ -1,0 +1,262 @@
+/// The selector on macOS: AppKit's window and events around the shared `select`.
+namespace shot_mac
+
+/// If the program hangs, the window must not lock the user out.
+const ALIVE_SECONDS: u32 = 20u32
+const WAIT_MS: u64 = 1_000u64
+const BATCH_MAX: u64 = 256u64
+/// Two pages of a row are turned at a time.
+const TURN_SIZE: u64 = 4_096u64
+const SCROLL_MAX: i64 = 5i64
+
+/// The captured surface, while it is locked for reading.
+layer Frozen(from: u64, stride: u64, width: u64, height: u64): core.Original
+    needs { mac.System } {
+    fn read(left: u64, y: u64, mut pixels: [u8]) {
+        assert left + pixels.len / 4u64 <= width
+        assert y < height
+        let part: [u8; 4096] = [0u8; 4096]
+        let at: u64 = 0u64
+        while at < pixels.len {
+            let size = std.num.min(pixels.len - at, TURN_SIZE)
+            let _ = mac.System.copy_out(
+                mut part, from + y * stride + left * 4u64 + at, std.ffi.CSize.from_u64(size),
+            )
+            core.turn(part[0u64..size], mut pixels[at..at + size])
+            at += size
+        }
+    }
+}
+
+pub struct Front {
+    pub inner: select.Selector
+    priv app: mac.App
+    priv cover: mac.Cover
+    priv input: mac.Input
+    priv cell: Vec<u8>
+    priv plain: Vec<u8>
+    priv started_ns: u64
+    priv shape: Option<mac.Shape>
+    priv clear: Option<raster.Rect>
+}
+
+priv fn Front.now_ms(f: Front) -> u64 {
+    let now = std.perf.now_ns()
+    assert now >= f.started_ns
+    assert f.started_ns > 0u64
+    (now - f.started_ns) / 1_000_000u64
+}
+
+pub fn open_front(number: u32, picture: mac.Surface, output: bool, key: [u8]) -> Front
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers } fails { mac.Error } {
+    let app = mac.App.start()?
+    let cover = app.freeze(number, picture)?
+    let whole = raster.Rect {
+        left: 0i64, top: 0i64, right: picture.width.to_i64(), bottom: picture.height.to_i64(),
+    }
+    let monitors: Vec<raster.Rect> = [whole]
+    // The first movement tells where the pointer is.
+    let middle = overlay.Place { x: whole.right / 2i64, y: whole.bottom / 2i64 }
+    let start = select.Start {
+        scale: std.num.max(std.num.min(cover.pixels_per_point(), 4.0), 1.0),
+        monitors: move monitors, at: middle, output: output, hasty: false,
+        sizes: [0u32; 12], colour: .None, preset: .None, font: "",
+    }
+    assert key.len == store.KEY_SIZE
+    Front {
+        inner: select.Selector.new(move start, whole, key), app: app, cover: move cover,
+        input: mac.Input.new(), cell: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8),
+        plain: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8), started_ns: std.perf.now_ns(),
+        shape: .None, clear: .None,
+    }
+}
+
+/// Runs until the user decides, then removes the window and finishes the picture.
+pub fn Front.run(mut f: Front) -> select.Verdict
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, core.Original, store.Disk,
+        std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
+    fails { mac.Error, store.Error } {
+    let verdict = select.Verdict.Open
+    let is_seen = false
+    while verdict == select.Verdict.Open {
+        let _ = mac.System.alarm(ALIVE_SECONDS)
+        let done = f.inner.work(f.now_ms())?
+        if done { f.paint()? }
+        if done && !is_seen {
+            f.cover.appear()
+            is_seen = true
+        }
+        f.set_shape()?
+        verdict = f.listen(if done { f.inner.wait_ms(WAIT_MS) } else { 0u64 })?
+        if verdict == select.Verdict.Open && f.inner.is_forgotten(f.now_ms()) {
+            verdict = select.Verdict.Cancel
+        }
+    }
+    f.cover.close()
+    while !f.inner.settle()? { let _ = mac.System.alarm(ALIVE_SECONDS) }
+    assert verdict != select.Verdict.Open
+    verdict
+}
+
+/// Brings the window up to date in one step.
+priv fn Front.paint(mut f: Front)
+    needs { mac.Shots, mac.Kit, mac.Layers, core.Original, store.Disk }
+    fails { mac.Error, store.Error } {
+    let pool = f.app.open_pool()
+    defer f.app.close_pool(pool)
+    f.cover.begin()
+    defer f.cover.end()
+    let clear = f.inner.clear_area()
+    if f.clear != .Some(clear) {
+        f.clear = .Some(clear)
+        f.cover.darken(
+            clear.left.to_u64(), clear.top.to_u64(), clear.right.to_u64(), clear.bottom.to_u64(),
+        )
+    }
+    let step = mac.CELL.to_i64()
+    while f.inner.next_part() is .Some(part) {
+        let left = part.area.left
+        while left < part.area.right {
+            let cell = raster.Rect {
+                left: left, top: part.area.top, right: std.num.min(left + step, part.area.right),
+                bottom: part.area.bottom,
+            }
+            f.paint_cell(cell)?
+            left = cell.right
+        }
+    }
+    assert f.clear is .Some(_)
+}
+
+priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
+    needs { mac.Shots, mac.Kit, mac.Layers, core.Original, store.Disk }
+    fails { mac.Error, store.Error } {
+    let left = cell.left.to_u64()
+    let top = cell.top.to_u64()
+    let width = (cell.right - cell.left).to_u64()
+    let height = (cell.bottom - cell.top).to_u64()
+    let size = width * height * 4u64
+    assert size > 0u64
+    assert size <= mac.CELL_SIZE
+    let differs = f.inner.render_change(
+        cell, mut f.cell.slice_mut(0u64, size), mut f.plain.slice_mut(0u64, size),
+    )?
+    if differs { f.cover.show_cell(left, top, width, height, f.cell[0u64..size])? }
+    else { f.cover.clear_cell(left, top) }
+}
+
+/// Handles what the user did. Movement is skipped when newer movement waits, except while a
+/// pencil follows it.
+priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
+    needs { mac.Shots, mac.Kit, mac.Hands, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+        std.Unsafe, std.sys.Env, std.os.Libc } fails { mac.Error, store.Error } {
+    let wait = wait_ms
+    let moved: Option<mac.Event> = .None
+    for _ in 0u64..BATCH_MAX {
+        let .Some(event) = f.app.next(f.cover, mut f.input, wait)? else { break }
+        wait = 0u64
+        if event is .Motion { .. } && !f.inner.is_stroking() {
+            moved = .Some(event)
+            continue
+        }
+        if moved is .Some(m) {
+            let _ = f.handle(m)?
+            moved = .None
+        }
+        let verdict = f.handle(event)?
+        if verdict != select.Verdict.Open { return verdict }
+    }
+    if moved is .Some(m) { return f.handle(m)? }
+    assert wait <= WAIT_MS
+    select.Verdict.Open
+}
+
+/// Command is what Control is elsewhere. Both work.
+priv fn has_control(flags: u64) -> bool {
+    assert mac.COMMAND_HELD != 0u64
+    assert mac.CONTROL_HELD != 0u64
+    (flags & (mac.COMMAND_HELD | mac.CONTROL_HELD)) != 0u64
+}
+
+priv fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
+    needs { store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc } fails { store.Error } {
+    let now = f.now_ms()
+    match event {
+        .Press { button, x, y, time_ms, flags } => {
+            let at = overlay.Place { x: x, y: y }
+            let what = overlay.Input.Press { button: button, at: at, time_ms: time_ms }
+            f.inner.input(what, has_control(flags), now)?
+        }
+        .Release { button, x, y, flags } => {
+            let what = overlay.Input.Release {
+                button: button, at: overlay.Place { x: x, y: y },
+            }
+            f.inner.input(what, has_control(flags), now)?
+        }
+        .Motion { x, y, flags } => {
+            let held = has_control(flags)
+            let what = overlay.Input.Motion { at: overlay.Place { x: x, y: y }, control: held }
+            f.inner.input(what, held, now)?
+        }
+        .Wheel { steps, x, y, time_ms, flags } => {
+            assert steps.abs() <= SCROLL_MAX
+            let what = overlay.Input.Press {
+                button: if steps > 0i64 { 4u8 } else { 5u8 },
+                at: overlay.Place { x: x, y: y }, time_ms: time_ms,
+            }
+            for _ in 0i64..steps.abs() {
+                let verdict = f.inner.input(what, has_control(flags), now)?
+                if verdict != select.Verdict.Open { return verdict }
+            }
+            select.Verdict.Open
+        }
+        .Key { place, letter, point, flags } => {
+            f.inner.combine(0u32)
+            let what = overlay.Input.Key {
+                key: key_of(place, letter), point: point, control: has_control(flags),
+                shift: (flags & mac.SHIFT_HELD) != 0u64,
+            }
+            f.inner.input(what, has_control(flags), now)?
+        }
+        .Other => select.Verdict.Open,
+    }
+}
+
+/// Keys without a letter have the same number on every keyboard. A layout without Latin letters
+/// is asked by place, as on a US keyboard, so that shortcuts still work.
+priv fn key_of(place: u16, letter: u32) -> overlay.Key {
+    match place {
+        53u16 => return overlay.Key.Escape,
+        36u16 | 76u16 => return overlay.Key.Enter,
+        123u16 => return overlay.Key.Left,
+        124u16 => return overlay.Key.Right,
+        125u16 => return overlay.Key.Down,
+        126u16 => return overlay.Key.Up,
+        115u16 => return overlay.Key.Home,
+        119u16 => return overlay.Key.End,
+        117u16 => return overlay.Key.Delete,
+        51u16 => return overlay.Key.Backspace,
+        _ => {}
+    }
+    if letter >= 97u32 && letter <= 122u32 { return overlay.Key.Letter(letter.to_u8()) }
+    if letter >= 65u32 && letter <= 90u32 { return overlay.Key.Letter((letter + 32u32).to_u8()) }
+    if letter >= 128u32 && mac.letter_at(place) is .Some(l) { return overlay.Key.Letter(l) }
+    assert letter <= 0x10_FFFFu32
+    overlay.Key.Other
+}
+
+priv fn Front.set_shape(mut f: Front) needs { mac.Shots, mac.Hands } fails { mac.Error } {
+    let shape = match f.inner.cursor() {
+        .Arrow => mac.Shape.Arrow,
+        .Move => mac.Shape.Hand,
+        .Across => mac.Shape.Across,
+        .Along => mac.Shape.Along,
+        // macOS has no public shape for corners.
+        _ => mac.Shape.Cross,
+    }
+    if f.shape == .Some(shape) { return }
+    mac.point(shape)?
+    f.shape = .Some(shape)
+    assert f.shape is .Some(_)
+}

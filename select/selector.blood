@@ -322,6 +322,34 @@ pub fn Selector.render(mut s: Selector, area: raster.Rect, mut pixels: [u8])
     overlay.paint(s.shown, s.session, mut s.tile, area, mut pixels)
 }
 
+/// For systems that show the untouched picture themselves, and darken it around `clear_area`.
+/// Fills `pixels` like `render`, and says if they differ from what is shown then. `plain` is only
+/// room to work in, of the same size.
+pub fn Selector.render_change(
+    mut s: Selector, area: raster.Rect, mut pixels: [u8], mut plain: [u8],
+) -> bool needs { core.Original, store.Disk } fails { store.Error } {
+    assert plain.len == pixels.len
+    s.render(area, mut pixels)?
+    let stride = (area.right - area.left).to_u64() * 4u64
+    for y in area.top..area.bottom {
+        let at = (y - area.top).to_u64() * stride
+        core.Original.read(area.left.to_u64(), y.to_u64(), mut plain[at..at + stride])
+    }
+    overlay.paint_dim(s.shown, area, mut plain)
+    assert stride > 0u64
+    !std.bytes.eq(pixels, plain)
+}
+
+/// The part of the monitor in use that is not darkened, as the windows show it. Empty when nothing
+/// is selected.
+pub fn Selector.clear_area(s: Selector) -> raster.Rect {
+    assert !s.shown.area.is_empty()
+    if s.shown.selected { return s.shown.box.meet(s.shown.area) }
+    let none = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    assert none.is_empty()
+    none
+}
+
 /// The part of the desktop to keep.
 pub fn Selector.result(s: Selector) -> raster.Rect {
     let r = s.session.result()
