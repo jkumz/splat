@@ -1,0 +1,54 @@
+/// Which annotation lies under the pointer.
+namespace core
+
+/// Half the side of the largest area that is looked at.
+pub const REACH_MAX: i64 = 8i64
+const PROBE_BYTES: u64 = 1_156u64
+
+/// The topmost annotation with a painted pixel at most `reach` pixels from `x`, `y`, sideways and
+/// up or down. Each candidate is painted by the usual code on a small grey area, so what can be
+/// clicked is what can be seen.
+pub fn History.hit(
+    mut h: History, x: i64, y: i64, reach: i64, mut chunk: Vec<u8>, mut tile: raster.Tile,
+) -> Option<u64> needs { store.Disk } fails { store.Error } {
+    assert reach >= 0i64
+    assert reach <= REACH_MAX
+    let area = raster.Rect {
+        left: x - reach, top: y - reach, right: x + reach + 1i64, bottom: y + reach + 1i64,
+    }
+    let index = h.slots()
+    while index > 0u64 {
+        index -= 1u64
+        if h.slot(index)?.box.meet(area).is_empty() { continue }
+        let m = h.mark(index)?
+        // A hidden one has an empty box.
+        assert !m.hidden
+        if h.shows_in(m, area, mut chunk, mut tile)? { return .Some(index) }
+    }
+    .None
+}
+
+priv fn History.shows_in(
+    mut h: History, mark: Mark, area: raster.Rect, mut chunk: Vec<u8>, mut tile: raster.Tile,
+) -> bool needs { store.Disk } fails { store.Error } {
+    let pixels: [u8; 1156] = [128u8; 1156]
+    let stride = (area.right - area.left).to_u64() * 4u64
+    assert stride * (area.bottom - area.top).to_u64() <= PROBE_BYTES
+    // Black shows on grey with every way of blending. The user's colour may not.
+    let m = mark
+    m.colour = raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 }
+    let size = stride * (area.bottom - area.top).to_u64()
+    match m.kind {
+        // Its box is filled, and the slot's box, which is the same, was already checked.
+        .Pixelate => return true,
+        .Stroke => draw_stroke(
+            m, h.scale(), mut h.pool, mut chunk, mut tile, area, mut pixels[0u64..size], stride,
+        )?,
+        .Shape(kind) => {
+            m.shape(kind, h.scale()).draw(mut tile, area, mut pixels[0u64..size], stride)
+        }
+    }
+    for i in 0u64..size { if i % 4u64 != 3u64 && pixels[i] != 128u8 { return true } }
+    assert size > 0u64
+    false
+}

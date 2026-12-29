@@ -2,5 +2,9 @@
 Package {
     name: "core"
     caps: []
-    deps: [Dep { name: "raster", caps: [] }, Dep { name: "store", caps: [] }]
+    deps: [
+        Dep { name: "outline", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "store", caps: [] },
+    ]
 }

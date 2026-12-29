@@ -77,3 +77,34 @@ pub fn add_text(mut t: raster.Tile, text: [u8], at: raster.Point, size: f64) {
     }
     assert x >= at.x
 }
+
+/// Adds a number in bold digits with its middle at `centre`. The digits have `size` pixels per em,
+/// or fewer when they would be wider than `width_max`.
+pub fn add_number(
+    mut t: raster.Tile, value: u32, centre: raster.Point, size: f64, width_max: f64,
+) {
+    assert size > 0.0
+    assert width_max > 0.0
+    let digits: [u64; 10] = [0u64; 10]
+    let count: u64 = 0u64
+    let units: u64 = 0u64
+    let rest = value
+    // The last digit comes first here.
+    for _ in 0u64..10u64 {
+        digits[count] = DIGITS + (rest % 10u32).to_u64()
+        units += WIDTHS[digits[count]].to_u64()
+        count += 1u64
+        rest /= 10u32
+        if rest == 0u32 { break }
+    }
+    assert rest == 0u32
+    let scale = std.f64.min(size, width_max * UNITS_LETTER / units.to_f64()) / UNITS_LETTER
+    let x = centre.x - units.to_f64() * scale / 2.0
+    // Digits are 0.714 em tall and stand on the baseline.
+    let y = centre.y + 0.357 * UNITS_LETTER * scale
+    while count > 0u64 {
+        count -= 1u64
+        add(mut t, digits[count], raster.Point { x: x, y: y }, scale)
+        x += WIDTHS[digits[count]].to_f64() * scale
+    }
+}

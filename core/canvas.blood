@@ -239,6 +239,9 @@ priv fn Canvas.paint_rect(mut c: Canvas, mut h: History, m: Mark, area: raster.R
     match m.kind {
         .Shape(kind) => {
             m.shape(kind, h.scale()).draw(mut c.tile, area, mut pixels, TILE_STRIDE)
+            if kind is .Counter && m.number > 0u32 {
+                paint_number(m, h.scale(), mut c.tile, area, mut pixels)
+            }
         }
         .Pixelate => c.fringe.paint(m.width, h.scale(), area, mut pixels, TILE_STRIDE),
         .Stroke => {
@@ -247,6 +250,19 @@ priv fn Canvas.paint_rect(mut c: Canvas, mut h: History, m: Mark, area: raster.R
             )?
         }
     }
+}
+
+/// The number in a counter's bubble, as wide as the bubble's radius at most.
+priv fn paint_number(
+    m: Mark, scale: f64, mut tile: raster.Tile, area: raster.Rect, mut pixels: [u8],
+) {
+    assert m.number > 0u32
+    assert scale > 0.0
+    let radius = (m.width.to_f64() + raster.COUNTER_RADIUS) * scale
+    let centre = raster.Point { x: m.ax.to_f64(), y: m.ay.to_f64() }
+    tile.begin(area)
+    outline.add_number(mut tile, m.number, centre, radius, radius)
+    tile.paint(m.colour.contrast(), raster.Blend.Over, mut pixels, TILE_STRIDE)
 }
 
 /// Reads the ring of pixels just outside the box, leaving out sides beyond the picture.

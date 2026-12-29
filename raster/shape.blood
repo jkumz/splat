@@ -28,7 +28,7 @@ const COORDINATE_MAX: i64 = 1i64 << 20i64
 const ARROW_HEAD_LENGTH: f64 = 18.0
 const ARROW_HEAD_HALF: f64 = 5.0
 const MARKER_EXTRA: f64 = 14.0
-const COUNTER_RADIUS: f64 = 15.0
+pub const COUNTER_RADIUS: f64 = 15.0
 /// The counter's ring sits this far outside its disc.
 const COUNTER_RING: f64 = 2.0
 
