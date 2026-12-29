@@ -1,0 +1,7 @@
+/// Measures on a Mac what a framework, a hotkey, a window and a picture cost. See `tools/mac`.
+Package {
+    name: "mac_check"
+    entry: "mac_check.main"
+    deps: [Dep { name: "mac", caps: [], allow_ffi: true }]
+    ffi: Ffi {}
+}

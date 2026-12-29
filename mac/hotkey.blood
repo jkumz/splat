@@ -1,0 +1,87 @@
+/// A key that works in every program, from Carbon's event code and without AppKit.
+namespace mac
+
+/// The key X by its place on the keyboard, with Command and Shift.
+pub const KEY_X: u32 = 7u32
+pub const COMMAND_SHIFT: u32 = 0x0300u32
+/// "keyb" and "hot key pressed".
+const KEYBOARD: u32 = 0x6B65_7962u32
+const PRESSED: u32 = 5u32
+/// "shot"
+const OWNER: u32 = 0x7368_6F74u32
+/// Fails when another program holds the key the same way, instead of sharing it.
+const EXCLUSIVE: u32 = 1u32
+const TAKEN: i32 = -9_878i32
+/// "\nhotkey\n"
+const WORD: u64 = 0x0A79_656B_746F_680Au64
+
+@derive(Copy)
+@repr(C) pub struct KeyName { pub owner: u32, pub number: u32 }
+
+@target(os: "macos")
+pub shareable extern service Keys {
+    @c_symbol("mac_key") fn key_call() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @indirect fn target(f: u64) -> Object
+    @indirect fn install(
+        f: u64, target: Object, call: std.ffi.CFn<fn(u64, u64, u64) -> i32>,
+        count: std.ffi.CSize, @ptr kinds: [u32], user: u64, mut out: u64,
+    ) -> i32
+    @indirect fn register(
+        f: u64, key: u32, modifiers: u32, move name: KeyName, target: Object, how: u32,
+        mut out: u64,
+    ) -> i32
+    @indirect fn run(f: u64)
+}
+
+/// `user` is the file that is told.
+@c_fn("mac_key")
+pub fn on_key(_next: u64, _event: u64, user: u64) -> i32 {
+    let words: [u64; 1] = [WORD]
+    provide { System } {
+        let _ = System.write(user.to_i32(), words, std.ffi.CSize.from_u64(8u64))
+    }
+    0i32
+}
+
+@derive(Copy, Eq)
+pub enum Registered { Yes, Taken, Failed(i32) }
+
+/// Asks for the key. Each press writes 8 bytes to `tell`.
+pub fn register_key(key: u32, modifiers: u32, tell: i32) -> Registered needs { System, Keys }
+    fails { Error } {
+    assert key < 128u32
+    assert modifiers != 0u32
+    assert tell >= 0i32
+    let lib = open_library(HITOOLBOX)?
+    let target = Keys.target(symbol(lib, c"GetEventDispatcherTarget")?)
+    let kinds: [u32; 2] = [KEYBOARD, PRESSED]
+    let handler: u64 = 0u64
+    let installed = Keys.install(
+        symbol(lib, c"InstallEventHandler")?, target, Keys.key_call(),
+        std.ffi.CSize.from_u64(1u64), kinds, tell.to_u64(), mut handler,
+    )
+    if installed != 0i32 { return Registered.Failed(installed) }
+    let reference: u64 = 0u64
+    let code = Keys.register(
+        symbol(lib, c"RegisterEventHotKey")?, key, modifiers,
+        move KeyName { owner: OWNER, number: 1u32 }, target, EXCLUSIVE, mut reference,
+    )
+    if code == TAKEN { return Registered.Taken }
+    if code != 0i32 { return Registered.Failed(code) }
+    assert reference != 0u64
+    Registered.Yes
+}
+
+/// Carbon's own loop. Comes back only when somebody ends it.
+pub fn run_events() needs { System, Keys } fails { Error } {
+    let lib = open_library(HITOOLBOX)?
+    assert lib != 0u64
+    Keys.run(symbol(lib, c"RunApplicationEventLoop")?)
+}
+
+/// CoreFoundation's loop, for comparing.
+pub fn run_plain() needs { System, Keys } fails { Error } {
+    let lib = open_framework("CoreFoundation")?
+    assert lib != 0u64
+    Keys.run(symbol(lib, c"CFRunLoopRun")?)
+}

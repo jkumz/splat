@@ -1,0 +1,34 @@
+/// macOS as we use it: Objective-C objects, frameworks opened on demand, footprint, windows.
+///
+/// Only libSystem and libobjc are linked. Everything else is opened by hand by the program that
+/// uses it, because a framework that is only loaded already costs written memory. No SDK, no
+/// Objective-C files. Symbols are checked against Apple's lists by `tools/mac/symbols.py`.
+Package {
+    name: "mac"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "dlopen", "dlsym", "objc_*", "sel_registerName", "class_addMethod",
+            "proc_pid_rusage", "getpid", "alarm", "mac_*",
+            "sharedApplication", "setActivationPolicy:", "finishLaunching", "sendEvent:",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "dateWithTimeIntervalSinceNow:",
+            "stringWithUTF8String:", "alloc", "init",
+            "initWithContentRect:styleMask:backing:defer:", "setLevel:", "setOpaque:",
+            "setHasShadow:", "setCollectionBehavior:", "setAnimationBehavior:",
+            "setIgnoresMouseEvents:", "setHidesOnDeactivate:", "setReleasedWhenClosed:",
+            "orderFrontRegardless", "orderOut:", "contentView", "setLayer:", "setWantsLayer:",
+            "layer", "setContents:", "setContentsGravity:", "setMagnificationFilter:",
+            "setMinificationFilter:", "systemStatusBar", "statusItemWithLength:", "button",
+            "setTitle:", "flush", "setBackgroundColor:", "blackColor",
+            "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
+            "displays", "count", "objectAtIndex:", "displayID",
+            "initWithDisplay:excludingWindows:", "array", "setWidth:", "setHeight:",
+            "setPixelFormat:", "setShowsCursor:", "setQueueDepth:", "contentRect",
+            "pointPixelScale",
+            "captureSampleBufferWithFilter:configuration:completionHandler:",
+            "code",
+            "pipe", "write", "read", "close", "poll", "memset", "memcpy", "mainScreen", "frame",
+        ]
+        macos: Link { libs: ["objc"] }
+    }
+}

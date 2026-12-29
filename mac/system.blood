@@ -1,0 +1,96 @@
+/// Frameworks opened by hand, and what the kernel says our memory is.
+namespace mac
+
+/// Something that belongs to Objective-C or CoreFoundation. The number stays in this package.
+@derive(Copy, Eq)
+@repr(transparent) pub struct Object { priv raw: u64 }
+
+@derive(Copy, Eq)
+pub enum Error { NoFramework, NoSymbol, NoAnswer, Refused(u64), NoDisplay, BadPicture, Memory }
+
+pub const PATH_MAX: u64 = 128u64
+const RTLD_NOW: i32 = 2i32
+/// Apple's name for "every library that is loaded".
+const RTLD_DEFAULT: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
+/// `rusage_info_v4` has 37 words of 8 bytes; there is room for 40. The names are Apple's.
+const USAGE_KIND: i32 = 4i32
+const PHYS_FOOTPRINT: u64 = 9u64
+const LIFETIME_MAX_PHYS_FOOTPRINT: u64 = 30u64
+
+@target(os: "macos")
+pub shareable extern service System {
+    fn open(@ptr name: [u8], flags: i32) -> u64 = "dlopen"
+    fn sym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn getpid() -> i32 = "getpid"
+    fn usage(pid: i32, kind: i32, @ptr mut to: [u64]) -> i32 = "proc_pid_rusage"
+    fn alarm(seconds: u32) -> u32 = "alarm"
+    fn pipe(@ptr mut both: [i32]) -> i32 = "pipe"
+    fn write(fd: i32, @ptr from: [u64], size: std.ffi.CSize) -> i64 = "write"
+    fn read(fd: i32, @ptr mut to: [u64], size: std.ffi.CSize) -> i64 = "read"
+    fn close(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut which: [i32], count: u32, wait_ms: i32) -> i32 = "poll"
+    fn fill(@ptr mut to: [u64], value: i32, size: std.ffi.CSize) -> u64 = "memset"
+    fn copy_out(@ptr mut to: [u8], from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+/// Written memory that counts for us, in bytes: now, and the most there ever was.
+@derive(Copy, Eq)
+pub struct Footprint { pub now: u64, pub peak: u64 }
+
+/// The same number as "Memory" in Activity Monitor. `None` if the process is not ours to ask.
+pub fn footprint_of(pid: i32) -> Option<Footprint> needs { System } {
+    assert pid > 0i32
+    let words: [u64; 40] = [0u64; 40]
+    if System.usage(pid, USAGE_KIND, mut words) != 0i32 { return .None }
+    let found = Footprint {
+        now: words[PHYS_FOOTPRINT], peak: words[LIFETIME_MAX_PHYS_FOOTPRINT],
+    }
+    assert found.now < 1u64 << 48u64
+    .Some(found)
+}
+
+pub fn footprint() -> Footprint needs { System } {
+    let pid = System.getpid()
+    assert pid > 0i32
+    let .Some(own) = footprint_of(pid) else { assert false }
+    assert own.now > 0u64
+    own
+}
+
+/// Opens a library by its path and keeps it for the life of the program.
+pub fn open_library(path: str) -> u64 needs { System } fails { Error } {
+    assert path.len() > 0u64
+    assert path.len() < PATH_MAX
+    let name: [u8; 128] = [0u8; 128]
+    for i in 0u64..path.len() { name[i] = path.byte(i) }
+    let lib = System.open(name, RTLD_NOW)
+    if lib == 0u64 { fail Error.NoFramework }
+    lib
+}
+
+pub fn open_framework(name: str) -> u64 needs { System } fails { Error } {
+    assert name.len() > 0u64
+    assert name.len() < 32u64
+    open_library("/System/Library/Frameworks/${name}.framework/${name}")?
+}
+
+/// The hotkey functions without the rest of Carbon.
+pub const HITOOLBOX: str =
+    "/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox"
+
+pub fn symbol(lib: u64, name: std.ffi.CStr) -> u64 needs { System } fails { Error } {
+    assert lib != 0u64
+    let at = System.sym(lib, name)
+    if at == 0u64 { fail Error.NoSymbol }
+    assert at != lib
+    at
+}
+
+/// A function or value of any library that is already open.
+pub fn symbol_anywhere(name: std.ffi.CStr) -> u64 needs { System } fails { Error } {
+    assert RTLD_DEFAULT != 0u64
+    let at = System.sym(RTLD_DEFAULT, name)
+    if at == 0u64 { fail Error.NoSymbol }
+    assert at != RTLD_DEFAULT
+    at
+}

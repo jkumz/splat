@@ -1,0 +1,199 @@
+/// One picture of one display, as a surface that the window can show without a copy.
+namespace mac
+
+const BGRA: u32 = 0x4247_5241u32
+const LOCK_READ_ONLY: u32 = 1u32
+pub const DISPLAYS_MAX: u64 = 16u64
+pub const SIDE_MAX: u64 = 16_384u64
+const ROW_SLACK_MAX: u64 = 4_096u64
+const ANSWER_MS: i32 = 5_000i32
+
+@derive(Copy)
+@repr(C) pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+@target(os: "macos")
+pub shareable extern service Shots {
+    @objc("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:")
+    fn ask_content(c: Object, no_desktop: bool, on_screen: bool, @ptr done: [u64])
+    @objc("displays") fn displays(content: Object) -> Object
+    @objc("count") fn count(list: Object) -> u64
+    @objc("objectAtIndex:") fn item(list: Object, index: u64) -> Object
+    @objc("displayID") fn number(display: Object) -> u32
+    @objc("array") fn no_items(c: Object) -> Object
+    @objc("alloc") fn alloc(c: Object) -> Object
+    @objc("init") fn init(o: Object) -> Object
+    @objc("initWithDisplay:excludingWindows:")
+    fn init_filter(o: Object, display: Object, without: Object) -> Object
+    @objc("contentRect") fn rect(filter: Object) -> Rect
+    @objc("pointPixelScale") fn scale(filter: Object) -> f32
+    @objc("setWidth:") fn set_width(o: Object, pixels: u64)
+    @objc("setHeight:") fn set_height(o: Object, pixels: u64)
+    @objc("setPixelFormat:") fn set_format(o: Object, format: u32)
+    @objc("setShowsCursor:") fn set_cursor(o: Object, yes: bool)
+    @objc("setQueueDepth:") fn set_depth(o: Object, frames: i64)
+    @objc("captureSampleBufferWithFilter:configuration:completionHandler:")
+    fn capture(c: Object, filter: Object, how: Object, @ptr done: [u64])
+    fn class(name: std.ffi.CStr) -> Option<Object> = "objc_getClass"
+    fn keep(o: Object) -> Object = "objc_retain"
+    fn drop(o: Object) = "objc_release"
+    @indirect fn allowed(f: u64) -> bool
+    @indirect fn number_of(f: u64) -> u32
+    @indirect fn get(f: u64, from: Object) -> Option<Object>
+    @indirect fn image(f: u64, display: u32) -> Option<Object>
+    @indirect fn amount(f: u64, of: Object) -> u64
+    @indirect fn kind(f: u64, of: Object) -> u32
+    @indirect fn lock(f: u64, of: Object, how: u32, seed: u64) -> i32
+    @indirect fn base(f: u64, of: Object) -> u64
+}
+
+/// A captured picture. Its pixels belong to the system until `Surface.lock`.
+pub struct Surface {
+    pub object: Object
+    pub width: u64
+    pub height: u64
+    pub stride: u64
+}
+
+pub fn class(name: std.ffi.CStr) -> Object needs { Shots } fails { Error } {
+    let .Some(found) = Shots.class(name) else { fail Error.NoSymbol }
+    assert found.raw != 0u64
+    assert found.raw % 8u64 == 0u64
+    found
+}
+
+/// Asks nothing and shows nothing.
+pub fn may_capture() -> bool needs { System, Shots } fails { Error } {
+    let graphics = open_framework("CoreGraphics")?
+    assert graphics != 0u64
+    let ask = symbol(graphics, c"CGPreflightScreenCaptureAccess")?
+    assert ask != graphics
+    Shots.allowed(ask)
+}
+
+pub fn main_display() -> u32 needs { System, Shots } fails { Error } {
+    let graphics = open_framework("CoreGraphics")?
+    let number = Shots.number_of(symbol(graphics, c"CGMainDisplayID")?)
+    assert graphics != 0u64
+    if number == 0u32 { fail Error.NoDisplay }
+    assert number != 0u32
+    number
+}
+
+priv fn display_named(number: u32) -> Object needs { System, Shots, Blocks } fails { Error } {
+    assert number != 0u32
+    let question = Question.new()?
+    Shots.ask_content(class(c"SCShareableContent")?, false, true, question.block())
+    let content = question.wait(ANSWER_MS)?
+    defer Shots.drop(content)
+    let displays = Shots.displays(content)
+    let count = Shots.count(displays)
+    if count > DISPLAYS_MAX { fail Error.NoDisplay }
+    assert count <= DISPLAYS_MAX
+    for i in 0u64..count {
+        let one = Shots.item(displays, i)
+        if Shots.number(one) == number { return Shots.keep(one) }
+    }
+    fail Error.NoDisplay
+}
+
+/// Pixels of a display along one side.
+priv fn pixels(points: f64, scale: f32) -> u64 fails { Error } {
+    let side = (points * scale.to_f64()).round()
+    if !(side >= 1.0) || side > SIDE_MAX.to_f64() { fail Error.BadPicture }
+    let whole = side.to_u64()
+    assert whole > 0u64
+    assert whole <= SIDE_MAX
+    whole
+}
+
+/// Takes the picture through ScreenCaptureKit. The caller has checked the permission.
+pub fn capture(number: u32, depth: i64) -> Surface needs { System, Shots, Blocks }
+    fails { Error } {
+    assert depth >= 1i64
+    assert depth <= 8i64
+    let _ = open_framework("ScreenCaptureKit")?
+    let display = display_named(number)?
+    defer Shots.drop(display)
+    let none = Shots.no_items(class(c"NSArray")?)
+    let filter = Shots.init_filter(Shots.alloc(class(c"SCContentFilter")?), display, none)
+    defer Shots.drop(filter)
+    let how = Shots.init(Shots.alloc(class(c"SCStreamConfiguration")?))
+    defer Shots.drop(how)
+    let area = Shots.rect(filter)
+    let scale = Shots.scale(filter)
+    let width = pixels(area.width, scale)?
+    let height = pixels(area.height, scale)?
+    Shots.set_width(how, width)
+    Shots.set_height(how, height)
+    Shots.set_format(how, BGRA)
+    Shots.set_cursor(how, false)
+    Shots.set_depth(how, depth)
+    let question = Question.new()?
+    Shots.capture(class(c"SCScreenshotManager")?, filter, how, question.block())
+    let sample = question.wait(ANSWER_MS)?
+    defer Shots.drop(sample)
+    let found = surface_in(sample)?
+    if found.width != width || found.height != height {
+        Shots.drop(found.object)
+        fail Error.BadPicture
+    }
+    found
+}
+
+/// The surface inside a sample buffer, kept. The buffer itself may go.
+priv fn surface_in(sample: Object) -> Surface needs { System, Shots } fails { Error } {
+    let media = open_framework("CoreMedia")?
+    let video = open_framework("CoreVideo")?
+    let image_of = symbol(media, c"CMSampleBufferGetImageBuffer")?
+    let surface_of = symbol(video, c"CVPixelBufferGetIOSurface")?
+    let .Some(image) = Shots.get(image_of, sample) else { fail Error.BadPicture }
+    let .Some(object) = Shots.get(surface_of, image) else { fail Error.BadPicture }
+    let surfaces = open_framework("IOSurface")?
+    let width = Shots.amount(symbol(surfaces, c"IOSurfaceGetWidth")?, object)
+    let height = Shots.amount(symbol(surfaces, c"IOSurfaceGetHeight")?, object)
+    let stride = Shots.amount(symbol(surfaces, c"IOSurfaceGetBytesPerRow")?, object)
+    let held = Shots.amount(symbol(surfaces, c"IOSurfaceGetAllocSize")?, object)
+    let kind = Shots.kind(symbol(surfaces, c"IOSurfaceGetPixelFormat")?, object)
+    if kind != BGRA || width == 0u64 || width > SIDE_MAX { fail Error.BadPicture }
+    if height == 0u64 || height > SIDE_MAX { fail Error.BadPicture }
+    if stride < width * 4u64 || stride > width * 4u64 + ROW_SLACK_MAX { fail Error.BadPicture }
+    if held < stride * height { fail Error.BadPicture }
+    assert object.raw != image.raw
+    Surface { object: Shots.keep(object), width: width, height: height, stride: stride }
+}
+
+/// Reads every row once, as the export will, and gives the sum of all bytes.
+pub fn Surface.sum(s: Surface) -> u64 needs { System, Shots } fails { Error } {
+    let surfaces = open_framework("IOSurface")?
+    let lock = symbol(surfaces, c"IOSurfaceLock")?
+    let unlock = symbol(surfaces, c"IOSurfaceUnlock")?
+    if Shots.lock(lock, s.object, LOCK_READ_ONLY, 0u64) != 0i32 { fail Error.BadPicture }
+    let from = Shots.base(symbol(surfaces, c"IOSurfaceGetBaseAddress")?, s.object)
+    assert from != 0u64
+    let size = s.width * 4u64
+    assert size <= s.stride
+    let row = std.Vec.filled<u8>(size, 0u8)
+    let sum = 0u64
+    for y in 0u64..s.height {
+        let _ = System.copy_out(mut row, from + y * s.stride, std.ffi.CSize.from_u64(size))
+        for i in 0u64..size { sum += row[i].to_u64() }
+    }
+    let _ = Shots.lock(unlock, s.object, LOCK_READ_ONLY, 0u64)
+    sum
+}
+
+pub fn Surface.drop(move s: Surface) needs { Shots } {
+    assert s.width > 0u64
+    assert s.object.raw != 0u64
+    Shots.drop(s.object)
+}
+
+/// The old way, to compare: obsolete since macOS 15, reported to work still.
+pub fn capture_old(number: u32) -> Object needs { System, Shots } fails { Error } {
+    assert number != 0u32
+    let graphics = open_framework("CoreGraphics")?
+    let make = symbol(graphics, c"CGDisplayCreateImage")?
+    let .Some(image) = Shots.image(make, number) else { fail Error.Refused(0u64) }
+    assert image.raw != 0u64
+    image
+}

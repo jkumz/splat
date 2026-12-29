@@ -1,0 +1,142 @@
+/// An application without Dock icon, one window over a display, and its event loop.
+namespace mac
+
+const ACCESSORY: i64 = 1i64
+const BORDERLESS_NONACTIVATING: u64 = 128u64
+const BUFFERED: u64 = 2u64
+/// The level of a screen saver: above the menu bar and its menus.
+const LEVEL: i64 = 1_000i64
+/// All spaces, stays put, not in the window cycle, over full-screen programs.
+const EVERYWHERE: u64 = 1u64 | 16u64 | 64u64 | 256u64
+const NO_ANIMATION: i64 = 2i64
+const SQUARE: f64 = -2.0
+const EVENTS_MAX: u64 = 100_000u64
+
+@target(os: "macos")
+pub shareable extern service Kit {
+    @objc("sharedApplication") fn shared(c: Object) -> Object
+    @objc("setActivationPolicy:") fn set_policy(app: Object, policy: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(app: Object)
+    @objc("dateWithTimeIntervalSinceNow:") fn date_in(c: Object, seconds: f64) -> Object
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:")
+    fn next_event(app: Object, mask: u64, until: Object, mode: Object, take: bool)
+        -> Option<Object>
+    @objc("sendEvent:") fn send_event(app: Object, e: Object)
+    @objc("mainScreen") fn main_screen(c: Object) -> Option<Object>
+    @objc("frame") fn frame(of: Object) -> Rect
+    @objc("alloc") fn alloc(c: Object) -> Object
+    @objc("init") fn init(o: Object) -> Object
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    fn init_panel(o: Object, move at: Rect, style: u64, backing: u64, wait: bool) -> Object
+    @objc("setLevel:") fn set_level(window: Object, level: i64)
+    @objc("setHasShadow:") fn set_shadow(window: Object, yes: bool)
+    @objc("setOpaque:") fn set_opaque(window: Object, yes: bool)
+    @objc("setCollectionBehavior:") fn set_spaces(window: Object, how: u64)
+    @objc("setAnimationBehavior:") fn set_animation(window: Object, how: i64)
+    @objc("setIgnoresMouseEvents:") fn set_no_mouse(window: Object, yes: bool)
+    @objc("setHidesOnDeactivate:") fn set_hides(window: Object, yes: bool)
+    @objc("setReleasedWhenClosed:") fn set_released(window: Object, yes: bool)
+    @objc("orderFrontRegardless") fn show(window: Object)
+    @objc("orderOut:") fn hide(window: Object, sender: u64)
+    @objc("contentView") fn view_of(window: Object) -> Object
+    @objc("setLayer:") fn set_layer(view: Object, layer: Object)
+    @objc("layer") fn layer(view: Object) -> Object
+    @objc("setWantsLayer:") fn wants_layer(view: Object, yes: bool)
+    @objc("setContents:") fn set_contents(layer: Object, to: Option<Object>)
+    @objc("systemStatusBar") fn status_bar(c: Object) -> Object
+    @objc("statusItemWithLength:") fn status_item(bar: Object, length: f64) -> Object
+    @objc("button") fn button(item: Object) -> Object
+    @objc("setTitle:") fn set_title(o: Object, text: Object)
+    @objc("stringWithUTF8String:") fn text(c: Object, text: std.ffi.CStr) -> Object
+    fn class(name: std.ffi.CStr) -> Option<Object> = "objc_getClass"
+    fn keep(o: Object) -> Object = "objc_retain"
+    fn drop(o: Object) = "objc_release"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+}
+
+pub struct App { priv app: Object, priv mode: Object }
+
+/// Starts AppKit: no Dock icon, no menu bar of ours.
+pub fn App.start() -> App needs { System, Shots, Kit } fails { Error } {
+    let _ = open_framework("AppKit")?
+    let app = Kit.shared(class(c"NSApplication")?)
+    assert app.raw != 0u64
+    let _ = Kit.set_policy(app, ACCESSORY)
+    Kit.finish_launching(app)
+    let mode = Kit.text(class(c"NSString")?, c"kCFRunLoopDefaultMode")
+    assert mode.raw != 0u64
+    App { app: app, mode: Kit.keep(mode) }
+}
+
+/// Handles events for some time.
+pub fn App.run_for(a: App, seconds: f64) needs { Shots, Kit, std.sys.Clock } fails { Error } {
+    assert seconds > 0.0
+    assert seconds <= 3_600.0
+    let dates = class(c"NSDate")?
+    let from = std.perf.now_ns()
+    for _ in 0u64..EVENTS_MAX {
+        let gone = (std.perf.now_ns() - from).to_f64() / 1_000_000_000.0
+        if gone >= seconds { return }
+        let pool = Kit.push()
+        let until = Kit.date_in(dates, seconds - gone)
+        if Kit.next_event(a.app, 0xFFFF_FFFF_FFFF_FFFFu64, until, a.mode, true) is .Some(e) {
+            Kit.send_event(a.app, e)
+        }
+        Kit.pop(pool)
+    }
+}
+
+/// A word in the menu bar.
+pub fn App.add_tray(a: App) -> Object needs { Shots, Kit } fails { Error } {
+    assert a.app.raw != 0u64
+    let bar = Kit.status_bar(class(c"NSStatusBar")?)
+    let item = Kit.keep(Kit.status_item(bar, SQUARE))
+    assert item.raw != 0u64
+    Kit.set_title(Kit.button(item), Kit.text(class(c"NSString")?, c"S"))
+    item
+}
+
+/// One window over the main display. `picture` becomes its background without a copy.
+///
+/// Clicks go through it: this window is for measuring and must never lock anybody out.
+pub fn App.cover(a: App, picture: Option<Object>) -> Object needs { Shots, Kit } fails { Error } {
+    assert a.app.raw != 0u64
+    let .Some(screen) = Kit.main_screen(class(c"NSScreen")?) else { fail Error.NoDisplay }
+    let area = Kit.frame(screen)
+    assert area.width > 0.0
+    let panel = Kit.alloc(class(c"NSPanel")?)
+    let window = Kit.init_panel(panel, move area, BORDERLESS_NONACTIVATING, BUFFERED, false)
+    Kit.set_released(window, false)
+    Kit.set_level(window, LEVEL)
+    Kit.set_shadow(window, false)
+    Kit.set_opaque(window, true)
+    Kit.set_spaces(window, EVERYWHERE)
+    Kit.set_animation(window, NO_ANIMATION)
+    Kit.set_no_mouse(window, true)
+    Kit.set_hides(window, false)
+    let layer = Kit.init(Kit.alloc(class(c"CALayer")?))
+    Kit.set_contents(layer, picture)
+    let view = Kit.view_of(window)
+    Kit.set_layer(view, layer)
+    Kit.wants_layer(view, true)
+    Kit.drop(layer)
+    Kit.show(window)
+    window
+}
+
+pub fn App.uncover(a: App, window: Object) needs { Kit } {
+    assert a.app.raw != 0u64
+    assert window.raw != 0u64
+    Kit.hide(window, 0u64)
+    Kit.set_contents(layer_of(window), .None)
+    Kit.drop(window)
+}
+
+priv fn layer_of(window: Object) -> Object needs { Kit } {
+    let view = Kit.view_of(window)
+    assert view.raw != window.raw
+    let layer = Kit.layer(view)
+    assert layer.raw != view.raw
+    layer
+}

@@ -1,0 +1,234 @@
+/// One mode per question of `docs/reviews/mac-desktop.md` section 9 and `mac-capture.md` section 8.
+///
+/// Every line is `mac_check MODE STEP NOW PEAK`, in KiB. `NOW` is what Activity Monitor shows.
+/// Nothing is written to disk, no picture leaves the program.
+namespace mac_check
+
+const USAGE: str = """
+    mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | app | tray | panel
+        | permission | picture | picture-old | cover | cover-old | hold
+    STEP=n in front of the command sets how long each step stays (default 5).
+    """
+const NAMES_MAX: u64 = 16u64
+const HOLD_MAX: u64 = 20u64
+
+priv struct Run { mode: str, seconds: u32 }
+
+priv fn say(run: Run, step: str) needs { mac.System, std.sys.Stdio } {
+    let found = mac.footprint()
+    assert step.len() > 0u64
+    assert found.peak == 0u64 || found.peak >= found.now / 2u64
+    std.sys.Stdio.eprintln(
+        "mac_check ${run.mode} ${step} ${found.now / 1_024u64} ${found.peak / 1_024u64}")
+}
+
+/// The memory right after a step and after everything has settled.
+priv fn stay(run: Run, step: str) needs { mac.System, std.sys.Stdio, std.sys.Clock } {
+    assert run.seconds > 0u32
+    assert run.seconds <= 3_600u32
+    say(run, step)
+    std.time.sleep(std.time.millis(run.seconds.to_i64() * 1_000i64))
+    say(run, "${step}-later")
+}
+
+priv fn load(run: Run, names: [str]) needs { mac.System, std.sys.Stdio, std.sys.Clock }
+    fails { mac.Error } {
+    assert names.len() > 0u64
+    assert names.len() <= NAMES_MAX
+    say(run, "start")
+    for name in names {
+        let _ = if name == "HIToolbox" { mac.open_library(mac.HITOOLBOX)? }
+            else { mac.open_framework(name)? }
+        stay(run, name)
+    }
+}
+
+/// Waits for Command+Shift+X. The alarm ends it, since the loop does not come back.
+priv fn hotkey(run: Run, plain: bool) needs { mac.System, mac.Keys, std.sys.Stdio }
+    fails { mac.Error } {
+    say(run, "start")
+    let done = mac.register_key(mac.KEY_X, mac.COMMAND_SHIFT, 2i32)?
+    let word = match done {
+        .Yes => "registered"
+        .Taken => "taken-by-another-program"
+        .Failed(code) => "failed${code}"
+    }
+    say(run, word)
+    let left = mac.System.alarm(run.seconds)
+    assert left == 0u32
+    assert run.seconds > 0u32
+    if plain { mac.run_plain()? } else { mac.run_events()? }
+}
+
+priv fn windows(run: Run) needs {
+    mac.System, mac.Shots, mac.Kit, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    say(run, "start")
+    let app = mac.App.start()?
+    say(run, "app")
+    assert run.seconds > 0u32
+    let seconds = run.seconds.to_f64()
+    app.run_for(seconds)?
+    say(run, "app-later")
+    if run.mode == "app" { return }
+    if run.mode == "tray" { let _ = app.add_tray()? }
+    if run.mode == "panel" {
+        let window = app.cover(.None)?
+        app.run_for(seconds)?
+        say(run, "shown")
+        app.uncover(window)
+        app.run_for(1.0)?
+        say(run, "closed")
+        return
+    }
+    app.run_for(seconds)?
+    say(run, "shown")
+    assert run.mode == "tray"
+}
+
+priv fn allowed(run: Run) -> bool needs { mac.System, mac.Shots, std.sys.Stdio }
+    fails { mac.Error } {
+    let yes = mac.may_capture()?
+    assert run.mode.len() > 0u64
+    say(run, if yes { "allowed" } else { "not-allowed" })
+    yes
+}
+
+/// A picture taken, read, shown and given back.
+priv fn picture(run: Run, depth: i64) needs {
+    mac.System, mac.Shots, mac.Blocks, mac.Kit, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    say(run, "start")
+    if !allowed(run)? { return }
+    let app: Option<mac.App> = if run.mode == "cover" { .Some(mac.App.start()?) } else { .None }
+    if app is .Some(_) { say(run, "app") }
+    let from = std.perf.now_ns()
+    let surface = mac.capture(mac.main_display()?, depth)?
+    let took = (std.perf.now_ns() - from) / 1_000_000u64
+    stay(run, "captured-${surface.width}x${surface.height}-stride${surface.stride}-${took}ms")
+    let sum = surface.sum()?
+    assert sum > 0u64
+    stay(run, "read")
+    if app is .Some(a) {
+        let window = a.cover(.Some(surface.object))?
+        a.run_for(run.seconds.to_f64())?
+        say(run, "shown")
+        a.uncover(window)
+        a.run_for(1.0)?
+        say(run, "closed")
+    }
+    surface.drop()
+    stay(run, "released")
+}
+
+priv fn picture_old(run: Run) needs {
+    mac.System, mac.Shots, mac.Kit, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    say(run, "start")
+    if !allowed(run)? { return }
+    let app: Option<mac.App> = if run.mode == "cover-old" { .Some(mac.App.start()?) }
+        else { .None }
+    let from = std.perf.now_ns()
+    let image = mac.capture_old(mac.main_display()?)?
+    let took = (std.perf.now_ns() - from) / 1_000_000u64
+    stay(run, "captured-${took}ms")
+    if app is .Some(a) {
+        let window = a.cover(.Some(image))?
+        a.run_for(run.seconds.to_f64())?
+        say(run, "shown")
+        a.uncover(window)
+        a.run_for(1.0)?
+        say(run, "closed")
+    }
+    mac.Shots.drop(image)
+    stay(run, "released")
+    assert run.seconds > 0u32
+}
+
+/// Several pictures one after another, each given back: does anything stay?
+priv fn hold(run: Run, count: u64) needs {
+    mac.System, mac.Shots, mac.Blocks, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    assert count > 0u64
+    assert count <= HOLD_MAX
+    if !allowed(run)? { return }
+    for i in 0u64..count {
+        let surface = mac.capture(mac.main_display()?, 1i64)?
+        let sum = surface.sum()?
+        assert sum > 0u64
+        surface.drop()
+        say(run, "round${i + 1u64}")
+    }
+    stay(run, "end")
+}
+
+priv fn other(run: Run, text: str) needs { mac.System, std.sys.Stdio } {
+    assert run.mode == "of"
+    let number = std.text.parse_u64(text) catch { _ => 0u64 }
+    let pid = std.num.min(number, 0x7FFF_FFFFu64).to_i32()
+    if pid == 0i32 { std.sys.Stdio.eprintln("not a process: ${text}"); return }
+    assert pid > 0i32
+    match mac.footprint_of(pid) {
+        .Some(f) => std.sys.Stdio.eprintln(
+            "mac_check of ${pid} ${f.now / 1_024u64} ${f.peak / 1_024u64}")
+        .None => std.sys.Stdio.eprintln("mac_check of ${pid} not-allowed-or-gone 0 0")
+    }
+}
+
+priv fn word_of(e: mac.Error) -> str {
+    match e {
+        .NoFramework => "a framework is missing"
+        .NoSymbol => "a function is missing on this system"
+        .NoAnswer => "the system did not answer"
+        .Refused(code) => "the system refused, code ${code}"
+        .NoDisplay => "no display"
+        .BadPicture => "an unexpected picture"
+        .Memory => "no memory or no pipe"
+    }
+}
+
+priv fn choose(run: Run, rest: [str]) needs {
+    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    assert run.mode.len() > 0u64
+    assert rest.len() <= NAMES_MAX
+    match run.mode {
+        "idle" => stay(run, "start"),
+        "of" => if rest.len() == 1u64 { other(run, rest[0u64]) },
+        "load" => if rest.len() > 0u64 { load(run, rest)? },
+        "hotkey" => hotkey(run, false)?,
+        "hotkey-plain" => hotkey(run, true)?,
+        "app" | "tray" | "panel" => windows(run)?,
+        "permission" => { let _ = allowed(run)? }
+        "picture" | "cover" => picture(run, 1i64)?,
+        "picture-old" | "cover-old" => picture_old(run)?,
+        "hold" => hold(run, 10u64)?,
+        _ => std.sys.Stdio.eprintln(USAGE),
+    }
+}
+
+/// `STEP=3` in the environment, else 5.
+priv fn seconds() -> u32 needs { std.sys.Env } {
+    let text = std.sys.Env.var("STEP") ?? "5"
+    let number = std.text.parse_u64(text) catch { _ => 5u64 }
+    let kept = std.num.min(std.num.max(number, 1u64), 600u64).to_u32()
+    assert kept >= 1u32
+    assert kept <= 600u32
+    kept
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() == 0u64 || args.len() > NAMES_MAX {
+        std.sys.Stdio.eprintln(USAGE)
+        return
+    }
+    let run = Run { mode: args[0u64].clone(), seconds: seconds() }
+    provide { std.Unsafe } {
+        provide { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys } {
+            choose(run, args[1u64..args.len()]) catch {
+                e => std.sys.Stdio.eprintln("mac_check ${run.mode}: ${word_of(e)}")
+            }
+        }
+    }
+}

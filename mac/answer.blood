@@ -1,0 +1,88 @@
+/// One answer from another thread: a block that writes what it got into a pipe.
+///
+/// Blood can make blocks, but its package for that opens Foundation. A block that holds one number
+/// is five words, so we lay it out ourselves. The layout is part of Apple's ABI.
+namespace mac
+
+/// Words 0 and 1 describe the block, words 2 to 6 are the block: class, flags, function,
+/// description, and the pipe that belongs to us.
+const BLOCK_WORDS: u64 = 7u64
+const BLOCK_AT: u64 = 2u64
+const BLOCK_SIZE: u64 = 40u64
+const POLLIN: i32 = 1i32
+const ANSWER_SIZE: u64 = 16u64
+
+@target(os: "macos")
+pub shareable extern service Blocks {
+    @c_symbol("mac_answer")
+    fn answer_call() -> std.ffi.CFn<fn(std.ffi.Ptr<u64>, u64, u64) -> ()>
+    fn keep(o: u64) -> u64 = "objc_retain"
+    fn drop(o: u64) = "objc_release"
+    @objc("code") fn code(error: Object) -> i64
+}
+
+/// A question to the system. `words` must stay where they are until the answer is there.
+pub struct Question {
+    priv words: Vec<u64>
+    priv near: i32
+    priv far: i32
+}
+
+/// Runs on a thread of the system. A `write` of 16 bytes to a pipe is never split.
+@c_fn("mac_answer")
+pub fn on_answer(block: std.ffi.Ptr<u64>, thing: u64, error: u64) {
+    provide { std.Unsafe } {
+        let pipe = block.read_at(4u64)
+        provide { System, Blocks } {
+            let kept = if thing != 0u64 { Blocks.keep(thing) } else { 0u64 }
+            // Apple's codes are small and mostly negative. Only the number is of use.
+            let code = if error != 0u64 { Blocks.code(Object { raw: error }) } else { 0i64 }
+            let size = if code < 0i64 && code > -1_000_000i64 { -code } else { code }
+            let words: [u64; 2] = [kept, std.num.max(size, 0i64).to_u64()]
+            // Nobody is left to tell when this fails: the reader has given up.
+            let _ = System.write(pipe.to_i32(), words, std.ffi.CSize.from_u64(ANSWER_SIZE))
+        }
+    }
+}
+
+pub fn Question.new() -> Question needs { System, Blocks } fails { Error } {
+    let both: [i32; 2] = [-1i32; 2]
+    if System.pipe(mut both) != 0i32 { fail Error.Memory }
+    assert both[0u64] >= 0i32
+    assert both[1u64] > both[0u64]
+    let words = std.Vec.filled<u64>(BLOCK_WORDS, 0u64)
+    // `memset` of nothing gives the address back.
+    let at = System.fill(mut words, 0i32, std.ffi.CSize.from_u64(0u64))
+    words[1u64] = BLOCK_SIZE
+    words[2u64] = symbol_anywhere(c"_NSConcreteStackBlock")?
+    words[3u64] = 0u64
+    words[4u64] = Blocks.answer_call().raw()
+    words[5u64] = at
+    words[6u64] = both[1u64].to_u64()
+    Question { words: move words, near: both[0u64], far: both[1u64] }
+}
+
+/// What to pass where the system wants a block.
+pub fn Question.block(q: Question) -> [u64] from { q } {
+    assert q.words.len() == BLOCK_WORDS
+    assert q.words[5u64] != 0u64
+    q.words[BLOCK_AT..BLOCK_WORDS]
+}
+
+/// Waits for the answer. The object is ours to release.
+///
+/// When it does not come in time the pipe stays open on purpose: a late answer must find it.
+pub fn Question.wait(mut q: Question, wait_ms: i32) -> Object needs { System } fails { Error } {
+    assert wait_ms > 0i32
+    assert q.near >= 0i32
+    let which: [i32; 2] = [q.near, POLLIN]
+    if System.poll(mut which, 1u32, wait_ms) != 1i32 { fail Error.NoAnswer }
+    let words: [u64; 2] = [0u64; 2]
+    let got = System.read(q.near, mut words, std.ffi.CSize.from_u64(ANSWER_SIZE))
+    assert got == ANSWER_SIZE.to_i64()
+    let _ = System.close(q.near)
+    let _ = System.close(q.far)
+    q.near = -1i32
+    if words[0u64] == 0u64 { fail Error.Refused(words[1u64]) }
+    Object { raw: words[0u64] }
+}

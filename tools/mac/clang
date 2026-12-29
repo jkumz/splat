@@ -1,0 +1,11 @@
+#!/bin/bash
+# Blood calls this as its C compiler. Links Mach-O with lld and the symbol lists of symbols.py;
+# everything else goes to clang unchanged. Needs LLVM 19 or later; SDK is set by build.sh.
+llvm="${LLVM:-/usr/lib/llvm-19/bin}"
+for a in "$@"; do
+    case "$a" in *.rsp)
+        exec "$llvm/clang" "$@" -fuse-ld="$llvm/ld64.lld" -isysroot "$SDK" \
+            -Wl,-platform_version,macos,15.0,26.0 -Wl,--error-limit=0;;
+    esac
+done
+exec "$llvm/clang" "$@"
