@@ -43,7 +43,11 @@ pub enum Event {
     Wheel { steps: i64, x: i64, y: i64, time_ms: u32, flags: u64 }
     /// The key's place, its letter without Command, and the character that it types.
     /// An accent and a letter that do not fit together come as two.
-    Key { place: u16, letter: u32, point: u32, second: u32, flags: u64 }
+    /// `pressed_ns` is on the clock of `uptime_ns`, and `took_ns` is what reading it cost.
+    Key {
+        place: u16, letter: u32, point: u32, second: u32, flags: u64, pressed_ns: u64,
+        took_ns: u64,
+    }
     Other
 }
 
@@ -164,6 +168,7 @@ priv fn typed(point: u32) -> u32 {
 
 priv fn Input.key_event(mut i: Input, e: Object, flags: u64) -> Event
     needs { System, Hands, Layout } fails { Error } {
+    let from_ns = uptime_ns()
     let place = Hands.key(e)
     let (letter, _) = letters_of(Hands.plain_letters(e))
     let own = letters_of(Hands.letters(e))
@@ -172,7 +177,8 @@ priv fn Input.key_event(mut i: Input, e: Object, flags: u64) -> Event
     assert letter <= 0x10_FFFFu32
     Event.Key {
         place: place, letter: letter, point: typed(points.0), second: typed(points.1),
-        flags: flags,
+        flags: flags, pressed_ns: (Hands.seconds(e) * 1_000_000_000.0).to_u64(),
+        took_ns: uptime_ns() - from_ns,
     }
 }
 

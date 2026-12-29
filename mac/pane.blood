@@ -362,7 +362,10 @@ pub fn App.next_touch(a: App, mut i: Input, wait_ms: u64) -> Option<(Option<Obje
         }
         _ => Touch.None,
     }
-    if touch is .None { Kit.send_event(a.app, e) }
+    // AppKit must see presses too: only its own handling of one takes the keyboard back from the
+    // program that had it since. It would beep at keys.
+    let ours = match touch { .Key { .. } | .Wheel { .. } => true, _ => false }
+    if !ours { Kit.send_event(a.app, e) }
     assert e.raw != 0u64
     .Some((Panes.window_of(e), touch))
 }

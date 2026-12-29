@@ -27,39 +27,60 @@ pub shareable extern service Layout {
     fn load_word(@ptr mut to: [u64], from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
 }
 
+/// The system's functions, looked up at the first key: a search through every loaded library.
+@derive(Copy)
+priv struct Table {
+    source: u64, property: u64, bytes: u64, keyboard: u64, drop: u64, translate: u64
+    /// The name of the property that holds the layout.
+    name: u64
+}
+
 pub struct Composer {
+    priv table: Option<Table>
     /// The accent that waits for its letter, or 0.
     priv dead: u32
     /// The layout that `dead` belongs to.
     priv layout: u64
 }
 
-pub fn Composer.new() -> Composer { Composer { dead: 0u32, layout: 0u64 } }
+pub fn Composer.new() -> Composer { Composer { table: .None, dead: 0u32, layout: 0u64 } }
+
+priv fn find_table() -> Table needs { System, Layout } fails { Error } {
+    let name: [u64; 1] = [0u64]
+    let at = symbol_anywhere(c"kTISPropertyUnicodeKeyLayoutData")?
+    let _ = Layout.load_word(mut name, at, std.ffi.CSize.from_u64(8u64))
+    assert at != 0u64
+    assert name[0u64] != 0u64
+    Table {
+        source: symbol_anywhere(c"TISCopyCurrentKeyboardLayoutInputSource")?,
+        property: symbol_anywhere(c"TISGetInputSourceProperty")?,
+        bytes: symbol_anywhere(c"CFDataGetBytePtr")?,
+        keyboard: symbol_anywhere(c"LMGetKbdType")?, drop: symbol_anywhere(c"CFRelease")?,
+        translate: symbol_anywhere(c"UCKeyTranslate")?, name: name[0u64],
+    }
+}
 
 /// What a key types: none, one or two characters. Gives none if the keyboard has no table.
 pub fn Composer.press(mut c: Composer, key: u16, flags: u64) -> Option<(u32, u32)>
     needs { System, Layout } fails { Error } {
     assert key < 256u16
+    let t = if c.table is .Some(found) { found } else { find_table()? }
+    c.table = .Some(t)
     // Asked each time, because the user can switch the keyboard while typing.
-    let source = Layout.source(symbol_anywhere(c"TISCopyCurrentKeyboardLayoutInputSource")?)
+    let source = Layout.source(t.source)
     if source == 0u64 { return .None }
-    let release = symbol_anywhere(c"CFRelease")?
-    defer Layout.drop(release, source)
-    let name: [u64; 1] = [0u64]
-    let at = symbol_anywhere(c"kTISPropertyUnicodeKeyLayoutData")?
-    let _ = Layout.load_word(mut name, at, std.ffi.CSize.from_u64(8u64))
-    let get = symbol_anywhere(c"TISGetInputSourceProperty")?
-    let data = Layout.property(get, source, name[0u64])
+    defer Layout.drop(t.drop, source)
+    let data = Layout.property(t.property, source, t.name)
     if data == 0u64 { return .None }
-    let layout = Layout.bytes(symbol_anywhere(c"CFDataGetBytePtr")?, data)
+    let layout = Layout.bytes(t.bytes, data)
     if layout == 0u64 { return .None }
     if layout != c.layout { c.dead = 0u32 }
     c.layout = layout
     let to: [u16; 4] = [0u16; 4]
     let count: u64 = 0u64
     let code = Layout.translate(
-        symbol_anywhere(c"UCKeyTranslate")?, layout, key, ACTION_DOWN, held_bits(flags),
-        Layout.keyboard(symbol_anywhere(c"LMGetKbdType")?).to_u32(), 0u32, mut c.dead, TYPED_MAX,
+        t.translate, layout, key, ACTION_DOWN, held_bits(flags),
+        Layout.keyboard(t.keyboard).to_u32(), 0u32, mut c.dead, TYPED_MAX,
         mut count, mut to,
     )
     if code != 0i32 {

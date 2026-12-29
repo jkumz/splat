@@ -8,6 +8,8 @@ namespace mac
 @derive(Copy, Eq)
 pub enum Error { NoFramework, NoSymbol, NoAnswer, Refused(u64), NoDisplay, BadPicture, Memory }
 
+/// CLOCK_UPTIME_RAW
+const UPTIME: u32 = 8u32
 pub const PATH_MAX: u64 = 128u64
 const RTLD_NOW: i32 = 2i32
 /// Apple's name for "every library that is loaded".
@@ -24,6 +26,7 @@ pub shareable extern service System {
     fn getpid() -> i32 = "getpid"
     fn usage(pid: i32, kind: i32, @ptr mut to: [u64]) -> i32 = "proc_pid_rusage"
     fn alarm(seconds: u32) -> u32 = "alarm"
+    fn clock(which: u32) -> u64 = "clock_gettime_nsec_np"
     fn pipe(@ptr mut both: [i32]) -> i32 = "pipe"
     fn write(fd: i32, @ptr from: [u64], size: std.ffi.CSize) -> i64 = "write"
     fn read(fd: i32, @ptr mut to: [u64], size: std.ffi.CSize) -> i64 = "read"
@@ -31,6 +34,14 @@ pub shareable extern service System {
     fn poll(@ptr mut which: [i32], count: u32, wait_ms: i32) -> i32 = "poll"
     fn fill(@ptr mut to: [u64], value: i32, size: std.ffi.CSize) -> u64 = "memset"
     fn copy_out(@ptr mut to: [u8], from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+/// Nanoseconds since the start of the Mac without its sleep: the clock that events carry.
+pub fn uptime_ns() -> u64 needs { System } {
+    let now = System.clock(UPTIME)
+    assert UPTIME == 8u32
+    assert now > 0u64
+    now
 }
 
 /// Written memory that counts for us, in bytes: now, and the most there ever was.

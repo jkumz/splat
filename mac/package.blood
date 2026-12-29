@@ -36,6 +36,7 @@ Package {
             "screens", "scrollingDeltaY", "set", "setAcceptsMouseMovedEvents:",
             "setDisableActions:", "setEdgeAntialiasingMask:", "setFrame:", "setHidden:",
             "setOpacity:", "timestamp", "type",
+            "clock_gettime_nsec_np",
             "pipe", "write", "read", "close", "poll", "memset", "memcpy", "mainScreen", "frame",
             "_NSGetExecutablePath", "_NSGetEnviron", "_NSGetArgv", "setenv", "unsetenv",
             "execv", "posix_spawn", "waitpid",

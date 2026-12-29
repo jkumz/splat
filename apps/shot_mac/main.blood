@@ -64,7 +64,10 @@ priv fn draw(number: u32, o: Options) -> str
         let verdict = f.run()?
         assert verdict != select.Verdict.Open
         let _ = mac.System.alarm(ALARM_SECONDS)
-        if std.sys.Env.var("SHOT_STATS") is .Some(_) { say_footprint() }
+        if std.sys.Env.var("SHOT_STATS") is .Some(_) {
+            say_footprint()
+            f.trace.say()
+        }
         if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
         let area = f.inner.result()
         let size = Size {

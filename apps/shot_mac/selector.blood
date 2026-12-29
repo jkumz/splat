@@ -38,6 +38,7 @@ pub struct Front {
     priv started_ns: u64
     priv shape: Option<mac.Shape>
     priv clear: Option<raster.Rect>
+    pub trace: Trace
 }
 
 priv fn Front.now_ms(f: Front) -> u64 {
@@ -67,7 +68,7 @@ pub fn open_front(number: u32, picture: mac.Surface, output: bool, key: [u8]) ->
         inner: select.Selector.new(move start, whole, key), app: app, cover: move cover,
         input: mac.Input.new(), cell: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8),
         plain: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8), started_ns: std.perf.now_ns(),
-        shape: .None, clear: .None,
+        shape: .None, clear: .None, trace: Trace.new(),
     }
 }
 
@@ -81,8 +82,7 @@ pub fn Front.run(mut f: Front) -> select.Verdict
     let is_seen = false
     while verdict == select.Verdict.Open {
         let _ = mac.System.alarm(ALIVE_SECONDS)
-        let done = f.inner.work(f.now_ms())?
-        if done { f.paint()? }
+        let done = f.show()?
         if done && !is_seen {
             f.cover.appear()
             is_seen = true
@@ -97,6 +97,23 @@ pub fn Front.run(mut f: Front) -> select.Verdict
     while !f.inner.settle()? { let _ = mac.System.alarm(ALIVE_SECONDS) }
     assert verdict != select.Verdict.Open
     verdict
+}
+
+/// Works for a while, and shows the result once it is complete.
+priv fn Front.show(mut f: Front) -> bool
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, core.Original, store.Disk, typeset.Hb,
+        std.Unsafe } fails { mac.Error, store.Error } {
+    let from = mac.uptime_ns()
+    let done = f.inner.work(f.now_ms())?
+    let worked = mac.uptime_ns()
+    f.trace.add(Phase.Working, from, worked)
+    if !done { return false }
+    f.paint()?
+    let shown = mac.uptime_ns()
+    assert shown >= from
+    f.trace.add(Phase.Painting, worked, shown)
+    f.trace.shown(shown)
+    true
 }
 
 /// Brings the window up to date in one step.
@@ -165,7 +182,10 @@ priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
             let _ = f.handle(m)?
             moved = .None
         }
+        let from = mac.uptime_ns()
+        if event is .Key { pressed_ns, took_ns, .. } { f.trace.key(pressed_ns, took_ns, from) }
         let verdict = f.handle(event)?
+        f.trace.add(Phase.Handling, from, mac.uptime_ns())
         if verdict != select.Verdict.Open { return verdict }
     }
     if moved is .Some(m) { return f.handle(m)? }
@@ -213,7 +233,7 @@ priv fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
             }
             select.Verdict.Open
         }
-        .Key { place, letter, point, second, flags } => {
+        .Key { place, letter, point, second, flags, .. } => {
             f.inner.combine(0u32)
             let what = overlay.Input.Key {
                 key: key_of(place, letter), point: point, control: has_control(flags),

@@ -1,0 +1,81 @@
+/// Where the time between a key and its letter on the screen goes. Printed with SHOT_STATS.
+///
+/// Why: a selector that feels slow cannot be watched from outside. Tools that look into a program
+/// may stop it meanwhile, and then they measure themselves.
+namespace shot_mac
+
+/// More than this is seen as a jerk.
+const SLOW_NS: u64 = 50_000_000u64
+const PHASES: u64 = 6u64
+
+@derive(Copy, Eq)
+pub enum Phase { Waiting, Reading, Handling, Working, Painting, Everything }
+
+priv fn Phase.place(p: Phase) -> u64 {
+    match p {
+        .Waiting => 0u64, .Reading => 1u64, .Handling => 2u64,
+        .Working => 3u64, .Painting => 4u64, .Everything => 5u64,
+    }
+}
+
+pub struct Trace {
+    priv most_ns: [u64; 6]
+    priv sum_ns: [u64; 6]
+    priv count: [u64; 6]
+    priv slow: [u64; 6]
+    /// When the oldest key was pressed that is not on the screen yet, or 0.
+    priv key_ns: u64
+}
+
+pub fn Trace.new() -> Trace {
+    Trace {
+        most_ns: [0u64; 6], sum_ns: [0u64; 6], count: [0u64; 6], slow: [0u64; 6], key_ns: 0u64,
+    }
+}
+
+pub fn Trace.add(mut t: Trace, phase: Phase, from_ns: u64, to_ns: u64) {
+    // The time of an event is rounded, so it may seem to lie ahead.
+    let took = to_ns.saturating_sub(from_ns)
+    let i = phase.place()
+    assert i < PHASES
+    t.most_ns[i] = std.num.max(t.most_ns[i], took)
+    t.sum_ns[i] += took
+    t.count[i] += 1u64
+    if took > SLOW_NS { t.slow[i] += 1u64 }
+    assert t.slow[i] <= t.count[i]
+}
+
+/// A key arrived. `pressed_ns` is when the system saw it, `took_ns` what reading it cost.
+pub fn Trace.key(mut t: Trace, pressed_ns: u64, took_ns: u64, now_ns: u64) {
+    assert took_ns <= now_ns
+    t.add(Phase.Waiting, pressed_ns, now_ns - took_ns)
+    t.add(Phase.Reading, now_ns - took_ns, now_ns)
+    if t.key_ns == 0u64 { t.key_ns = pressed_ns }
+    assert t.count[0u64] == t.count[1u64]
+}
+
+/// Everything is on the screen.
+pub fn Trace.shown(mut t: Trace, now_ns: u64) {
+    if t.key_ns == 0u64 { return }
+    assert now_ns > 0u64
+    t.add(Phase.Everything, t.key_ns, now_ns)
+    t.key_ns = 0u64
+    assert t.count[5u64] <= t.count[0u64]
+}
+
+pub fn Trace.say(t: Trace) needs { std.sys.Stdio } {
+    let names: [str; 6] = [
+        "key waited for us", "reading the key", "handling input", "drawing work",
+        "showing", "key to screen",
+    ]
+    assert t.key_ns == 0u64 || t.count[0u64] > 0u64
+    for i in 0u64..PHASES {
+        assert t.slow[i] <= t.count[i]
+        if t.count[i] == 0u64 { continue }
+        let mean = t.sum_ns[i] / t.count[i] / 1_000u64
+        let most = t.most_ns[i] / 1_000u64
+        std.sys.Stdio.eprintln(
+            "${names[i]}: ${t.count[i]}x, mean ${mean} us, most ${most} us, slow ${t.slow[i]}x",
+        )
+    }
+}
