@@ -1,0 +1,101 @@
+/// Do the numbers of the pixels stay the same on their way to the screen and back?
+///
+/// A picture of known colours is shown as the selector shows its own, then captured again. If both
+/// ways changed the numbers and undid each other, this would not see it, so `check.sh` also has
+/// Apple's `screencapture` take the same screen.
+namespace mac_check
+
+/// Colours change every 8 pixels, so nearly every one is different from its neighbours.
+const BLOCK: u64 = 8u64
+
+/// Blue, green and red for a place. All 256 values of each appear.
+priv fn colour_at(x: u64, y: u64) -> (u8, u8, u8) {
+    let column = x / BLOCK
+    let line = y / BLOCK
+    let mixed = column * 7u64 + line * 13u64
+    assert BLOCK > 0u64
+    ((column % 256u64).to_u8(), (line % 256u64).to_u8(), (mixed % 256u64).to_u8())
+}
+
+priv fn fill_row(width: u64, y: u64, mut row: [u64]) {
+    assert width > 0u64
+    assert row.len * 2u64 >= width
+    for i in 0u64..row.len { row[i] = 0u64 }
+    for x in 0u64..width {
+        let (blue, green, red) = colour_at(x, y)
+        let pixel = blue.to_u64() | green.to_u64() << 8u32 | red.to_u64() << 16u32 | 0xFF00_0000u64
+        row[x / 2u64] |= pixel << (if x % 2u64 == 0u64 { 0u32 } else { 32u32 })
+    }
+}
+
+/// Writes the known colours over a captured picture.
+priv fn paint(s: mac.Surface) needs { mac.System, mac.Shots, mac.Start } fails { mac.Error } {
+    let surfaces = mac.open_framework("IOSurface")?
+    let lock = mac.symbol(surfaces, c"IOSurfaceLock")?
+    let unlock = mac.symbol(surfaces, c"IOSurfaceUnlock")?
+    let base = mac.symbol(surfaces, c"IOSurfaceGetBaseAddress")?
+    if mac.Shots.lock(lock, s.object, 0u32, 0u64) != 0i32 { fail mac.Error.BadPicture }
+    let from = mac.Shots.base(base, s.object)
+    assert from != 0u64
+    let row = std.Vec.filled<u64>((s.width + 1u64) / 2u64, 0u64)
+    let size = std.ffi.CSize.from_u64(s.width * 4u64)
+    for y in 0u64..s.height {
+        fill_row(s.width, y, mut row.slice_mut(0u64, row.len()))
+        let _ = mac.Start.save(from + y * s.stride, row.view_of(), size)
+    }
+    let _ = mac.Shots.lock(unlock, s.object, 0u32, 0u64)
+}
+
+priv fn apart(a: u8, b: u8) -> u64 { if a > b { (a - b).to_u64() } else { (b - a).to_u64() } }
+
+/// How many pixels have other numbers, and by how much at most.
+priv fn compare(s: mac.Surface) -> (u64, u64) needs { mac.System, mac.Shots }
+    fails { mac.Error } {
+    let from = s.lock()?
+    let row = std.Vec.filled<u8>(s.width * 4u64, 0u8)
+    let count = 0u64
+    let most = 0u64
+    for y in 0u64..s.height {
+        s.row(from, y, mut row.slice_mut(0u64, s.width * 4u64))
+        for x in 0u64..s.width {
+            let (blue, green, red) = colour_at(x, y)
+            let far = std.num.max(
+                apart(blue, row[x * 4u64]),
+                std.num.max(
+                    apart(green, row[x * 4u64 + 1u64]),
+                    apart(red, row[x * 4u64 + 2u64]),
+                ),
+            )
+            if far > 0u64 { count += 1u64 }
+            most = std.num.max(most, far)
+        }
+    }
+    s.unlock()?
+    assert count <= s.width * s.height
+    assert most <= 255u64
+    (count, most)
+}
+
+/// Shows the known colours, checks them, and leaves them there for other programs to capture.
+fn colours(seconds: u32) needs {
+    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Inputs, mac.Start,
+    std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    let number = mac.main_display()?
+    let app = mac.App.start()?
+    let known = mac.capture(number, 1i64)?
+    paint(known)?
+    let (wrong, _) = compare(known)?
+    assert wrong == 0u64
+    let cover = app.freeze(number, known)?
+    cover.appear()
+    app.run_for(1.0)?
+    let seen = mac.capture(number, 1i64)?
+    assert seen.width == known.width && seen.height == known.height
+    let (count, most) = compare(seen)?
+    std.sys.Stdio.eprintln(
+        "colours: ${count} of ${seen.width * seen.height} pixels differ, by ${most} at most")
+    app.run_for(seconds.to_f64())?
+    cover.close()
+    app.run_for(0.2)?
+}

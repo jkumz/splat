@@ -52,11 +52,12 @@ Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts 
 | Waiting for the hotkey, before and after four captures | 3.7 and 4.4 |
 | Selecting | 13 to 14 |
 | With two long lines | 18 |
+| Waiting with the menu bar icon | about 3 more, from a test program |
 | With text | 20, before the last saving |
 | Two small pins, and after a menu, a copy and a save | 9 to 15, and 17.8 |
 | Stock Flameshot 13.3.0, waiting | 199, and 267 after 3.5 days |
 
-`tools/mac/build.sh shot_mac OUT` builds it on Linux; `tools/mac/*.sh` test it on a Mac with somebody at the keyboard.
+`tools/mac/build.sh shot_mac OUT` builds it on Linux; `tools/mac/check.sh` installs it and goes through every check on a Mac with somebody at the keyboard.
 
 ## Building and testing
 Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `cryptography`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.

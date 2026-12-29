@@ -1,12 +1,13 @@
 /// One mode per question of `docs/reviews/mac-desktop.md` section 9 and `mac-capture.md` section 8.
 ///
 /// Every line is `mac_check MODE STEP NOW PEAK`, in KiB. `NOW` is what Activity Monitor shows.
-/// Nothing is written to disk, no picture leaves the program.
+/// Nothing is written to disk, no picture leaves the program. How the pixels are checked:
+/// `colours.blood`.
 namespace mac_check
 
 const USAGE: str = """
     mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | hotkey-app | app | tray | panel
-        | permission | picture | picture-old | cover | cover-old | hold
+        | permission | picture | picture-old | cover | cover-old | hold | colours | starts | take
     STEP=n in front of the command sets how long each step stays (default 5).
     """
 const NAMES_MAX: u64 = 16u64
@@ -200,8 +201,28 @@ priv fn word_of(e: mac.Error) -> str {
     }
 }
 
+const STARTS: u64 = 100u64
+
+/// What the waiting program does on every press, 100 times: starts a program that captures.
+priv fn starts(run: Run) needs {
+    mac.System, mac.Shots, mac.Kit, mac.Start, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    let app = mac.App.start()?
+    let _ = app.add_tray()?
+    let taker = mac.Starter.new("take")?
+    app.run_for(2.0)?
+    say(run, "before")
+    for i in 1u64..=STARTS {
+        taker.start_now()
+        app.run_for(1.0)?
+        if i == 10u64 || i == STARTS { say(run, "after-${i}") }
+    }
+    assert STARTS > 10u64
+}
+
 priv fn choose(run: Run, rest: [str]) needs {
-    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, std.sys.Stdio, std.sys.Clock,
+    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs, mac.Start,
+    std.sys.Stdio, std.sys.Clock,
 } fails { mac.Error } {
     assert run.mode.len() > 0u64
     assert rest.len() <= NAMES_MAX
@@ -220,6 +241,10 @@ priv fn choose(run: Run, rest: [str]) needs {
         "picture" | "cover" => picture(run, 1i64)?,
         "picture-old" | "cover-old" => picture_old(run)?,
         "hold" => hold(run, 10u64)?,
+        "colours" => colours(run.seconds)?,
+        "starts" => starts(run)?,
+        // A line for each capture, so that the script can count them.
+        "take" => mac.become_shell("./shot screen -r > /dev/null && echo taken >> taken.txt"),
         _ => std.sys.Stdio.eprintln(USAGE),
     }
 }
@@ -242,7 +267,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     }
     let run = Run { mode: args[0u64].clone(), seconds: seconds() }
     provide { std.Unsafe } {
-        provide { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys } {
+        provide {
+            mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs,
+            mac.Start,
+        } {
             choose(run, args[1u64..args.len()]) catch {
                 e => std.sys.Stdio.eprintln("mac_check ${run.mode}: ${word_of(e)}")
             }
