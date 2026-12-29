@@ -1,0 +1,26 @@
+/// Tells a press of the hotkey from the repeats of a key that is held down.
+namespace keys
+
+/// The slowest repeat that macOS offers starts after 1.8 s. A "released" that got lost blocks the
+/// key for no longer than this.
+pub const HELD_MS: u64 = 2_500u64
+
+@derive(Copy, Eq)
+pub struct Press { pub is_down: bool, pub last_ms: u64 }
+
+/// The key went down, or repeats. Says if this is a new press.
+pub fn Press.down(mut p: Press, now_ms: u64) -> bool {
+    assert now_ms >= p.last_ms
+    let is_new = !p.is_down || now_ms - p.last_ms >= HELD_MS
+    p.is_down = true
+    p.last_ms = now_ms
+    assert p.is_down
+    is_new
+}
+
+pub fn Press.up(mut p: Press, now_ms: u64) {
+    assert now_ms >= p.last_ms
+    p.is_down = false
+    p.last_ms = now_ms
+    assert !p.is_down
+}

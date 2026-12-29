@@ -1,0 +1,139 @@
+/// The hotkey of the program that stays: one press starts this program once more.
+namespace mac
+
+/// What the handler works with, laid out before the first press. It takes no memory.
+const KIND_CALL: u64 = 0u64
+const PATH: u64 = 1u64
+const WORDS: u64 = 2u64
+const ENVIRONMENT: u64 = 3u64
+const LAST_MS: u64 = 4u64
+const IS_DOWN: u64 = 5u64
+/// The capture that runs, or 0.
+const CHILD: u64 = 6u64
+const STATE_WORDS: u64 = 7u64
+const PROGRAM_PATH_MAX: u64 = 4_096u64
+const COMMAND_MAX: u64 = 64u64
+const DO_NOT_WAIT: i32 = 1i32
+
+@target(os: "macos")
+pub shareable extern service Start {
+    @c_symbol("mac_start") fn start_call() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @indirect fn kind_of(f: u64, event: u64) -> u32
+    fn own_path(@ptr mut to: [u8], mut size: u32) -> i32 = "_NSGetExecutablePath"
+    fn environment() -> u64 = "_NSGetEnviron"
+    fn arguments() -> u64 = "_NSGetArgv"
+    fn load(@ptr mut to: [u64], from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
+    fn save(to: u64, @ptr from: [u64], size: std.ffi.CSize) -> u64 = "memcpy"
+    fn address(@ptr mut of: [u8], value: i32, size: std.ffi.CSize) -> u64 = "memset"
+    fn set(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
+    fn unset(name: std.ffi.CStr) -> i32 = "unsetenv"
+    fn replace(path: u64, words: u64) -> i32 = "execv"
+    fn spawn(@ptr mut pid: [i32], path: u64, actions: u64, attributes: u64, words: u64,
+        environment: u64) -> i32 = "posix_spawn"
+    fn look(pid: i32, status: u64, how: i32) -> i32 = "waitpid"
+}
+
+/// Runs in the event loop for "pressed" and "released". `at` is where the state lies.
+@c_fn("mac_start")
+pub fn on_start(_next: u64, event: u64, at: u64) -> i32 {
+    provide { std.Unsafe } { provide { Start } { hear(event, at) } }
+    0i32
+}
+
+priv fn hear(event: u64, at: u64) needs { Start } {
+    assert at != 0u64
+    let state: [u64; 7] = [0u64; 7]
+    let size = std.ffi.CSize.from_u64(STATE_WORDS * 8u64)
+    let _ = Start.load(mut state, at, size)
+    let now = std.perf.now_ns() / 1_000_000u64
+    let press = keys.Press { is_down: state[IS_DOWN] != 0u64, last_ms: state[LAST_MS] }
+    let is_new = false
+    if Start.kind_of(state[KIND_CALL], event) == PRESSED { is_new = press.down(now) }
+    else { press.up(now) }
+    state[IS_DOWN] = if press.is_down { 1u64 } else { 0u64 }
+    state[LAST_MS] = press.last_ms
+    if is_new { start_once(mut state) }
+    assert state[PATH] != 0u64
+    let _ = Start.save(at, state, size)
+}
+
+/// Starts a capture unless one still runs.
+priv fn start_once(mut state: [u64; 7]) needs { Start } {
+    let child = state[CHILD].to_i32()
+    assert child >= 0i32
+    if child != 0i32 && Start.look(child, 0u64, DO_NOT_WAIT) == 0i32 { return }
+    let pid: [i32; 1] = [0i32]
+    let code = Start.spawn(
+        mut pid, state[PATH], 0u64, 0u64, state[WORDS], state[ENVIRONMENT],
+    )
+    // The next press tries again. There is nobody to tell from here.
+    let started = if code == 0i32 { pid[0u64] } else { 0i32 }
+    assert started >= 0i32
+    state[CHILD] = started.to_u64()
+}
+
+/// Everything that a press needs. It must live as long as the event loop.
+pub struct Starter {
+    priv state: Vec<u64>
+    priv text: Vec<u8>
+    priv words: Vec<u64>
+}
+
+priv fn word_at(from: u64) -> u64 needs { Start } {
+    assert from != 0u64
+    let word: [u64; 1] = [0u64]
+    let _ = Start.load(mut word, from, std.ffi.CSize.from_u64(8u64))
+    assert word[0u64] != 0u64
+    word[0u64]
+}
+
+/// Prepares starting this program with one word.
+pub fn Starter.new(command: str) -> Starter needs { System, Start } fails { Error } {
+    assert command.len() > 0u64
+    assert command.len() < COMMAND_MAX
+    let s = Starter {
+        state: std.Vec.filled<u64>(STATE_WORDS, 0u64),
+        text: std.Vec.filled<u8>(PROGRAM_PATH_MAX + COMMAND_MAX, 0u8),
+        words: std.Vec.filled<u64>(3u64, 0u64),
+    }
+    let size: u32 = PROGRAM_PATH_MAX.to_u32()
+    if Start.own_path(mut s.text.slice_mut(0u64, PROGRAM_PATH_MAX), mut size) != 0i32 {
+        fail Error.Memory
+    }
+    for i in 0u64..command.len() { s.text[PROGRAM_PATH_MAX + i] = command.byte(i) }
+    // `memset` of nothing gives the address back.
+    let none = std.ffi.CSize.from_u64(0u64)
+    let base = Start.address(mut s.text.slice_mut(0u64, PROGRAM_PATH_MAX), 0i32, none)
+    s.words[0u64] = base
+    s.words[1u64] = base + PROGRAM_PATH_MAX
+    s.state[PATH] = base
+    s.state[WORDS] = System.fill(mut s.words, 0i32, none)
+    s
+}
+
+/// Lets the system's memory keep fewer free pages: 1 MB less for a program that only waits. It is
+/// read before `main`, so the program begins once more. Comes back if that is done or impossible.
+pub fn Starter.save_memory(s: Starter) needs { std.sys.Env, Start } {
+    assert s.state[PATH] != 0u64
+    if std.sys.Env.var("MallocSpaceEfficient") is .Some(_) { return }
+    if Start.set(c"MallocSpaceEfficient", c"1", 1i32) != 0i32 { return }
+    let failed = Start.replace(s.state[PATH], word_at(Start.arguments()))
+    assert failed == -1i32
+}
+
+/// Registers the key and waits for it for ever. Comes back only when the key cannot be had.
+pub fn Starter.wait(mut s: Starter, key: u32, modifiers: u32) -> Registered
+    needs { System, Keys, Start } fails { Error } {
+    assert s.state[PATH] != 0u64
+    // Captures get the user's own environment.
+    let _ = Start.unset(c"MallocSpaceEfficient")
+    s.state[ENVIRONMENT] = word_at(Start.environment())
+    s.state[KIND_CALL] = symbol(open_library(HITOOLBOX)?, c"GetEventKind")?
+    let at = System.fill(mut s.state, 0i32, std.ffi.CSize.from_u64(0u64))
+    assert at != 0u64
+    let done = register(key, modifiers, Start.start_call(), at, 2u64)?
+    if done == Registered.Yes { run_events()? }
+    // Naming the texts here keeps them in place while the handler may use them.
+    assert s.text.len() > 0u64 && s.words.len() == 3u64
+    done
+}

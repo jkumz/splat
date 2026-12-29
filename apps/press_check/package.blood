@@ -1,0 +1,7 @@
+/// Test program: which of many key events count as a new press.
+Package {
+    name: "press_check"
+    entry: "press_check.main"
+    deps: [Dep { name: "keys", caps: [] }, Dep { name: "mac", caps: [], allow_ffi: true }]
+    ffi: Ffi {}
+}

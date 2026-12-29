@@ -1,0 +1,35 @@
+"""The macOS hotkey's rules, checked on any system: python3 press_test.py PRESS_CHECK
+
+Key numbers are Apple's, from HIToolbox/Events.h (kVK_*) and Carbon's cmdKey and its like."""
+import random
+import subprocess
+import sys
+
+
+def run(*words):
+    return subprocess.run([sys.argv[1], *words], check=True, capture_output=True,
+                          text=True).stdout.split()
+
+
+KEYS = {"Cmd+Shift+X": "7:768", "ctrl+alt+s": "1:6144", "F13": "105:0", "Shift+F1": "122:512",
+        "control+option+COMMAND+k": "40:6400", "cmd+space": "49:256", "cmd+0": "29:256",
+        "f0": "none", "f21": "none", "X": "none", "Shift+x": "none", "Cmd+": "none", "+x": "none",
+        "Foo+x": "none", "": "none", "cmd+11": "none"}
+assert run("key", *KEYS) == list(KEYS.values())
+
+rng = random.Random(3)
+for _ in range(300):
+    now, words, want = 1000, [], []
+    for _ in range(rng.randrange(1, 9)):
+        now += rng.randrange(1, 4000)
+        words.append(f"d{now}")
+        want.append(str(now))
+        # The key is held: repeats come at most 1.8 s after the last event.
+        for _ in range(rng.randrange(0, 30)):
+            now += rng.randrange(1, 1801)
+            words.append(f"d{now}")
+        now += rng.randrange(0, 50)
+        words.append(f"u{now}")
+    assert run(*words) == want, words
+assert run("d10", "d2509", "d5009") == ["10", "5009"], "a lost release must not block for ever"
+print("ok", len(KEYS), "keys, 300 random sessions")

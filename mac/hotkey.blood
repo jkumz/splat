@@ -8,6 +8,7 @@ pub const CONTROL_OPTION_COMMAND: u32 = 0x1900u32
 /// "keyb" and "hot key pressed".
 const KEYBOARD: u32 = 0x6B65_7962u32
 const PRESSED: u32 = 5u32
+const RELEASED: u32 = 6u32
 /// "shot"
 const OWNER: u32 = 0x7368_6F74u32
 /// Fails when another program holds the key the same way, instead of sharing it.
@@ -50,16 +51,26 @@ pub enum Registered { Yes, Taken, Failed(i32) }
 /// Asks for the key. Each press writes 8 bytes to `tell`.
 pub fn register_key(key: u32, modifiers: u32, tell: i32) -> Registered needs { System, Keys }
     fails { Error } {
-    assert key < 128u32
-    assert modifiers != 0u32
     assert tell >= 0i32
+    assert modifiers != 0u32
+    register(key, modifiers, Keys.key_call(), tell.to_u64(), 1u64)?
+}
+
+/// Has `call` called with `user` for each press, and with `events` 2 also for each release.
+priv fn register(
+    key: u32, modifiers: u32, call: std.ffi.CFn<fn(u64, u64, u64) -> i32>, user: u64,
+    events: u64,
+) -> Registered needs { System, Keys } fails { Error } {
+    assert key < 128u32
+    assert user != 0u64
+    assert events == 1u64 || events == 2u64
     let lib = open_library(HITOOLBOX)?
     let target = Keys.target(symbol(lib, c"GetEventDispatcherTarget")?)
-    let kinds: [u32; 2] = [KEYBOARD, PRESSED]
+    let kinds: [u32; 4] = [KEYBOARD, PRESSED, KEYBOARD, RELEASED]
     let handler: u64 = 0u64
     let installed = Keys.install(
-        symbol(lib, c"InstallEventHandler")?, target, Keys.key_call(),
-        std.ffi.CSize.from_u64(1u64), kinds, tell.to_u64(), mut handler,
+        symbol(lib, c"InstallEventHandler")?, target, call,
+        std.ffi.CSize.from_u64(events), kinds, user, mut handler,
     )
     if installed != 0i32 { return Registered.Failed(installed) }
     let reference: u64 = 0u64

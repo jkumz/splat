@@ -1,0 +1,24 @@
+namespace press_check
+
+/// `key TEXT...` prints what macOS would register for each text. Otherwise the arguments are
+/// `dTIME` or `uTIME`, in order. Prints the times of the presses that count.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed,
+    std.Overflow } {
+    let args = std.os.args()
+    if args.len() > 0u64 && args[0u64] == "key" {
+        for i in 1u64..args.len() {
+            let said = if mac.parse_chord(args[i]) is .Some(c) { "${c.key}:${c.modifiers} " }
+                else { "none " }
+            std.sys.Stdio.write_out(said)?
+        }
+        return
+    }
+    let press = keys.Press { is_down: false, last_ms: 0u64 }
+    for word in args {
+        assert word.len() > 1u64
+        let now = std.text.parse_u64(word[1u64..word.len()])?
+        if word.byte(0u64) == 100u8 {
+            if press.down(now) { std.sys.Stdio.write_out("${now} ")? }
+        } else { press.up(now) }
+    }
+}

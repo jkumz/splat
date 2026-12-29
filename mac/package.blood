@@ -6,6 +6,7 @@
 Package {
     name: "mac"
     caps: []
+    deps: [Dep { name: "keys", caps: [] }]
     ffi: Ffi {
         symbols: [
             "@indirect", "dlopen", "dlsym", "objc_*", "sel_registerName", "class_addMethod",
@@ -28,6 +29,8 @@ Package {
             "captureSampleBufferWithFilter:configuration:completionHandler:",
             "code",
             "pipe", "write", "read", "close", "poll", "memset", "memcpy", "mainScreen", "frame",
+            "_NSGetExecutablePath", "_NSGetEnviron", "_NSGetArgv", "setenv", "unsetenv",
+            "execv", "posix_spawn", "waitpid",
         ]
         macos: Link { libs: ["objc"] }
     }
