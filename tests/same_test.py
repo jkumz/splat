@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as folder:
     for seed in range(rounds):
         rng = random.Random(seed)
         width, height = rng.randint(1, 13), rng.randint(1, 9)
+        if seed % 10 == 0:
+            width, height = rng.choice([(rng.randint(250, 700), 2), (2, rng.randint(250, 700))])
         one = [tuple(rng.randrange(256) for _ in range(3)) for _ in range(width * height)]
         assert same(folder, bitmap(rng, one, width, height), bitmap(rng, one, width, height)) == (0, "same"), seed
         two = list(one)
