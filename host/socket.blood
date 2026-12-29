@@ -33,6 +33,10 @@ pub shareable extern service Sys {
     fn sendmsg(fd: i32, message: Header, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn recvmsg(fd: i32, mut message: Header, flags: i32) -> i64 fails { std.os.Errno }
         = "recvmsg";
+    fn send(fd: i32, @ptr bytes: [u8], size: std.ffi.CSize, flags: i32) -> i64
+        fails { std.os.Errno } = "send";
+    fn recv(fd: i32, @ptr mut bytes: [u8], size: std.ffi.CSize, flags: i32) -> i64
+        fails { std.os.Errno } = "recv";
     /// With size 0 it only gives the address of `to`.
     fn address(@ptr mut to: [u8], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
     fn address64(@ptr mut to: [u64], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
@@ -166,6 +170,33 @@ pub fn is_from(fd: i32, user: u32) -> bool needs { host.Sys } {
     assert size[0u64] == 12u32
     assert who.len == 3u64
     who[1u64] == user
+}
+
+/// Sends what fits without waiting, and says how much that was.
+pub fn give(fd: i32, bytes: [u8]) -> u64 needs { host.Sys } fails { std.os.Errno } {
+    assert fd >= 0i32
+    assert bytes.len > 0u64
+    let size = std.ffi.CSize.from_u64(bytes.len)
+    let sent = host.Sys.send(fd, bytes, size, DONT_WAIT | NO_SIGNAL) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => return 0u64,
+        _ => ?
+    }
+    sent.to_u64()
+}
+
+/// Reads what is there, up to the size of `to`. Gives none if there is nothing yet, and 0 when
+/// the other side is gone.
+pub fn get(fd: i32, mut to: [u8], wait: bool) -> Option<u64>
+    needs { host.Sys } fails { std.os.Errno } {
+    assert fd >= 0i32
+    assert to.len > 0u64
+    let size = std.ffi.CSize.from_u64(to.len)
+    let flags = if wait { 0i32 } else { DONT_WAIT }
+    let got = host.Sys.recv(fd, mut to, size, flags) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => return .None,
+        _ => ?
+    }
+    .Some(got.to_u64())
 }
 
 pub fn close(fd: i32) needs { std.os.Libc } {

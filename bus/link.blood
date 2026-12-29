@@ -1,0 +1,236 @@
+/// The connection to the session bus. After the login nothing here waits.
+namespace bus
+
+/// The largest message we send or keep. Our icon is most of it.
+pub const MESSAGE_MAX: u64 = 16_384u64
+/// The standard's limit. More than this means that we lost the thread.
+const STANDARD_MAX: u64 = 134_217_728u64
+const HEAD_SIZE: u64 = 16u64
+const FIELDS_MAX: u64 = 32u64
+const LOGIN_MS: u64 = 1_000u64
+const LINE_MAX: u64 = 512u64
+/// The standard's limit for names on the bus.
+const NAME_MAX: u64 = 255u64
+
+pub const DAEMON: Target = Target {
+    to: "org.freedesktop.DBus", path: "/org/freedesktop/DBus",
+    interface: "org.freedesktop.DBus",
+}
+
+pub struct Bus {
+    /// Negative without a connection.
+    pub fd: i32
+    pub out: Writer
+    pub in: Reader
+    /// The name the bus gave us.
+    priv name: Vec<u8>
+    priv name_size: u64
+}
+
+pub fn Bus.new() -> Bus {
+    assert NAME_MAX < MESSAGE_MAX
+    assert LINE_MAX < MESSAGE_MAX
+    Bus {
+        fd: -1i32, out: new_writer(), in: new_reader(),
+        name: std.Vec.filled<u8>(NAME_MAX, 0u8), name_size: 0u64,
+    }
+}
+
+/// The name the bus gave us at the last login.
+pub fn Bus.own_name(b: Bus) -> [u8] {
+    assert b.name_size > 0u64
+    assert b.name_size <= NAME_MAX
+    b.name[0u64..b.name_size]
+}
+
+pub fn Bus.is_open(b: Bus) -> bool { b.fd >= 0i32 }
+
+/// Forgets the connection and everything on its way.
+pub fn Bus.close(mut b: Bus) needs { std.os.Libc } {
+    if b.fd >= 0i32 { host.close(b.fd) }
+    b.fd = -1i32
+    b.out.sent = 0u64
+    b.out.at = 0u64
+    b.out.start = 0u64
+    b.in.have = 0u64
+    b.in.size = 0u64
+    b.in.unwanted = 0u64
+    assert b.out.is_empty()
+    assert !b.is_open()
+}
+
+/// Connects and logs in as `user`. This may take a few seconds with a bus that hangs.
+pub fn Bus.join(mut b: Bus, path: str, user: u32)
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    assert !b.is_open()
+    assert b.out.is_empty()
+    b.fd = host.connect_to(path, false, LOGIN_MS) catch { _ => fail bus.Error.Lost }
+    errdefer { b.close() }
+    // Bus programs of other users must not get our calls.
+    if !host.is_from(b.fd, user) && !host.is_from(b.fd, 0u32) { fail bus.Error.Lost }
+    b.out.put8(0u8)
+    b.say("AUTH EXTERNAL ")?
+    let id = "${user}"
+    let letters = "0123456789abcdef"
+    for i in 0u64..id.len() {
+        b.out.put8(letters.byte((id.byte(i) >> 4u8).to_u64()))
+        b.out.put8(letters.byte((id.byte(i) & 15u8).to_u64()))
+    }
+    b.say("\r\n")?
+    if !b.hear_ok()? { fail bus.Error.Lost }
+    b.say("BEGIN\r\n")?
+    b.out.message(CALL, 0u8, DAEMON, "Hello", "")
+    let serial = b.out.end()
+    b.flush()?
+    b.hear_name(serial ?? 1u32)?
+    assert b.name_size > 1u64
+}
+
+/// The first line of the bus' answer to the login.
+priv fn Bus.hear_ok(mut b: Bus) -> bool needs { host.Sys } fails { bus.Error } {
+    assert LINE_MAX <= MESSAGE_MAX
+    assert b.in.have == 0u64
+    b.flush()?
+    for i in 0u64..LINE_MAX {
+        let got = host.get(b.fd, mut b.in.bytes.slice_mut(i, i + 1u64), true) catch {
+            _ => fail bus.Error.Lost
+        }
+        if got != .Some(1u64) { fail bus.Error.Lost }
+        if b.in.bytes[i] != 10u8 { continue }
+        return i > 3u64 && b.in.bytes[0u64] == 79u8 && b.in.bytes[1u64] == 75u8
+    }
+    false
+}
+
+/// The reply to `Hello` is our name.
+priv fn Bus.hear_name(mut b: Bus, serial: u32) needs { host.Sys } fails { bus.Error } {
+    assert serial > 0u32
+    for _ in 0u64..16u64 {
+        if !b.next(true)? { fail bus.Error.Lost }
+        if b.in.kind != REPLY || b.in.reply_to != serial { continue }
+        let text = b.in.get_text()?
+        if text.size < 2u64 || text.size > NAME_MAX { fail bus.Error.Lost }
+        b.name.copy_from_slice(0u64, b.in.view(text), 0u64, text.size)
+        b.name_size = text.size
+        return
+    }
+    fail bus.Error.Lost
+}
+
+/// Login lines are not messages. They go straight into the buffer.
+priv fn Bus.say(mut b: Bus, line: str) needs { host.Sys } fails { bus.Error } {
+    assert line.len() < LINE_MAX
+    b.out.put_bytes(std.bytes.of_str(line).view_of())
+    b.out.start = b.out.at
+    assert !b.out.full
+}
+
+/// Sends what the bus takes now. Call it again when the bus can take more.
+pub fn Bus.flush(mut b: Bus) needs { host.Sys } fails { bus.Error } {
+    assert b.is_open()
+    // A message that is being built must not leave.
+    assert b.out.start == b.out.at || b.out.start <= b.out.sent
+    if !b.out.is_empty() {
+        let sent = host.give(b.fd, b.out.bytes[b.out.sent..b.out.at]) catch {
+            _ => fail bus.Error.Lost
+        }
+        b.out.sent += sent
+    }
+    if b.out.is_empty() {
+        b.out.sent = 0u64
+        b.out.at = 0u64
+        b.out.start = 0u64
+    }
+}
+
+/// Reads one message, if a whole one is there. Its header is in `in`, and the reader stands at
+/// the start of its body. Messages that are too long or not well formed are dropped here.
+pub fn Bus.next(mut b: Bus, wait: bool) -> bool needs { host.Sys } fails { bus.Error } {
+    assert b.is_open()
+    if b.in.size > 0u64 && b.in.have == b.in.size {
+        b.in.have = 0u64
+        b.in.size = 0u64
+    }
+    // Each message takes two reads. More rounds than this are left for the next call.
+    for _ in 0u64..64u64 {
+        let from = if b.in.unwanted > 0u64 { 0u64 } else { b.in.have }
+        let until = if b.in.unwanted > 0u64 { std.num.min(b.in.unwanted, MESSAGE_MAX) }
+            else if b.in.size == 0u64 { HEAD_SIZE } else { b.in.size }
+        assert until > from
+        let some = host.get(b.fd, mut b.in.bytes.slice_mut(from, until), wait) catch {
+            _ => fail bus.Error.Lost
+        }
+        let .Some(got) = some else { return false }
+        if got == 0u64 { fail bus.Error.Lost }
+        if b.in.unwanted > 0u64 {
+            b.in.unwanted -= got
+            continue
+        }
+        b.in.have += got
+        if b.in.size == 0u64 && b.in.have == HEAD_SIZE {
+            let (size, wanted) = b.in.measure()?
+            if wanted { b.in.size = size } else {
+                b.in.have = 0u64
+                b.in.unwanted = size - HEAD_SIZE
+                continue
+            }
+        }
+        if b.in.size == 0u64 || b.in.have < b.in.size { continue }
+        if b.is_well_formed() { return true }
+        b.in.have = 0u64
+        b.in.size = 0u64
+    }
+    false
+}
+
+priv fn Bus.is_well_formed(mut b: Bus) -> bool {
+    assert b.in.have == b.in.size
+    let good = true
+    b.in.parse() catch { _ => { good = false } }
+    assert b.in.at <= b.in.size
+    good
+}
+
+/// Starts the answer to the call that was just read. Without a caller who listens it gives
+/// false, and nothing may be written.
+pub fn Bus.reply(mut b: Bus, signature: str) -> bool {
+    assert b.in.kind == CALL
+    if (b.in.flags & NO_REPLY) != 0u8 { return false }
+    b.answer(REPLY, "", signature)
+    assert b.out.body >= b.out.start
+    true
+}
+
+priv fn Bus.answer(mut b: Bus, kind: u8, error: str, signature: str) {
+    let fields = b.out.begin(kind, NO_REPLY)
+    assert b.in.serial > 0u32
+    assert kind == REPLY || error.len() > 0u64
+    b.out.field_number(FIELD_REPLY_TO, b.in.serial)
+    // Calls between two programs come without a sender only if there is no bus in between.
+    if b.in.from.size > 0u64 {
+        b.out.align(8u64)
+        b.out.put8(FIELD_TO)
+        b.out.put_signature("s")
+        b.out.put_text_of(b.in.view(b.in.from))
+    }
+    if kind == ERROR { b.out.field_text(FIELD_ERROR, "s", error) }
+    b.out.begin_body(fields, signature)
+}
+
+pub const UNKNOWN_METHOD: str = "org.freedesktop.DBus.Error.UnknownMethod"
+pub const UNKNOWN_OBJECT: str = "org.freedesktop.DBus.Error.UnknownObject"
+pub const UNKNOWN_INTERFACE: str = "org.freedesktop.DBus.Error.UnknownInterface"
+pub const UNKNOWN_PROPERTY: str = "org.freedesktop.DBus.Error.UnknownProperty"
+pub const READ_ONLY: str = "org.freedesktop.DBus.Error.PropertyReadOnly"
+pub const BAD_ARGUMENTS: str = "org.freedesktop.DBus.Error.InvalidArgs"
+pub const TOO_LONG: str = "org.freedesktop.DBus.Error.LimitsExceeded"
+
+/// Answers the call with an error.
+pub fn Bus.refuse(mut b: Bus, error: str, words: str) {
+    assert b.in.kind == CALL
+    assert error.len() > 0u64
+    if (b.in.flags & NO_REPLY) != 0u8 { return }
+    b.answer(ERROR, error, "s")
+    b.out.put_text(words)
+    let _ = b.out.end()
+}

@@ -1,0 +1,204 @@
+/// Taking messages apart. Nothing from outside is trusted: every length is checked against what
+/// is left, and every type against what we asked for.
+namespace bus
+
+pub enum Error {
+    /// The bus is gone, or sent something that is not D-Bus.
+    Lost
+    /// One message has other contents than its type promises.
+    Malformed
+}
+
+/// A piece of the message, in place.
+@derive(Copy)
+pub struct Text { at: u64, size: u64 }
+
+const NOTHING: Text = Text { at: 0u64, size: 0u64 }
+
+/// The message that was read last.
+pub struct Reader {
+    priv bytes: Vec<u8>
+    /// Bytes of it that have arrived, and its whole size once that is known.
+    priv have: u64
+    priv size: u64
+    /// Bytes of a message that is not wanted.
+    priv unwanted: u64
+    priv at: u64
+    priv end: u64
+    pub kind: u8
+    pub flags: u8
+    pub serial: u32
+    pub reply_to: u32
+    pub path: Text
+    pub interface: Text
+    pub member: Text
+    pub error: Text
+    pub from: Text
+    pub signature: Text
+}
+
+pub fn new_reader() -> Reader {
+    assert MESSAGE_MAX >= HEAD_SIZE
+    assert NOTHING.size == 0u64
+    Reader {
+        bytes: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), have: 0u64, size: 0u64, unwanted: 0u64,
+        at: 0u64, end: 0u64, kind: 0u8, flags: 0u8, serial: 0u32, reply_to: 0u32, path: NOTHING,
+        interface: NOTHING, member: NOTHING, error: NOTHING, from: NOTHING, signature: NOTHING,
+    }
+}
+
+pub fn Reader.is(r: Reader, text: Text, word: str) -> bool {
+    assert text.at + text.size <= MESSAGE_MAX
+    if text.size != word.len() { return false }
+    for i in 0u64..text.size { if r.bytes[text.at + i] != word.byte(i) { return false } }
+    assert text.size == word.len()
+    true
+}
+
+pub fn Reader.view(r: Reader, text: Text) -> [u8] {
+    assert text.at + text.size <= MESSAGE_MAX
+    r.bytes[text.at..text.at + text.size]
+}
+
+priv fn Reader.align(mut r: Reader, to: u64) fails { bus.Error } {
+    assert to > 0u64 && to <= 8u64
+    let next = (r.at + to - 1u64) / to * to
+    if next > r.end { fail bus.Error.Malformed }
+    r.at = next
+    assert r.at <= r.end
+}
+
+pub fn Reader.get8(mut r: Reader) -> u8 fails { bus.Error } {
+    if r.at >= r.end { fail bus.Error.Malformed }
+    let value = r.bytes[r.at]
+    r.at += 1u64
+    assert r.at <= r.end
+    value
+}
+
+pub fn Reader.get32(mut r: Reader) -> u32 fails { bus.Error } {
+    r.align(4u64)?
+    if r.end - r.at < 4u64 { fail bus.Error.Malformed }
+    let value = word(r.bytes.view_of(), r.at, false)
+    r.at += 4u64
+    assert r.at <= r.end
+    value
+}
+
+priv fn word(b: [u8], at: u64, swapped: bool) -> u32 {
+    assert at + 4u64 <= b.len
+    let value: u32 = 0u32
+    for i in 0u64..4u64 {
+        let from = if swapped { i } else { 3u64 - i }
+        value = value << 8u32 | b[at + from].to_u32()
+    }
+    value
+}
+
+/// A string, or a path.
+pub fn Reader.get_text(mut r: Reader) -> Text fails { bus.Error } {
+    let size = r.get32()?.to_u64()
+    r.cut(size)?
+}
+
+priv fn Reader.get_signature(mut r: Reader) -> Text fails { bus.Error } {
+    let size = r.get8()?.to_u64()
+    r.cut(size)?
+}
+
+/// `size` bytes and the zero after them.
+priv fn Reader.cut(mut r: Reader, size: u64) -> Text fails { bus.Error } {
+    assert r.at <= r.end
+    if size >= r.end - r.at { fail bus.Error.Malformed }
+    let text = Text { at: r.at, size: size }
+    if r.bytes[r.at + size] != 0u8 { fail bus.Error.Malformed }
+    r.at += size + 1u64
+    assert r.at <= r.end
+    text
+}
+
+/// Goes into an array of numbers. Gives how many there are.
+pub fn Reader.open32(mut r: Reader) -> u64 fails { bus.Error } {
+    let size = r.get32()?.to_u64()
+    assert r.at <= r.end
+    if size > r.end - r.at || size % 4u64 != 0u64 { fail bus.Error.Malformed }
+    size / 4u64
+}
+
+/// Looks at the first bytes. Gives the size of the message, and whether we can keep it.
+pub fn Reader.measure(r: Reader) -> (u64, bool) fails { bus.Error } {
+    assert r.have == HEAD_SIZE
+    assert HEAD_SIZE <= MESSAGE_MAX
+    let order = r.bytes[0u64]
+    if order != 108u8 && order != 66u8 || r.bytes[3u64] != 1u8 { fail bus.Error.Lost }
+    let other = order == 66u8
+    let body = word(r.bytes.view_of(), 4u64, other).to_u64()
+    let fields = word(r.bytes.view_of(), 12u64, other).to_u64()
+    let size = HEAD_SIZE + (fields + 7u64) / 8u64 * 8u64 + body
+    if size > STANDARD_MAX { fail bus.Error.Lost }
+    // Nobody on this computer has a reason to use the other byte order.
+    (size, size <= MESSAGE_MAX && !other)
+}
+
+/// Finds the fields of the header, and leaves the reader at the start of the body.
+pub fn Reader.parse(mut r: Reader) fails { bus.Error } {
+    assert r.have == r.size
+    assert r.size >= HEAD_SIZE
+    r.kind = r.bytes[1u64]
+    r.flags = r.bytes[2u64]
+    let all = r.bytes.view_of()
+    let body = word(all, 4u64, false).to_u64()
+    r.serial = word(all, 8u64, false)
+    let fields = word(all, 12u64, false).to_u64()
+    r.reply_to = 0u32
+    r.path = NOTHING
+    r.interface = NOTHING
+    r.member = NOTHING
+    r.error = NOTHING
+    r.from = NOTHING
+    r.signature = NOTHING
+    r.at = HEAD_SIZE
+    r.end = HEAD_SIZE + fields
+    for _ in 0u64..FIELDS_MAX {
+        if r.at == r.end { break }
+        r.align(8u64)?
+        r.parse_field()?
+    }
+    if r.at != r.end || r.serial == 0u32 { fail bus.Error.Malformed }
+    r.at = r.size - body
+    r.end = r.size
+    let named = r.path.size > 0u64 && r.member.size > 0u64
+    if (r.kind == CALL || r.kind == SIGNAL) && !named { fail bus.Error.Malformed }
+    if (r.kind == REPLY || r.kind == ERROR) && r.reply_to == 0u32 { fail bus.Error.Malformed }
+}
+
+priv fn Reader.parse_field(mut r: Reader) fails { bus.Error } {
+    let code = r.get8()?
+    let kind = r.get_signature()?
+    let wanted = match code {
+        1u8 => "o",
+        5u8 | 9u8 => "u",
+        8u8 => "g",
+        2u8 | 3u8 | 4u8 | 6u8 | 7u8 => "s",
+        // The bus is asked to keep unknown fields out. We could not even skip one.
+        _ => fail bus.Error.Malformed,
+    }
+    if !r.is(kind, wanted) { fail bus.Error.Malformed }
+    assert r.at <= r.end
+    if wanted == "u" {
+        let value = r.get32()?
+        if code == FIELD_REPLY_TO { r.reply_to = value }
+        return
+    }
+    let text = if wanted == "g" { r.get_signature()? } else { r.get_text()? }
+    match code {
+        1u8 => { r.path = text }
+        2u8 => { r.interface = text }
+        3u8 => { r.member = text }
+        4u8 => { r.error = text }
+        7u8 => { r.from = text }
+        8u8 => { r.signature = text }
+        _ => {}
+    }
+    assert text.size < MESSAGE_MAX
+}

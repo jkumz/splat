@@ -1,0 +1,117 @@
+/// `bus_check ADDRESS [NAME]`: joins the bus and prints its own name and every message. Calls
+/// get an answer that shows how their contents were read. Ends with the bus.
+namespace bus_check
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("${line}\n")? } catch { _ => () }
+}
+
+priv fn words(b: [u8]) -> str {
+    let copy: Vec<u8> = std.Vec.filled<u8>(b.len, 0u8)
+    copy.copy_from_slice(0u64, b, 0u64, b.len)
+    std.text.from_utf8(copy) ?? "?"
+}
+
+priv fn text_of(r: bus.Reader, t: bus.Text) -> str { words(r.view(t)) }
+
+/// Reads the contents by their type: text, numbers, bytes and lists of numbers.
+priv fn contents(mut r: bus.Reader) -> str fails { bus.Error } {
+    let all = ""
+    let types = text_of(r, r.signature)
+    let i: u64 = 0u64
+    while i < types.len() {
+        let c = types.byte(i)
+        i += 1u64
+        if c == 115u8 || c == 111u8 { all.push(" ${text_of(r, r.get_text()?)}") }
+        else if c == 117u8 || c == 105u8 || c == 98u8 { all.push(" ${r.get32()?}") }
+        else if c == 121u8 { all.push(" ${r.get8()?}") }
+        else if c == 97u8 && i < types.len() && types.byte(i) == 117u8 {
+            i += 1u64
+            let count = r.open32()?
+            for _ in 0u64..count { all.push(" ${r.get32()?}") }
+            all.push(" (${count})")
+        } else { return "${all} ..." }
+    }
+    all
+}
+
+priv fn answer(mut b: bus.Bus) needs { std.sys.Stdio } {
+    let member = text_of(b.in, b.in.member)
+    let heard = contents(mut b.in) catch { _ => "malformed" }
+    say("in ${b.in.kind} ${b.in.serial} ${member}${heard}")
+    if b.in.kind != bus.CALL { return }
+    if member == "Refuse" { return b.refuse(bus.UNKNOWN_METHOD, "no") }
+    if member == "Long" {
+        // Does not fit, and must not leave half a message.
+        if !b.reply("ay") { return }
+        let list = b.out.open(1u64)
+        for _ in 0u64..20_000u64 { b.out.put8(7u8) }
+        b.out.close(list)
+        if b.out.end() is .None { b.refuse(bus.TOO_LONG, "too long") }
+        return
+    }
+    if member == "Variants" {
+        if !b.reply("a{sv}") { return }
+        let list = b.out.open(8u64)
+        b.out.entry_text("a", "s", "text")
+        b.out.entry("b", "b")
+        b.out.put_flag(true)
+        b.out.entry("c", "au")
+        let numbers = b.out.open(4u64)
+        b.out.close(numbers)
+        b.out.entry("d", "(sa(iiay)ss)")
+        b.out.align(8u64)
+        b.out.put_text("")
+        let none = b.out.open(8u64)
+        b.out.close(none)
+        b.out.put_text("title")
+        b.out.put_text("")
+        b.out.close(list)
+    } else {
+        if !b.reply("s") { return }
+        b.out.put_text(heard)
+    }
+    let _ = b.out.end()
+}
+
+priv fn talk(mut b: bus.Bus, name: str)
+    needs { host.Sys, std.os.Libc, std.sys.Stdio } fails { bus.Error } {
+    if name.len() > 0u64 {
+        b.out.message(bus.CALL, 0u8, bus.DAEMON, "RequestName", "su")
+        b.out.put_text(name)
+        b.out.put32(4u32)
+        let _ = b.out.end()
+    }
+    loop {
+        b.flush()?
+        let batch = std.os.poll_batch(b.fd, std.os.POLLIN)
+        let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), 5_000i32) catch {
+            std.os.Errno { .. } => 0i32
+        }
+        // As the resident does it: what is written must fit, so nothing is read before it left.
+        while b.out.is_empty() && b.next(false)? {
+            answer(mut b)
+            b.flush()?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.os.Libc, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0u64 { return }
+    let .Some(path) = bus.socket_of(args[0u64]) else {
+        say("no address")
+        return
+    }
+    provide { host.Sys } {
+        let b = bus.Bus.new()
+        try {
+            b.join(path, std.os.current_euid() ?? 0u32)?
+            say("name ${words(b.own_name())}")
+            talk(mut b, if args.len() > 1u64 { args[1u64] } else { "" })?
+        } catch {
+            bus.Error.Lost => say("lost"),
+            bus.Error.Malformed => say("malformed"),
+        }
+    }
+}

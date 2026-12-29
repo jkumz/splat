@@ -1,0 +1,222 @@
+/// Building messages. Everything is little-endian and aligned from the start of the message.
+///
+/// A message that does not fit is dropped as a whole, and `end` says so.
+namespace bus
+
+pub const CALL: u8 = 1u8
+pub const REPLY: u8 = 2u8
+pub const ERROR: u8 = 3u8
+pub const SIGNAL: u8 = 4u8
+
+pub const NO_REPLY: u8 = 1u8
+pub const NO_START: u8 = 2u8
+
+const FIELD_PATH: u8 = 1u8
+const FIELD_INTERFACE: u8 = 2u8
+const FIELD_MEMBER: u8 = 3u8
+const FIELD_ERROR: u8 = 4u8
+const FIELD_REPLY_TO: u8 = 5u8
+const FIELD_TO: u8 = 6u8
+const FIELD_FROM: u8 = 7u8
+const FIELD_SIGNATURE: u8 = 8u8
+
+/// One message to another program. An empty `to` is a signal to everybody.
+pub struct Target { pub to: str, pub path: str, pub interface: str }
+
+/// Bytes on their way out: `sent..at` still has to leave.
+pub struct Writer {
+    priv bytes: Vec<u8>
+    priv sent: u64
+    priv at: u64
+    /// The message being built.
+    priv start: u64
+    priv body: u64
+    priv full: bool
+    priv serial: u32
+}
+
+pub fn new_writer() -> Writer {
+    assert MESSAGE_MAX % 8u64 == 0u64
+    assert MESSAGE_MAX >= HEAD_SIZE
+    Writer {
+        bytes: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), sent: 0u64, at: 0u64, start: 0u64,
+        body: 0u64, full: false, serial: 0u32,
+    }
+}
+
+pub fn Writer.put8(mut w: Writer, value: u8) {
+    assert w.at <= MESSAGE_MAX
+    if w.at == MESSAGE_MAX { w.full = true }
+    if w.full { return }
+    w.bytes[w.at] = value
+    w.at += 1u64
+}
+
+/// `to` is 1, 2, 4 or 8.
+pub fn Writer.align(mut w: Writer, to: u64) {
+    assert to > 0u64 && to <= 8u64
+    assert w.at >= w.start
+    for _ in 0u64..(to - (w.at - w.start) % to) % to { w.put8(0u8) }
+}
+
+pub fn Writer.put32(mut w: Writer, value: u32) {
+    w.align(4u64)
+    assert w.full || (w.at - w.start) % 4u64 == 0u64
+    for i in 0u32..4u32 { w.put8(((value >> (i * 8u32)) & 255u32).to_u8()) }
+}
+
+pub fn Writer.put_flag(mut w: Writer, value: bool) { w.put32(if value { 1u32 } else { 0u32 }) }
+
+pub fn Writer.put_bytes(mut w: Writer, bytes: [u8]) {
+    assert w.at <= MESSAGE_MAX
+    if bytes.len > MESSAGE_MAX - w.at { w.full = true }
+    if w.full { return }
+    w.bytes.copy_from_slice(w.at, bytes, 0u64, bytes.len)
+    w.at += bytes.len
+    assert w.at <= MESSAGE_MAX
+}
+
+/// A string or an object path.
+pub fn Writer.put_text(mut w: Writer, text: str) {
+    w.put_text_of(std.bytes.of_str(text).view_of())
+}
+
+/// The same from bytes that are known to be text.
+pub fn Writer.put_text_of(mut w: Writer, text: [u8]) {
+    assert text.len < MESSAGE_MAX
+    w.put32(text.len.to_u32())
+    w.put_bytes(text)
+    w.put8(0u8)
+    assert w.at <= MESSAGE_MAX
+}
+
+pub fn Writer.put_signature(mut w: Writer, text: str) {
+    assert text.len() > 0u64
+    assert text.len() < 256u64
+    w.put8(text.len().to_u8())
+    w.put_bytes(std.bytes.of_str(text).view_of())
+    w.put8(0u8)
+}
+
+/// An open array: where its size goes, and where its contents start.
+@derive(Copy)
+pub struct Array { size_at: u64, from: u64 }
+
+/// `to` is the alignment of the elements. It counts even for an empty array.
+pub fn Writer.open(mut w: Writer, to: u64) -> Array {
+    w.put32(0u32)
+    let size_at = if w.full { 0u64 } else { w.at - 4u64 }
+    w.align(to)
+    assert size_at <= w.at
+    Array { size_at: size_at, from: w.at }
+}
+
+pub fn Writer.close(mut w: Writer, a: Array) {
+    if w.full { return }
+    assert a.from <= w.at
+    assert a.size_at + 4u64 <= a.from
+    w.set32(a.size_at, (w.at - a.from).to_u32())
+}
+
+priv fn Writer.set32(mut w: Writer, at: u64, value: u32) {
+    assert at + 4u64 <= w.at
+    assert w.at <= MESSAGE_MAX
+    for i in 0u32..4u32 {
+        w.bytes[at + i.to_u64()] = ((value >> (i * 8u32)) & 255u32).to_u8()
+    }
+}
+
+/// A key and a text value, as in `a{sv}`.
+pub fn Writer.entry_text(mut w: Writer, key: str, signature: str, value: str) {
+    assert signature == "s" || signature == "o"
+    w.entry(key, signature)
+    w.put_text(value)
+    assert w.at >= w.start
+}
+
+/// A key, and the type of the value that follows.
+pub fn Writer.entry(mut w: Writer, key: str, signature: str) {
+    w.align(8u64)
+    w.put_text(key)
+    w.put_signature(signature)
+    assert w.at >= w.start
+}
+
+pub fn Writer.field_text(mut w: Writer, code: u8, signature: str, text: str) {
+    assert code >= FIELD_PATH
+    assert code <= FIELD_SIGNATURE
+    w.align(8u64)
+    w.put8(code)
+    w.put_signature(signature)
+    if code == FIELD_SIGNATURE { w.put_signature(text) } else { w.put_text(text) }
+}
+
+pub fn Writer.field_number(mut w: Writer, code: u8, value: u32) {
+    assert code == FIELD_REPLY_TO
+    w.align(8u64)
+    w.put8(code)
+    w.put_signature("u")
+    w.put32(value)
+    assert value > 0u32
+}
+
+/// Starts a message. The header fields follow, then `begin_body`.
+pub fn Writer.begin(mut w: Writer, kind: u8, flags: u8) -> Array {
+    assert kind >= CALL && kind <= SIGNAL
+    w.start = w.at
+    w.full = false
+    // Numbers count up from 1 and never become 0.
+    w.serial = if w.serial >= 0xFFFF_FFF0u32 { 1u32 } else { w.serial + 1u32 }
+    w.put8(108u8)
+    w.put8(kind)
+    w.put8(flags)
+    w.put8(1u8)
+    w.put32(0u32)
+    w.put32(w.serial)
+    assert w.serial > 0u32
+    w.open(8u64)
+}
+
+pub fn Writer.begin_body(mut w: Writer, fields: Array, signature: str) {
+    if signature.len() > 0u64 { w.field_text(FIELD_SIGNATURE, "g", signature) }
+    w.close(fields)
+    w.align(8u64)
+    w.body = w.at
+    assert w.body >= w.start
+    assert w.full || (w.body - w.start) % 8u64 == 0u64
+}
+
+/// Finishes the message. Gives its number, or none if it did not fit.
+pub fn Writer.end(mut w: Writer) -> Option<u32> {
+    if w.full {
+        w.at = w.start
+        w.full = false
+        return .None
+    }
+    assert w.body >= w.start + HEAD_SIZE
+    w.set32(w.start + 4u64, (w.at - w.body).to_u32())
+    w.start = w.at
+    assert w.serial > 0u32
+    .Some(w.serial)
+}
+
+/// Starts a call or a signal.
+pub fn Writer.message(
+    mut w: Writer, kind: u8, flags: u8, target: Target, member: str, signature: str,
+) {
+    assert kind == CALL || kind == SIGNAL
+    assert target.path.starts_with("/")
+    let fields = w.begin(kind, flags)
+    w.field_text(FIELD_PATH, "o", target.path)
+    w.field_text(FIELD_INTERFACE, "s", target.interface)
+    w.field_text(FIELD_MEMBER, "s", member)
+    if target.to.len() > 0u64 { w.field_text(FIELD_TO, "s", target.to) }
+    w.begin_body(fields, signature)
+}
+
+/// Is everything on its way?
+pub fn Writer.is_empty(w: Writer) -> bool {
+    assert w.sent <= w.at
+    assert w.at <= MESSAGE_MAX
+    w.sent == w.at
+}

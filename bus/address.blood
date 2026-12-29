@@ -1,0 +1,53 @@
+/// Where the session bus is. Standard form: `unix:path=/run/user/1000/bus,guid=...`, several
+/// of them separated by semicolons.
+namespace bus
+
+const ADDRESS_MAX: u64 = 4_096u64
+
+/// The value of a hex digit.
+priv fn digit(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 { return .Some(c - 48u8) }
+    let low = c | 32u8
+    if low >= 97u8 && low <= 102u8 { .Some(low - 87u8) } else { .None }
+}
+
+/// Undoes the `%2F` form.
+priv fn unescape(text: str) -> Option<str> {
+    assert text.len() <= ADDRESS_MAX
+    let plain = ""
+    let at: u64 = 0u64
+    while at < text.len() {
+        let c = text.byte(at)
+        if c != 37u8 {
+            std.text.push_byte(mut plain, c)
+            at += 1u64
+            continue
+        }
+        if at + 2u64 >= text.len() { return .None }
+        let .Some(high) = digit(text.byte(at + 1u64)) else { return .None }
+        let .Some(low) = digit(text.byte(at + 2u64)) else { return .None }
+        std.text.push_byte(mut plain, high * 16u8 + low)
+        at += 3u64
+    }
+    assert plain.len() <= text.len()
+    .Some(plain)
+}
+
+/// The first local socket in the list. A leading "@" stands for a name without a file.
+pub fn socket_of(list: str) -> Option<str> {
+    if list.len() > ADDRESS_MAX { return .None }
+    assert host.NAME_SIZE_MAX < ADDRESS_MAX
+    for one in list.split(";") {
+        if !one.starts_with("unix:") { continue }
+        let rest = one[5u64..one.len()].clone()
+        for part in rest.split(",") {
+            let name = if part.starts_with("path=") { "" }
+                else if part.starts_with("abstract=") { "@" } else { continue }
+            let from: u64 = if name.len() == 0u64 { 5u64 } else { 9u64 }
+            let .Some(value) = unescape(part[from..part.len()]) else { continue }
+            let whole = "${name}${value}"
+            if value.len() > 1u64 && whole.len() <= host.NAME_SIZE_MAX { return .Some(whole) }
+        }
+    }
+    .None
+}

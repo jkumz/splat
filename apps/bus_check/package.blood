@@ -1,0 +1,10 @@
+/// Joins a bus and echoes what it hears, for tests.
+Package {
+    name: "bus_check"
+    entry: "bus_check.main"
+    deps: [
+        Dep { name: "bus", caps: [], allow_ffi: true },
+        Dep { name: "host", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

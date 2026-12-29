@@ -1,0 +1,7 @@
+/// A small D-Bus client: login, calls, replies and signals, with one buffer each way.
+Package {
+    name: "bus"
+    caps: []
+    deps: [Dep { name: "host", caps: [], allow_ffi: true }]
+    ffi: Ffi {}
+}
