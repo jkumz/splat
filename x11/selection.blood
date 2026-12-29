@@ -1,0 +1,254 @@
+/// Selections, the X11 word for the clipboard and similar things that one program owns, and the
+/// window properties that carry their contents.
+namespace x11
+
+const OP_CHANGE_WINDOW: u8 = 2u8
+const OP_DELETE_PROPERTY: u8 = 19u8
+const OP_SET_OWNER: u8 = 22u8
+const OP_GET_OWNER: u8 = 23u8
+const OP_CONVERT: u8 = 24u8
+const OP_SEND_EVENT: u8 = 25u8
+const OP_GRAB_SERVER: u8 = 36u8
+const OP_UNGRAB_SERVER: u8 = 37u8
+
+const NAME_OWN: u32 = 64u32
+const EVENTS_OWN: u32 = 0x40_0000u32
+/// Property changes and the end of the window.
+const EVENTS_OTHER: u32 = 0x42_0000u32
+
+pub const ATOM_ATOM: u32 = 4u32
+pub const ATOM_INTEGER: u32 = 19u32
+pub const ATOM_STRING: u32 = 31u32
+/// The most one property change here may carry.
+pub const PROPERTY_SIZE_MAX: u64 = 65_536u64
+
+/// Makes the hidden window that owns our selections.
+pub fn Connection.make_own(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
+    assert c.own == 0u32
+    assert c.resource != 0u32
+    c.own = c.resource + NAME_OWN
+    c.start(OP_CREATE_WINDOW, 0u8, 40u64)
+    c.arg32(4u64, c.own)
+    c.arg32(8u64, c.root)
+    c.arg16(16u64, 1i64)
+    c.arg16(18u64, 1i64)
+    // A window that only takes input needs no pixels.
+    c.arg16(22u64, 2i64)
+    c.arg32(28u64, 0x0A00u32)
+    c.arg32(32u64, 1u32)
+    c.arg32(36u64, EVENTS_OWN)
+    x11.Wire.send(c.out[0u64..40u64])?
+}
+
+/// The server's time now, always later than the last answer. Owning a selection needs it.
+pub fn Connection.time(mut c: Connection) -> u32 needs { x11.Wire } fails { x11.Error } {
+    assert c.own != 0u32
+    let before = c.stamp
+    let empty: [u8; 0] = []
+    // The clock counts milliseconds, so a few tries always reach the next one.
+    for _ in 0u64..1_000u64 {
+        c.set_property(c.own, ATOM_STRING, ATOM_STRING, 8u8, empty)?
+        c.sync()?
+        if c.stamp != before { return c.stamp }
+    }
+    assert c.stamp == before
+    fail x11.Error.Broken
+}
+
+/// Replaces a property. `bits` is the size of one element: 8 or 32.
+pub fn Connection.set_property(
+    mut c: Connection, window: u32, name: u32, kind: u32, bits: u8, bytes: [u8],
+) needs { x11.Wire } fails { x11.Error } {
+    assert bits == 8u8 || bits == 32u8 && bytes.len % 4u64 == 0u64
+    assert bytes.len <= PROPERTY_SIZE_MAX
+    let padded = (bytes.len + 3u64) / 4u64 * 4u64
+    c.start(OP_CHANGE_PROPERTY, 0u8, 24u64)
+    c.arg16(2u64, ((24u64 + padded) / 4u64).to_i64())
+    c.arg32(4u64, window)
+    c.arg32(8u64, name)
+    c.arg32(12u64, kind)
+    c.out[16u64] = bits
+    c.arg32(20u64, (bytes.len / (bits / 8u8).to_u64()).to_u32())
+    x11.Wire.send(c.out[0u64..24u64])?
+    if bytes.len > 0u64 { x11.Wire.send(bytes)? }
+    let zeros: [u8; 4] = [0u8; 4]
+    if padded > bytes.len { x11.Wire.send(zeros[0u64..padded - bytes.len])? }
+}
+
+/// What a property holds: its type, the size of its elements in bits, and all its bytes, of
+/// which `size` are now in `in`.
+@derive(Copy)
+pub struct Property { pub kind: u32, pub bits: u8, pub size: u64, pub more: u64 }
+
+/// Reads up to `size_max` bytes of a property from `at` into `in`. `kind` 0 means that there is
+/// no such property. With `take` it is deleted once its end was read.
+pub fn Connection.get_property(
+    mut c: Connection, window: u32, name: u32, at: u64, size_max: u64, take: bool,
+) -> Property needs { x11.Wire } fails { x11.Error } {
+    assert size_max <= BUFFER_SIZE && size_max % 4u64 == 0u64
+    assert at % 4u64 == 0u64
+    c.start(OP_GET_PROPERTY, if take { 1u8 } else { 0u8 }, 24u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, name)
+    c.arg32(16u64, (at / 4u64).to_u32())
+    c.arg32(20u64, (size_max / 4u64).to_u32())
+    x11.Wire.send(c.out[0u64..24u64])?
+    c.reply(BUFFER_SIZE)?
+    let bits = c.head[1u64]
+    let size = get32(c.head, 16u64).to_u64() * (bits / 8u8).to_u64()
+    if size > c.left || size > size_max { fail x11.Error.Broken }
+    let p = Property {
+        kind: get32(c.head, 8u64), bits: bits, size: size,
+        more: get32(c.head, 12u64).to_u64(),
+    }
+    c.take(c.left)?
+    p
+}
+
+pub fn Connection.delete_property(mut c: Connection, window: u32, name: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert name != 0u32
+    c.start(OP_DELETE_PROPERTY, 0u8, 12u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, name)
+    x11.Wire.send(c.out[0u64..12u64])?
+}
+
+/// Tries to own a selection from `time` on. Ask `owner` afterwards if it worked.
+pub fn Connection.own_selection(mut c: Connection, selection: u32, time: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert c.own != 0u32
+    assert selection != 0u32
+    c.start(OP_SET_OWNER, 0u8, 16u64)
+    c.arg32(4u64, c.own)
+    c.arg32(8u64, selection)
+    c.arg32(12u64, time)
+    x11.Wire.send(c.out[0u64..16u64])?
+}
+
+/// The window that owns a selection, or 0.
+pub fn Connection.owner(mut c: Connection, selection: u32) -> u32
+    needs { x11.Wire } fails { x11.Error } {
+    assert selection != 0u32
+    c.start(OP_GET_OWNER, 0u8, 8u64)
+    c.arg32(4u64, selection)
+    x11.Wire.send(c.out[0u64..8u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    assert c.left == 0u64
+    get32(c.head, 8u64)
+}
+
+/// Takes a selection that nobody owns and that serves as a lock. The server frees it when this
+/// connection ends, however that happens. Setting an owner always succeeds, so other programs
+/// must be held off between looking and taking.
+pub fn Connection.lock_selection(mut c: Connection, selection: u32) -> bool
+    needs { x11.Wire } fails { x11.Error } {
+    let time = c.time()?
+    c.start(OP_GRAB_SERVER, 0u8, 4u64)
+    x11.Wire.send(c.out[0u64..4u64])?
+    let free = c.owner(selection)? == 0u32
+    if free { c.own_selection(selection, time)? }
+    c.start(OP_UNGRAB_SERVER, 0u8, 4u64)
+    x11.Wire.send(c.out[0u64..4u64])?
+    let ours = c.owner(selection)? == c.own
+    assert !ours || free
+    ours
+}
+
+/// Asks the owner of a selection to put its contents, as `target`, into a property of ours.
+pub fn Connection.convert(
+    mut c: Connection, selection: u32, target: u32, property: u32, time: u32,
+) needs { x11.Wire } fails { x11.Error } {
+    assert c.own != 0u32
+    assert property != 0u32
+    c.start(OP_CONVERT, 0u8, 24u64)
+    c.arg32(4u64, c.own)
+    c.arg32(8u64, selection)
+    c.arg32(12u64, target)
+    c.arg32(16u64, property)
+    c.arg32(20u64, time)
+    x11.Wire.send(c.out[0u64..24u64])?
+}
+
+/// Starts or stops hearing about the properties and the end of another program's window.
+pub fn Connection.watch(mut c: Connection, window: u32, on: bool)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert window != c.own
+    c.start(OP_CHANGE_WINDOW, 0u8, 16u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, 0x0800u32)
+    c.arg32(12u64, if on { EVENTS_OTHER } else { 0u32 })
+    x11.Wire.send(c.out[0u64..16u64])?
+}
+
+/// Another program asks for a selection.
+@derive(Copy)
+pub struct Request {
+    pub time: u32
+    pub window: u32
+    pub selection: u32
+    pub target: u32
+    /// 0 when an old program left it out. It then expects the property named like the target.
+    pub property: u32
+}
+
+/// Tells the asking program where its answer is. Property 0 means refused.
+pub fn Connection.answer(mut c: Connection, r: Request, property: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert r.window != 0u32
+    c.start(OP_SEND_EVENT, 0u8, 44u64)
+    c.arg32(4u64, r.window)
+    c.out[12u64] = 31u8
+    c.arg32(16u64, r.time)
+    c.arg32(20u64, r.window)
+    c.arg32(24u64, r.selection)
+    c.arg32(28u64, r.target)
+    c.arg32(32u64, property)
+    x11.Wire.send(c.out[0u64..44u64])?
+    assert c.left == 0u64
+}
+
+/// What happened to selections and properties, from the event in `head`.
+@derive(Copy)
+pub enum Change {
+    Asked(Request)
+    /// Another program owns the selection now.
+    Lost { selection: u32, time: u32 }
+    /// A property was deleted, after the server had handled our request number `sequence`.
+    Deleted { window: u32, name: u32, sequence: u32 }
+    /// A property has new contents.
+    Written { window: u32, name: u32 }
+    /// An answer to `convert`. Property 0 means refused.
+    Arrived { target: u32, property: u32 }
+    Gone { window: u32 }
+    /// A request failed because of the window, or other object, with this number.
+    Failed { code: u8, number: u32 }
+    None
+}
+
+pub fn Connection.change(c: Connection) -> Change {
+    let h = c.head
+    assert h.len == 32u64
+    assert c.left == 0u64
+    match h[0u64] & 127u8 {
+        0u8 => Change.Failed { code: h[1u64], number: get32(h, 4u64) },
+        17u8 => Change.Gone { window: get32(h, 8u64) },
+        28u8 => {
+            let window = get32(h, 4u64)
+            let name = get32(h, 8u64)
+            if h[16u64] == 1u8 {
+                Change.Deleted { window: window, name: name, sequence: get16(h, 2u64) }
+            } else { Change.Written { window: window, name: name } }
+        }
+        29u8 => Change.Lost { selection: get32(h, 12u64), time: get32(h, 4u64) },
+        30u8 => Change.Asked(Request {
+            time: get32(h, 4u64), window: get32(h, 12u64), selection: get32(h, 16u64),
+            target: get32(h, 20u64), property: get32(h, 24u64),
+        }),
+        31u8 => Change.Arrived { target: get32(h, 16u64), property: get32(h, 20u64) },
+        _ => Change.None,
+    }
+}

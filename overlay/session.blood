@@ -47,6 +47,7 @@ pub enum Step {
     Stay
     Accept
     Save
+    Copy
     Cancel
     /// Edits, for the program to pass on to the `Editor`.
     Begin
@@ -206,9 +207,8 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
     }
     for i in 0u64..17u64 {
         let b = ALL[i]
-        // Copying comes with the resident program.
-        if b == Button.Copy { continue }
-        if b == Button.Save && s.can_accept || b == Button.Accept && !s.can_accept { continue }
+        let own_output = b == Button.Save || b == Button.Copy
+        if own_output && s.can_accept || b == Button.Accept && !s.can_accept { continue }
         s.buttons[s.button_count] = b
         s.button_count += 1u64
     }
@@ -601,6 +601,7 @@ priv fn Session.push(mut s: Session, b: Button) -> Step {
         .Undo => Step.Undo,
         .Redo => Step.Redo,
         .Save => if s.can_accept { Step.Stay } else { Step.Save },
+        .Copy => if s.can_accept { Step.Stay } else { Step.Copy },
         .Accept => if s.can_accept { Step.Accept } else { Step.Stay },
         .Exit => Step.Cancel,
         _ => Step.Stay,
@@ -757,6 +758,7 @@ priv fn Session.on_command(mut s: Session, letter: u8, shift_held: bool) -> Step
             if s.hasty { Step.Accept } else { Step.Stay }
         }
         113u8 => Step.Cancel,
+        99u8 => s.push(Button.Copy),
         115u8 => s.push(Button.Save),
         122u8 => if shift_held { Step.Redo } else { Step.Undo },
         _ => Step.Stay,

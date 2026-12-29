@@ -54,7 +54,7 @@ pub struct Selector {
 
 /// What the user decided.
 @derive(Copy, Eq)
-pub enum Verdict { Open, Cancel, Accept, Save }
+pub enum Verdict { Open, Cancel, Accept, Save, Copy }
 
 /// Moves the desktop out of the shared file, from its end, giving the file's memory back on the
 /// way. So the picture is never in memory twice.
@@ -108,7 +108,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     assert o.gui
     let everything = Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
-        raw: false, delay_ms: 0u64, crop: .None, help: false, font: "",
+        raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
     }
     let (plan, file) = take(mut link, everything)?
     defer { try { std.os.close(move file)? } catch { _ => () } }
@@ -316,6 +316,7 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
     match step {
         .Accept => return Verdict.Accept,
         .Save => return Verdict.Save,
+        .Copy => return Verdict.Copy,
         .Cancel => return Verdict.Cancel,
         .Begin => {
             let .Some(tool) = s.session.look.tool else { assert false }

@@ -48,6 +48,9 @@ pub struct Connection {
     pub resource: u32
     /// The name of the newest shared segment.
     priv segment: u32
+    /// A window of ours without a picture, and the server's time when its property last changed.
+    pub own: u32
+    pub stamp: u32
 }
 
 pub fn Connection.new() -> Connection {
@@ -67,6 +70,8 @@ pub fn Connection.new() -> Connection {
         desktop: raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 },
         resource: 0u32,
         segment: 0u32,
+        own: 0u32,
+        stamp: 0u32,
     }
 }
 
@@ -204,6 +209,7 @@ pub fn Connection.reply(mut c: Connection, size_max: u64) needs { x11.Wire } fai
             // An earlier request without a reply may fail late. Its sender looks here for it.
             if !ours {
                 c.late = LateError { code: c.head[1u64], sequence: get16(c.head, 2u64) }
+                c.keep_event()
                 continue
             }
             fail x11.Error.Refused { code: c.head[1u64], request: c.head[10u64] }
@@ -226,6 +232,10 @@ pub fn Connection.reply(mut c: Connection, size_max: u64) needs { x11.Wire } fai
 priv fn Connection.keep_event(mut c: Connection) {
     assert c.queue_count <= QUEUE_MAX
     assert c.queue_first < QUEUE_MAX
+    // Only a change of a property of ours, not a deletion.
+    if (c.head[0u64] & 127u8) == 28u8 && c.head[16u64] == 0u8 {
+        if get32(c.head, 4u64) == c.own { c.stamp = get32(c.head, 12u64) }
+    }
     if c.queue_count == QUEUE_MAX {
         c.queue_first = (c.queue_first + 1u64) % QUEUE_MAX
         c.queue_count -= 1u64
@@ -234,6 +244,9 @@ priv fn Connection.keep_event(mut c: Connection) {
     for i in 0u64..HEAD_SIZE { c.queue[at + i] = c.head[i] }
     c.queue_count += 1u64
 }
+
+/// Events that were read already. Waiting for the socket would miss them.
+pub fn Connection.has_event(c: Connection) -> bool { c.queue_count > 0u64 }
 
 /// Puts the next event into `head`. Gives false if none came within `wait_ms`.
 pub fn Connection.read_event(mut c: Connection, wait_ms: u64) -> bool

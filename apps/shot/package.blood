@@ -3,6 +3,8 @@ Package {
     name: "shot"
     entry: "shot.main"
     deps: [
+        Dep { name: "clip", caps: [], allow_ffi: true },
+        Dep { name: "host", caps: [], allow_ffi: true },
         Dep { name: "core", caps: [] },
         Dep { name: "overlay", caps: [] },
         Dep { name: "png", caps: [] },

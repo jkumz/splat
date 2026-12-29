@@ -1,5 +1,6 @@
 /// Every package of the tool. Blood's own `image` package is used only for its PNG row filter.
 Workspace {
     toolchain: "0.0.26"
-    members: ["png", "raster", "store", "core", "outline", "typeset", "overlay", "x11", "apps/*"]
+    members: ["png", "raster", "store", "core", "outline", "typeset", "overlay", "x11", "host", "clip",
+        "apps/*"]
 }

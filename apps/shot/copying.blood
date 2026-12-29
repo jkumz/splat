@@ -1,0 +1,228 @@
+/// Putting the picture on the clipboard: the capture makes an encrypted file, and a program that
+/// stays takes it over. That is the resident, or else a small copy of ourselves (`shot hold`).
+namespace shot
+
+const ANSWER_MS: u64 = 2_000u64
+/// A holder must first start and log in.
+const HOLDER_MS: u64 = 10_000u64
+/// Where a holder finds the socket to whoever started it.
+const HOLDER_SOCKET: i32 = 3i32
+const ENVIRONMENT_MAX: u64 = 4_194_304u64
+
+/// Compressed bytes go into encrypted pages. The writer is shared because a layer cannot own
+/// state that changes.
+layer SealedSink(to: std.sync.Shared<std.sync.Mutex<clip.Writer>>): png.Sink
+    needs { store.Disk } {
+    fn write(bytes: [u8]) fails { png.Error } {
+        let failed = false
+        std.sync.Shared.with_mutex<clip.Writer, ()>(to, |mut w: clip.Writer| {
+            w.add(bytes) catch { _ => { failed = true } }
+        })
+        if failed { fail png.Error.Sink }
+    }
+}
+
+/// A new nameless file on a real disk if there is one. In memory the picture would cost its
+/// full size.
+pub fn open_private() -> std.os.Fd
+    needs { host.Sys, std.os.Libc, std.sys.Env, std.sys.Random } fails { std.os.Errno } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "${home}/.cache"
+    let last = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let places: [str; 2] = [cache, "/var/tmp"]
+    for i in 0u64..2u64 {
+        if !places[i].starts_with("/") || places[i].len() > 1_024u64 { continue }
+        let file = store.open_scratch(places[i]) catch { _ => continue }
+        if !host.is_in_memory(file.borrow().raw_fd()) { return move file }
+        try { std.os.close(move file)? } catch { _ => () }
+    }
+    assert last.len() > 0u64
+    let file = store.open_scratch(last)?
+    assert file.borrow().raw_fd() >= 0i32
+    file
+}
+
+/// Copies the edited picture. Says if a program that stays has it now.
+pub fn copy_edited(s: Selector) -> bool
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn, x11.Kernel } {
+    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    defer { std.sync.Shared.release_mutex(move writer) }
+    let good = true
+    provide { store.Disk.File(fd) } {
+        provide { SealedSink(writer) } { encode_edited(s) catch { _ => { good = false } } }
+    }
+    assert key.len() == store.KEY_SIZE
+    good && finish_copy(writer, fd, key.view_of())
+}
+
+/// The same for a picture without annotations.
+pub fn copy_picture(plan: Plan, picture: std.os.BorrowedFd) -> bool
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn, x11.Kernel } {
+    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    defer { std.sync.Shared.release_mutex(move writer) }
+    let good = true
+    provide { store.Disk.File(fd) } {
+        provide { SealedSink(writer) } { encode(plan, picture) catch { _ => { good = false } } }
+    }
+    assert key.len() == store.KEY_SIZE
+    good && finish_copy(writer, fd, key.view_of())
+}
+
+priv fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip.Writer>>)
+    needs { std.os.Libc, std.sys.Env, std.sys.Random, host.Sys } fails { std.os.Errno } {
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    assert key.len() == store.KEY_SIZE
+    let file = open_private()?
+    let writer = std.sync.Shared.new_mutex<clip.Writer>(clip.Writer.new(key.view_of()))
+    assert file.borrow().raw_fd() >= 0i32
+    (move file, key, move writer)
+}
+
+priv fn finish_copy(
+    writer: view std.sync.Shared<std.sync.Mutex<clip.Writer>>, file: i32, key: [u8],
+) -> bool
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, host.Sys, host.Spawn,
+        x11.Kernel } {
+    let size: u64 = 0u64
+    provide { store.Disk.File(file) } {
+        std.sync.Shared.with_mutex<clip.Writer, ()>(writer, |mut w: clip.Writer| {
+            size = w.finish() catch { _ => 0u64 }
+        })
+    }
+    if size == 0u64 { return false }
+    assert key.len == store.KEY_SIZE
+    assert size <= clip.PICTURE_SIZE_MAX
+    let mail = host.Mail.new()
+    let resident = find_resident() catch { _ => -1i32 }
+    if resident >= 0i32 {
+        let taken = clip.send_picture(mut mail, resident, file, size, key)
+        host.close(resident)
+        if taken { return true }
+    }
+    start_holder(mut mail, file, size, key) catch { _ => false }
+}
+
+/// Connects to the resident of this display.
+pub fn find_resident() -> i32
+    needs { std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Fs, host.Sys }
+    fails { Failure, x11.Error, std.os.Errno } {
+    let (address, socket) = connect()?
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    let name = ""
+    let c = x11.Connection.new()
+    provide { x11.Wire.Socket(socket.borrow().raw_fd()) } {
+        login(mut c, address)?
+        let atom = c.atom("_SHOT_RESIDENT")?
+        let window = c.owner(atom)?
+        if window == 0u32 { fail Failure.NoServer }
+        let p = c.get_property(window, atom, 0u64, 128u64, false)?
+        if p.bits != 8u8 || p.more > 0u64 || p.size < 2u64 { fail Failure.NoServer }
+        if p.size > host.NAME_SIZE_MAX { fail Failure.NoServer }
+        for i in 0u64..p.size {
+            let letter = c.in[i]
+            if letter < 33u8 || letter > 126u8 { fail Failure.NoServer }
+            std.text.push_byte(mut name, letter)
+        }
+    }
+    // Only an abstract name can be ours.
+    if name.byte(0u64) != 64u8 { fail Failure.NoServer }
+    let resident = host.connect_to(name, true, ANSWER_MS)?
+    if host.is_from(resident, user()) { return resident }
+    host.close(resident)
+    fail Failure.NoServer
+}
+
+pub fn user() -> u32 {
+    let id = std.os.current_euid()
+    assert id is .Some(_)
+    id ?? 0u32
+}
+
+/// The variables this program was started with.
+pub fn environment() -> Vec<u8> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded("/proc/self/environ", ENVIRONMENT_MAX) catch {
+        _ => return []
+    }
+    assert data.len() <= ENVIRONMENT_MAX
+    let copy = std.Vec.filled<u8>(data.len(), 0u8)
+    copy.copy_from_slice(0u64, data.view_of(), 0u64, data.len())
+    copy
+}
+
+/// Starts a program that only keeps the clipboard, and passes the picture on.
+pub fn start_holder(mut mail: host.Mail, file: i32, size: u64, key: [u8]) -> bool
+    needs { std.os.Libc, std.sys.Fs, host.Sys, host.Spawn } fails { std.os.Errno } {
+    let (ours, theirs) = host.pair(HOLDER_MS)?
+    defer { host.close(ours) }
+    let words: [str; 1] = ["hold"]
+    let program = host.Program.new(words, environment())
+    // The holder must not end up with number 3 being something else.
+    program.detach(theirs)
+    let child = program.start() catch {
+        std.os.Errno { code } => {
+            host.close(theirs)
+            fail std.os.Errno { code: code }
+        }
+    }
+    assert child > 1i32
+    // Closed here, so that a holder that dies shows as the end of the connection.
+    host.close(theirs)
+    clip.send_picture(mut mail, ours, file, size, key)
+}
+
+/// The holder: takes one picture, and ends when it lost the clipboard.
+pub fn hold() -> u8
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        host.Sys, x11.Kernel } {
+    let failed = false
+    hold_until_lost() catch { _ => { failed = true } }
+    assert EXIT_FAILED != 0u8
+    if failed { EXIT_FAILED } else { 0u8 }
+}
+
+priv fn hold_until_lost()
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Clock, x11.Kernel,
+        host.Sys } fails { Failure, x11.Error, std.os.Errno } {
+    host.limit(HOLDER_SOCKET, HOLDER_MS)?
+    let (address, socket) = connect()?
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    let c = x11.Connection.new()
+    provide { x11.Wire.Socket(socket.borrow().raw_fd()) } {
+        login(mut c, address)?
+        c.make_own()?
+        let owner = clip.Owner.new(mut c)?
+        let mail = host.Mail.new()
+        let parcel = mail.receive(HOLDER_SOCKET, true)?
+        let taken = if clip.read_note(mail, parcel) is .Some(note) && parcel.file >= 0i32 {
+            clip.take_picture(
+                mut mail, HOLDER_SOCKET, note, parcel.file, mut owner, mut c,
+            )?
+        } else { false }
+        host.close(HOLDER_SOCKET)
+        assert taken == owner.owns()
+        while owner.owns() || owner.is_busy() {
+            serve(mut c, mut owner, if owner.is_busy() { 1_000u64 } else { 3_600_000u64 })?
+        }
+    }
+}
+
+/// Waits for an event, handles it and all that follow, then drops readers that stopped.
+pub fn serve(mut c: x11.Connection, mut owner: clip.Owner, wait_ms: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys, std.sys.Clock } fails { x11.Error } {
+    assert c.left == 0u64
+    let more = c.read_event(wait_ms)?
+    let now = std.perf.now_ns() / 1_000_000u64
+    for _ in 0u64..1_024u64 {
+        if !more { break }
+        let _ = owner.on(mut c, c.change(), now)?
+        more = c.read_event(0u64)?
+    }
+    owner.tick(mut c, now)?
+    assert c.left == 0u64
+}

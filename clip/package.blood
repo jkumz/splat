@@ -1,0 +1,11 @@
+/// Owns the X11 clipboard and serves one PNG from an encrypted file.
+Package {
+    name: "clip"
+    caps: []
+    deps: [
+        Dep { name: "host", caps: [], allow_ffi: true },
+        Dep { name: "store", caps: [] },
+        Dep { name: "x11", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

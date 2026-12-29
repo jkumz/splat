@@ -1,0 +1,142 @@
+/// What a capture tells the resident, over one packet, and how the resident answers.
+///
+/// Packet: "SHOT", version, kind, text size (4 bytes each), picture size (8), key (32), text.
+/// Numbers are little-endian. The answer is one byte.
+namespace clip
+
+const HEAD_SIZE: u64 = 56u64
+const VERSION: u32 = 1u32
+pub const TEXT_SIZE_MAX: u64 = 1_024u64
+const ANSWER_YES: u8 = 89u8
+const ANSWER_NO: u8 = 78u8
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Own the clipboard with the picture in the file.
+    Picture
+    /// Tell the user where a picture was saved.
+    Saved
+    /// Tell the user what went wrong.
+    Failed
+}
+
+@derive(Copy)
+pub struct Note { pub kind: Kind, pub size: u64, pub text_size: u64 }
+
+priv fn number_of(kind: Kind) -> u32 {
+    let number = match kind { .Picture => 1u32, .Saved => 2u32, .Failed => 3u32 }
+    assert number > 0u32
+    assert number < 4u32
+    number
+}
+
+priv fn put_head(mut m: host.Mail, kind: Kind, text_size: u64, size: u64) {
+    assert text_size <= TEXT_SIZE_MAX
+    assert size <= PICTURE_SIZE_MAX
+    let head = m.bytes.slice_mut(0u64, HEAD_SIZE)
+    std.slice.fill(mut head, 0u8)
+    let magic = b"SHOT"
+    for i in 0u64..4u64 { head[i] = magic[i] }
+    x11.put32(mut head, 4u64, VERSION)
+    x11.put32(mut head, 8u64, number_of(kind))
+    x11.put32(mut head, 12u64, text_size.to_u32())
+    x11.put32(mut head, 16u64, size.to_u32())
+}
+
+/// Sends a picture and says if the other side now owns the clipboard with it.
+pub fn send_picture(mut m: host.Mail, socket: i32, file: i32, size: u64, key: [u8]) -> bool
+    needs { host.Sys, std.os.Libc } {
+    assert key.len == store.KEY_SIZE
+    assert size > 0u64
+    put_head(mut m, Kind.Picture, 0u64, size)
+    m.bytes.copy_from_slice(24u64, key, 0u64, key.len)
+    m.send(socket, HEAD_SIZE, file) catch { _ => return false }
+    wipe(mut m)
+    let answer = m.receive(socket, true) catch { _ => return false }
+    if answer.file >= 0i32 { host.close(answer.file) }
+    answer.size == 1u64 && m.bytes[0u64] == ANSWER_YES
+}
+
+/// Sends words for the user. Nobody has to hear them, so there is no answer.
+pub fn send_text(mut m: host.Mail, socket: i32, kind: Kind, text: str) needs { host.Sys } {
+    assert kind != Kind.Picture
+    let size = std.num.min(text.len(), TEXT_SIZE_MAX)
+    // Never cut through a letter.
+    while size < text.len() && size > 0u64 && (text.byte(size) & 0xC0u8) == 0x80u8 {
+        size -= 1u64
+    }
+    put_head(mut m, kind, size, 0u64)
+    for i in 0u64..size { m.bytes[HEAD_SIZE + i] = text.byte(i) }
+    m.send(socket, HEAD_SIZE + size, -1i32) catch { _ => () }
+    assert size <= TEXT_SIZE_MAX
+}
+
+/// Checks a packet. Everything about it may be wrong, so nothing is assumed.
+pub fn read_note(m: host.Mail, parcel: host.Parcel) -> Option<Note> {
+    assert parcel.size <= host.PACKET_MAX
+    if parcel.size < HEAD_SIZE { return .None }
+    let head = m.bytes[0u64..HEAD_SIZE]
+    assert head.len == HEAD_SIZE
+    if !std.bytes.eq(head[0u64..4u64], b"SHOT") || x11.get32(head, 4u64) != VERSION {
+        return .None
+    }
+    let text_size = x11.get32(head, 12u64).to_u64()
+    let size = x11.get32(head, 16u64).to_u64()
+    if text_size > TEXT_SIZE_MAX || parcel.size != HEAD_SIZE + text_size { return .None }
+    if x11.get32(head, 20u64) != 0u32 { return .None }
+    let kind = match x11.get32(head, 8u64) {
+        1u32 => Kind.Picture,
+        2u32 => Kind.Saved,
+        3u32 => Kind.Failed,
+        _ => return .None,
+    }
+    let picture = kind == Kind.Picture
+    if picture != (parcel.file >= 0i32) { return .None }
+    if picture && (size == 0u64 || size > PICTURE_SIZE_MAX || text_size > 0u64) { return .None }
+    .Some(Note { kind: kind, size: size, text_size: text_size })
+}
+
+/// The text of a note, where `receive` put it.
+pub fn text_of(m: host.Mail, note: Note) -> [u8] {
+    assert note.text_size <= TEXT_SIZE_MAX
+    assert note.kind != Kind.Picture
+    m.bytes[HEAD_SIZE..HEAD_SIZE + note.text_size]
+}
+
+/// Takes the picture that came with a packet, and answers. Closes the file if it is no good.
+pub fn take_picture(
+    mut m: host.Mail, socket: i32, note: Note, file: i32, mut o: Owner, mut c: x11.Connection,
+) -> bool needs { host.Sys, x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert note.kind == Kind.Picture
+    assert file >= 0i32
+    let key: [u8; 32] = [0u8; 32]
+    let copied = std.slice.copy_bytes(mut key, m.bytes[24u64..HEAD_SIZE])
+    assert copied == store.KEY_SIZE
+    wipe(mut m)
+    let good = is_regular(file, stored_size(note.size))
+    if !good { host.close(file) }
+    let done = good && o.offer(mut c, file, note.size, key)?
+    std.mem.volatile_zero(mut key)
+    m.bytes[0u64] = if done { ANSWER_YES } else { ANSWER_NO }
+    // If the capture has gone the picture still counts: the user asked for it.
+    m.send(socket, 1u64, -1i32) catch { _ => () }
+    done
+}
+
+/// An ordinary file of the expected size. Reading a pipe or a device could block for ever.
+priv fn is_regular(file: i32, size: u64) -> bool needs { std.os.Libc } {
+    assert file >= 0i32
+    assert size > 0u64
+    let about = std.sys.zero_stat()
+    let _ = std.os.Libc.fstat(file, mut about) catch { _ => return false }
+    let regular = (std.sys.stat_mode(about) & 0xF000u16) == 0x8000u16
+    regular && std.sys.stat_size(about) == size.to_i64()
+}
+
+/// Removes the key from the packet buffer.
+priv fn wipe(mut m: host.Mail) {
+    let key = m.bytes.slice_mut(24u64, HEAD_SIZE)
+    assert key.len == store.KEY_SIZE
+    std.mem.volatile_zero(mut key)
+    assert m.bytes[24u64] == 0u8
+}

@@ -181,7 +181,7 @@ def check_modes():
     equal(load(raw), crop(desktop, (mx + 50, my + 60, mx + 150, my + 100)), "-s -r")
     p = start()
     second = subprocess.run([shot, "gui"], stderr=subprocess.PIPE, timeout=15)
-    assert second.returncode == 1 and b"holds" in second.stderr, second
+    assert second.returncode == 3 and b"open already" in second.stderr, second
     p.kill()
     p.wait()
     wait_for(x.grab, "the input is still held after a crash")

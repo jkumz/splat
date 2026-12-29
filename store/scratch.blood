@@ -116,6 +116,14 @@ pub fn Sealer.forget(mut s: Sealer) {
     assert s.key.is_wiped()
 }
 
+/// Starts again with another key and file.
+pub fn Sealer.restart(mut s: Sealer, key: [u8]) {
+    assert key.len == KEY_SIZE
+    s.key.init_in_place(key) catch { _ => assert false }
+    s.writes = 0u64
+    assert !s.key.is_wiped()
+}
+
 pub fn Sealer.memory_bytes(s: Sealer) -> u64 { s.sealed.len() + PAGE_SIZE }
 
 /// Writes `page` as page number `number`. The number is authenticated, so pages cannot swap.

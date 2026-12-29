@@ -3,17 +3,23 @@ namespace shot
 const EXIT_FAILED: u8 = 1u8
 const EXIT_USAGE: u8 = 1u8
 const EXIT_CANCELLED: u8 = 2u8
+/// Another selector is open on this display.
+const EXIT_OPEN: u8 = 3u8
+/// Making a file or a copy may take this long. Then something hangs.
+const WRITE_SECONDS: u32 = 60u32
 /// The area is not on the screen any more.
 const BAD_MATCH: u8 = 8u8
 const AUTHORITY_SIZE_MAX: u64 = 1u64 << 20u64
 
 /// What goes wrong outside the packages.
-pub enum Failure { NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled }
+pub enum Failure {
+    NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled, Open, NotCopied
+}
 
 pub struct Plan { pub area: raster.Rect, pub monitors: [raster.Rect; 16], pub count: u64 }
 
 /// Logs in with the user's cookie, if there is one.
-priv fn login(mut c: x11.Connection, address: x11.Address)
+pub fn login(mut c: x11.Connection, address: x11.Address)
     needs { x11.Wire, std.sys.Env, std.sys.Fs } fails { x11.Error } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("XAUTHORITY") ?? "${home}/.Xauthority"
@@ -94,13 +100,16 @@ pub fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut
     }
 }
 
-priv fn encode(plan: Plan, picture: std.os.BorrowedFd, mut encoder: png.Encoder,
-    mut from: Vec<u8>, mut to: Vec<u8>)
+/// Compresses the captured area.
+pub fn encode(plan: Plan, picture: std.os.BorrowedFd)
     needs { png.Sink, std.os.Libc } fails { png.Error, std.os.Errno } {
     let width = (plan.area.right - plan.area.left).to_u64()
     let size = width * 4u64
     assert width > 0u64
-    assert size <= from.len()
+    assert size % 4u64 == 0u64
+    let encoder = png.Encoder.new(width)
+    let from = std.Vec.filled<u8>(size, 0u8)
+    let to = std.Vec.filled<u8>(size, 0u8)
     encoder.begin(width, (plan.area.bottom - plan.area.top).to_u64(), png.Colour.Rgb)?
     for y in plan.area.top..plan.area.bottom {
         read_row(picture, plan, y, mut from.slice_mut(0u64, size), mut to.slice_mut(0u64, size))?
@@ -141,16 +150,10 @@ pub fn take(mut c: x11.Connection, o: Options) -> (Plan, std.os.Fd)
 }
 
 priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
-    needs { std.os.Libc, std.os.FdAtSys } fails { png.Error, std.os.Errno } {
-    let width = (plan.area.right - plan.area.left).to_u64()
-    assert width > 0u64
+    needs { std.os.Libc } fails { png.Error, std.os.Errno } {
+    assert !plan.area.is_empty()
     assert target >= 0i32
-    let encoder = png.Encoder.new(width)
-    let from = std.Vec.filled<u8>(width * 4u64, 0u8)
-    let to = std.Vec.filled<u8>(width * 4u64, 0u8)
-    provide { png.Sink.File(target) } {
-        encode(plan, picture, mut encoder, mut from, mut to)?
-    }
+    provide { png.Sink.File(target) } { encode(plan, picture)? }
 }
 
 priv fn new_target(o: Options) -> Target
@@ -191,25 +194,37 @@ priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
     close_target(move target, failed)?
 }
 
-/// Writes the selected part of the edited picture.
-priv fn write_edited(s: Selector, target: i32) needs { std.os.Libc } fails { png.Error } {
+/// Compresses the selected part of the edited picture.
+pub fn encode_edited(s: Selector) needs { png.Sink } fails { png.Error } {
     let area = s.result()
     let width = (area.right - area.left).to_u64()
     assert width > 0u64
-    assert target >= 0i32
     let encoder = png.Encoder.new(width)
     let row = std.Vec.filled<u8>(width * 4u64, 0u8)
-    provide { png.Sink.File(target) } {
-        encoder.begin(width, (area.bottom - area.top).to_u64(), png.Colour.Rgb)?
-        for y in area.top.to_u64()..area.bottom.to_u64() {
-            s.editor.canvas.read_span(
-                s.picture.view_of(), area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
-            )
-            encoder.row(row.view_of())?
-        }
-        encoder.finish()?
+    encoder.begin(width, (area.bottom - area.top).to_u64(), png.Colour.Rgb)?
+    for y in area.top.to_u64()..area.bottom.to_u64() {
+        s.editor.canvas.read_span(
+            s.picture.view_of(), area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
+        )
+        encoder.row(row.view_of())?
     }
+    encoder.finish()?
     assert row.len() == width * 4u64
+}
+
+/// Makes a new file with the edited picture and gives its path.
+priv fn save_edited(s: Selector, o: Options) -> str
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock }
+    fails { png.Error, TargetError, std.sys.IoError } {
+    let target = new_target(o)?
+    let failed = false
+    provide { png.Sink.File(target.file.borrow().raw_fd()) } {
+        encode_edited(s) catch { _ => { failed = true } }
+    }
+    let path = close_target(move target, failed)?
+    assert !failed
+    assert path.len() > 0u64
+    path
 }
 
 /// Lets the user select and draw. The connection ends here, which removes the windows.
@@ -230,17 +245,20 @@ priv fn select(o: Options) -> (Selector, Verdict)
         x11.Wire.Socket(socket.borrow().raw_fd()), store.Disk.File(scratch.borrow().raw_fd())
     } {
         login(mut c, address)?
+        c.make_own()?
+        // The server frees this with the connection, so a crash cannot leave it taken.
+        if !c.lock_selection(c.atom("_SHOT_CAPTURE")?)? { fail Failure.Open }
         let s = open_selector(move c, strips.borrow(), o)?
         let verdict = s.run()?
         assert verdict != Verdict.Open
-        x11.stop_alarm()
+        x11.keep_alive(WRITE_SECONDS)
         (move s, verdict)
     }
 }
 
 /// The whole interactive run. Gives what to print.
 priv fn draw(o: Options) -> str
-    needs { std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
@@ -252,22 +270,24 @@ priv fn draw(o: Options) -> str
         std.sys.Stdio.eprintln("allocations=${s.taken_later}")
     }
     if verdict == Verdict.Cancel { fail Failure.Cancelled }
-    if o.raw {
-        write_edited(s, 1i32)?
-        return ""
+    if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
+    let copying = verdict == Verdict.Copy || o.copy
+    let other = o.raw || o.geometry || copying
+    let saving = verdict == Verdict.Save || o.path.len() > 0u64 || !other
+    let path = if saving { save_edited(s, o)? } else { "" }
+    assert saving == (path.len() > 0u64)
+    if copying && !copy_edited(s) {
+        // The drawing must not be lost, whatever is wrong with the clipboard.
+        if !saving { path = save_edited(s, o)? }
+        std.sys.Stdio.eprintln("shot: the picture is in ${path}")
+        fail Failure.NotCopied
     }
-    let wanted = verdict == Verdict.Save || o.path.len() > 0u64 || !o.geometry
-    if !wanted { return s.geometry() }
-    let target = new_target(o)?
-    let failed = false
-    try { write_edited(s, target.file.borrow().raw_fd())? } catch { _ => { failed = true } }
-    let path = close_target(move target, failed)?
-    assert path.len() > 0u64
-    if o.geometry { "${s.geometry()}\n${path}" } else { path }
+    if !o.geometry { return path }
+    if saving { "${s.geometry()}\n${path}" } else { s.geometry() }
 }
 
 /// Opens the socket that DISPLAY names.
-priv fn connect() -> (x11.Address, std.os.Fd)
+pub fn connect() -> (x11.Address, std.os.Fd)
     needs { std.os.Libc, x11.Kernel, std.sys.Env } fails { Failure, std.os.Errno } {
     let .Some(address) = x11.parse_display(std.sys.Env.var("DISPLAY") ?? "") else {
         fail Failure.NoDisplay
@@ -298,7 +318,7 @@ priv fn look(o: Options) -> (Plan, std.os.Fd)
 }
 
 priv fn shoot(o: Options) -> str
-    needs { std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
@@ -309,16 +329,18 @@ priv fn shoot(o: Options) -> str
     let (plan, picture) = look(o)?
     defer { try { std.os.close(move picture)? } catch { _ => () } }
     assert !plan.area.is_empty()
-    if o.raw {
-        write_picture(plan, picture.borrow(), 1i32)?
-        return ""
-    }
-    save(plan, picture.borrow(), o)?
+    x11.keep_alive(WRITE_SECONDS)
+    if o.raw { write_picture(plan, picture.borrow(), 1i32)? }
+    let saving = o.path.len() > 0u64 || !o.raw && !o.copy
+    let path = if saving { save(plan, picture.borrow(), o)? } else { "" }
+    if o.copy && !copy_picture(plan, picture.borrow()) { fail Failure.NotCopied }
+    assert saving == (path.len() > 0u64)
+    path
 }
 
 /// Takes the picture and explains any failure in the user's words. Returns the exit status.
 priv fn run(o: Options) -> u8
-    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { host.Sys, host.Spawn, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random, std.sys.Stdio } {
     assert !o.help
@@ -335,6 +357,11 @@ priv fn run(o: Options) -> u8
             std.sys.Stdio.eprintln("shot: cancelled")
             return EXIT_CANCELLED
         }
+        Failure.Open => {
+            let _ = stop("a selector is open already")
+            return EXIT_OPEN
+        }
+        Failure.NotCopied => return stop("the picture could not be copied"),
         store.Error.NoSpace => return stop("no space left for annotations"),
         store.Error.Disk | store.Error.Corrupt =>
             return stop("the annotations could not be read back"),
@@ -388,7 +415,8 @@ pub fn main() -> u8
         let _ = stop("refusing to write a PNG to a terminal, redirect it or use -p")
         return EXIT_USAGE
     }
-    provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe } {
+    provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
+        if o.hold { return hold() }
         provide { typeset.Hb } { run(o) }
     }
 }

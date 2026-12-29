@@ -1,0 +1,204 @@
+/// Starting our own program again, without taking memory for each start.
+namespace host
+
+pub shareable extern service Spawn {
+    fn posix_spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr actions: [u64],
+        @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
+        = "posix_spawn";
+    fn attributes_init(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_init";
+    fn attributes_flags(@ptr mut a: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags";
+    fn attributes_mask(@ptr mut a: [u64], @ptr set: [u64]) -> i32
+        = "posix_spawnattr_setsigmask";
+    fn attributes_default(@ptr mut a: [u64], @ptr set: [u64]) -> i32
+        = "posix_spawnattr_setsigdefault";
+    fn actions_init(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init";
+    fn actions_dup(@ptr mut a: [u64], from: i32, to: i32) -> i32
+        = "posix_spawn_file_actions_adddup2";
+    fn actions_open(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32
+        = "posix_spawn_file_actions_addopen";
+    fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 = "waitpid";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn signalfd(fd: i32, @ptr set: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd";
+    fn sigprocmask(how: i32, @ptr set: [u64], before: u64) -> i32 = "sigprocmask";
+}
+
+/// glibc's `posix_spawnattr_t` has 336 bytes, `posix_spawn_file_actions_t` 80, `sigset_t` 128.
+const ATTRIBUTE_WORDS: u64 = 42u64
+const ACTION_WORDS: u64 = 10u64
+const SET_WORDS: u64 = 16u64
+/// New session, empty signal mask, all signals to their defaults.
+const FLAGS: i16 = 0x8Ci16
+const WORDS_MAX: u64 = 8u64
+const TEXT_MAX: u64 = 512u64
+
+/// The words and the environment of a program, laid out for the kernel once.
+pub struct Program {
+    priv text: Vec<u8>
+    priv words: Vec<u64>
+    priv environment: Vec<u8>
+    priv variables: Vec<u64>
+    priv attributes: Vec<u64>
+    priv actions: Vec<u64>
+}
+
+priv fn start_of(mut v: Vec<u8>) -> u64 needs { host.Sys } {
+    let zero: [u8; 1] = [0u8]
+    let size = v.len()
+    assert size > 0u64
+    let at = host.Sys.address(mut v.slice_mut(0u64, size), zero, std.ffi.CSize.from_u64(0u64))
+    assert at != 0u64
+    at
+}
+
+/// `words` are the arguments without the program's name. `environment` holds "NAME=value"
+/// texts, each ended by a zero, as in /proc/self/environ.
+pub fn Program.new(words: [str], move environment: Vec<u8>) -> Program
+    needs { host.Sys, host.Spawn } {
+    assert words.len > 0u64 && words.len < WORDS_MAX
+    let p = Program {
+        text: std.Vec.filled<u8>(TEXT_MAX, 0u8), words: std.Vec.filled<u64>(WORDS_MAX + 2u64, 0u64),
+        environment: move environment, variables: [],
+        attributes: std.Vec.filled<u64>(ATTRIBUTE_WORDS, 0u64),
+        actions: std.Vec.filled<u64>(ACTION_WORDS, 0u64),
+    }
+    let base = start_of(mut p.text)
+    let at: u64 = 0u64
+    let name = "shot"
+    for i in 0u64..words.len + 1u64 {
+        let word = if i == 0u64 { name } else { words[i - 1u64] }
+        assert at + word.len() < TEXT_MAX
+        p.words[i] = base + at
+        for k in 0u64..word.len() { p.text[at + k] = word.byte(k) }
+        at += word.len() + 1u64
+    }
+    p.lay_out_environment()
+    p.prepare()
+    p
+}
+
+priv fn Program.lay_out_environment(mut p: Program) needs { host.Sys } {
+    let size = p.environment.len()
+    assert p.variables.len() == 0u64
+    // The last text must end, whatever the caller read.
+    p.environment.push(0u8)
+    let count: u64 = 0u64
+    for i in 0u64..size { if p.environment[i] == 0u8 { count += 1u64 } }
+    p.variables = std.Vec.filled<u64>(count + 2u64, 0u64)
+    let base = start_of(mut p.environment)
+    let start: u64 = 0u64
+    let next: u64 = 0u64
+    for i in 0u64..size + 1u64 {
+        if p.environment[i] != 0u8 { continue }
+        if i > start {
+            p.variables[next] = base + start
+            next += 1u64
+        }
+        start = i + 1u64
+    }
+    assert next < p.variables.len()
+}
+
+priv fn Program.prepare(mut p: Program) needs { host.Spawn } {
+    let empty: [u64; 16] = [0u64; 16]
+    let all: [u64; 16] = [0u64; 16]
+    assert SET_WORDS == all.len
+    // Signals 32 and 33 belong to the C library.
+    all[0u64] = 0xFFFF_FFFE_7FFF_FFFFu64
+    let a = p.attributes.slice_mut(0u64, ATTRIBUTE_WORDS)
+    let wrong = host.Spawn.attributes_init(mut a) | host.Spawn.attributes_flags(mut a, FLAGS)
+        | host.Spawn.attributes_mask(mut a, empty) | host.Spawn.attributes_default(mut a, all)
+    assert wrong == 0i32
+    let b = p.actions.slice_mut(0u64, ACTION_WORDS)
+    let made = host.Spawn.actions_init(mut b)
+    assert made == 0i32
+}
+
+/// The program gets `file` as number 3 and nothing else: its input and outputs lead nowhere, so
+/// that whoever waits for ours to close does not wait for its end.
+pub fn Program.detach(mut p: Program, file: i32) needs { host.Spawn } {
+    assert file > 2i32
+    let a = p.actions.slice_mut(0u64, ACTION_WORDS)
+    let wrong: i32 = 0i32
+    for fd in 0i32..3i32 {
+        wrong |= host.Spawn.actions_open(mut a, fd, c"/dev/null", std.os.O_RDWR, 0u32)
+    }
+    wrong |= host.Spawn.actions_dup(mut a, file, 3i32)
+    assert wrong == 0i32
+}
+
+/// Starts this very program file, even if an upgrade replaced it, so both speak the same
+/// version of our messages.
+pub fn Program.start(mut p: Program) -> i32 needs { host.Spawn } fails { std.os.Errno } {
+    let pid: [i32; 1] = [0i32]
+    assert p.words[0u64] != 0u64
+    let code = host.Spawn.posix_spawn(
+        mut pid, c"/proc/self/exe", p.actions.view_of(), p.attributes.view_of(),
+        p.words.view_of(), p.variables.view_of(),
+    )
+    // Naming the texts after the call keeps them in place while the kernel reads them.
+    assert p.text.len() == TEXT_MAX && p.environment.len() > 0u64
+    if code != 0i32 { fail std.os.Errno { code: code } }
+    assert pid[0u64] > 1i32
+    pid[0u64]
+}
+
+@derive(Copy, Eq)
+pub enum End {
+    Running
+    Stopped
+    /// It ended by itself, with this status.
+    Ended(u8)
+    Killed(u8)
+}
+
+/// What a child is doing. After `Ended` or `Killed` its number is gone and must not be used.
+pub fn look_at(pid: i32) -> End needs { host.Spawn } {
+    assert pid > 1i32
+    let status: [i32; 1] = [0i32]
+    // Do not wait (1), and also report a stop (2).
+    let got = host.Spawn.waitpid(pid, mut status, 3i32)
+    if got == 0i32 { return End.Running }
+    // Only a lost child gives an error, and then there is nothing left to wait for.
+    if got < 0i32 { return End.Killed(0u8) }
+    assert got == pid
+    let word = status[0u64]
+    let signal = (word & 127i32).to_u8()
+    if (word & 255i32) == 127i32 { return End.Stopped }
+    if signal == 0u8 { End.Ended(((word >> 8i32) & 255i32).to_u8()) } else { End.Killed(signal) }
+}
+
+pub const TERMINATE: i32 = 15i32
+pub const KILL: i32 = 9i32
+
+pub fn signal(pid: i32, number: i32) needs { host.Spawn } {
+    assert pid > 1i32
+    assert number == TERMINATE || number == KILL
+    let _ = host.Spawn.kill(pid, number)
+}
+
+/// Turns the signals that end or concern the resident into something `poll` can wait for:
+/// hang-up, interrupt, terminate and child changes.
+pub fn watch_signals() -> i32 needs { host.Spawn } fails { std.os.Errno } {
+    let set: [u64; 16] = [0u64; 16]
+    for number in [1u64, 2u64, 15u64, 17u64] { set[0u64] = set[0u64] | (1u64 << (number - 1u64)) }
+    assert set[0u64] == 0x1_4003u64
+    let done = host.Spawn.sigprocmask(0i32, set, 0u64)
+    assert done == 0i32
+    // Close-on-exec and non-blocking.
+    host.Spawn.signalfd(-1i32, set, 0x8_0800i32)?
+}
+
+/// Reads all waiting signals. Says if one of them asks us to end.
+pub fn asked_to_end(fd: i32) -> bool needs { std.os.Libc } {
+    assert fd >= 0i32
+    let ending = false
+    let info: [u8; 128] = [0u8; 128]
+    // At most four kinds can wait at once.
+    for _ in 0u64..8u64 {
+        let size = std.os.Libc.read(fd, mut info) catch { _ => return ending }
+        if size != 128i64 { return ending }
+        assert info[0u64] > 0u8
+        if info[0u64] != 17u8 { ending = true }
+    }
+    ending
+}

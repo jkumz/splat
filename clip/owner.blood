@@ -1,0 +1,375 @@
+/// The clipboard owner. Programs that paste ask for the picture and get it in pieces, each piece
+/// when they have taken the one before (INCR in ICCCM).
+///
+/// Pictures stay in their files. Only the piece being sent is in memory.
+namespace clip
+
+const PIECE_SIZE: u64 = 65_536u64
+const TRANSFERS: u64 = 8u64
+const PAIRS_MAX: u64 = 8u64
+const STALLED_MS: u64 = 10_000u64
+const NO_FILE: i32 = -1i32
+const FILES: u64 = 2u64
+const NONE: u64 = 0xFFFFu64
+
+@derive(Copy)
+priv struct Names {
+    clipboard: u32
+    targets: u32
+    timestamp: u32
+    multiple: u32
+    save: u32
+    png: u32
+    incr: u32
+    pair: u32
+}
+
+/// A picture's file with the key that opens it.
+priv struct Held { file: i32, size: u64, sealer: store.Sealer }
+
+@derive(Copy)
+priv struct Transfer {
+    /// 0 when this slot is free.
+    window: u32
+    property: u32
+    /// Which of the files.
+    from: u64
+    at: u64
+    /// Our request number of the last piece. Deletions seen before it are old news.
+    sequence: u32
+    touched_ms: u64
+}
+
+pub struct Owner {
+    priv names: Names
+    priv files: [Held; 2]
+    /// Which file the clipboard offers, or `NONE`.
+    priv current: u64
+    /// When we became the owner, by the server's clock.
+    priv since: u32
+    priv transfers: [Transfer; 8]
+    priv piece: Vec<u8>
+}
+
+const FREE: Transfer = Transfer {
+    window: 0u32, property: 0u32, from: 0u64, at: 0u64, sequence: 0u32, touched_ms: 0u64,
+}
+
+priv fn no_picture() -> Held {
+    let key: [u8; 32] = [0u8; 32]
+    assert key.len == store.KEY_SIZE
+    assert NO_FILE < 0i32
+    Held { file: NO_FILE, size: 0u64, sealer: store.Sealer.new(key) }
+}
+
+/// Takes all the memory it will ever use. `make_own` must have been called on the connection.
+pub fn Owner.new(mut c: x11.Connection) -> Owner needs { x11.Wire } fails { x11.Error } {
+    assert c.own != 0u32
+    assert PIECE_SIZE % store.PAGE_SIZE == 0u64
+    let names = Names {
+        clipboard: c.atom("CLIPBOARD")?, targets: c.atom("TARGETS")?,
+        timestamp: c.atom("TIMESTAMP")?, multiple: c.atom("MULTIPLE")?,
+        save: c.atom("SAVE_TARGETS")?, png: c.atom("image/png")?, incr: c.atom("INCR")?,
+        pair: c.atom("ATOM_PAIR")?,
+    }
+    Owner {
+        names: names, files: [no_picture(), no_picture()], current: NONE, since: 0u32,
+        transfers: [FREE; 8], piece: std.Vec.filled<u8>(PIECE_SIZE, 0u8),
+    }
+}
+
+pub fn Owner.owns(o: Owner) -> bool { o.current != NONE }
+
+/// Says if somebody still reads a picture.
+pub fn Owner.is_busy(o: Owner) -> bool {
+    assert o.transfers.len == TRANSFERS
+    assert o.current == NONE || o.current < FILES
+    for i in 0u64..TRANSFERS { if o.transfers[i].window != 0u32 { return true } }
+    false
+}
+
+/// The file and size of the picture on offer, to pass it on.
+pub fn Owner.picture(o: Owner) -> Option<(i32, u64)> {
+    if o.current == NONE { return .None }
+    assert o.current < FILES
+    assert o.files[o.current].file >= 0i32
+    .Some((o.files[o.current].file, o.files[o.current].size))
+}
+
+/// Offers a new picture and takes over `file`. Gives false if it is not what `size` and `key`
+/// say, or if another program took the clipboard in the meantime. The old picture stays on offer
+/// until the display confirms the new one.
+pub fn Owner.offer(mut o: Owner, mut c: x11.Connection, file: i32, size: u64, key: [u8]) -> bool
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert file >= 0i32
+    assert size > 0u64 && size <= PICTURE_SIZE_MAX
+    let slot = if o.current == NONE { 0u64 } else { FILES - 1u64 - o.current }
+    // Readers of the picture before last must give way.
+    for i in 0u64..TRANSFERS {
+        if o.transfers[i].window != 0u32 && o.transfers[i].from == slot { o.end(mut c, i)? }
+    }
+    o.drop_file(slot)
+    o.files[slot].file = file
+    o.files[slot].size = size
+    o.files[slot].sealer.restart(key)
+    if !o.looks_right(slot) {
+        o.drop_file(slot)
+        return false
+    }
+    let time = c.time()?
+    c.own_selection(o.names.clipboard, time)?
+    if c.owner(o.names.clipboard)? != c.own {
+        o.drop_file(slot)
+        o.current = NONE
+        return false
+    }
+    o.current = slot
+    o.since = time
+    o.tidy()
+    true
+}
+
+/// Both ends of the picture can be read, and it starts like a PNG.
+priv fn Owner.looks_right(mut o: Owner, slot: u64) -> bool
+    needs { std.os.Libc, std.os.FdAtSys } {
+    assert slot < FILES
+    let size = o.files[slot].size
+    let last = (size - 1u64) / store.PAGE_SIZE * store.PAGE_SIZE
+    assert last < size
+    let _ = o.read(slot, last, store.PAGE_SIZE) catch { _ => return false }
+    let _ = o.read(slot, 0u64, store.PAGE_SIZE) catch { _ => return false }
+    o.piece[0u64] == 137u8 && o.piece[1u64] == 80u8 && o.piece[2u64] == 78u8
+}
+
+/// Decrypts into `piece` and says how many bytes there belong to the picture.
+priv fn Owner.read(mut o: Owner, slot: u64, at: u64, size_max: u64) -> u64
+    needs { std.os.Libc, std.os.FdAtSys } fails { store.Error } {
+    assert o.files[slot].file >= 0i32
+    assert size_max <= PIECE_SIZE
+    let size = o.files[slot].size
+    provide { store.Disk.File(o.files[slot].file) } {
+        read_pages(mut o.files[slot].sealer, size, at, mut o.piece.slice_mut(0u64, size_max))?
+    }
+}
+
+priv fn Owner.drop_file(mut o: Owner, slot: u64) needs { std.os.Libc } {
+    assert slot < FILES
+    if o.files[slot].file >= 0i32 { host.close(o.files[slot].file) }
+    o.files[slot].file = NO_FILE
+    o.files[slot].size = 0u64
+    o.files[slot].sealer.forget()
+    assert o.files[slot].file < 0i32
+}
+
+/// Closes files that nobody reads and nobody can ask for.
+priv fn Owner.tidy(mut o: Owner) needs { std.os.Libc } {
+    assert o.current == NONE || o.current < FILES
+    for slot in 0u64..FILES {
+        if slot == o.current || o.files[slot].file < 0i32 { continue }
+        let read = false
+        for i in 0u64..TRANSFERS {
+            if o.transfers[i].window != 0u32 && o.transfers[i].from == slot { read = true }
+        }
+        if !read { o.drop_file(slot) }
+    }
+    assert o.current == NONE || o.files[o.current].file >= 0i32
+}
+
+/// Handles what `Connection.change` reported. Says if it was about the clipboard.
+pub fn Owner.on(mut o: Owner, mut c: x11.Connection, change: x11.Change, now_ms: u64) -> bool
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert c.own != 0u32
+    match change {
+        .Asked(r) => {
+            if r.selection != o.names.clipboard { return false }
+            o.on_request(mut c, r, now_ms)?
+        }
+        .Lost { selection, time } => {
+            if selection != o.names.clipboard { return false }
+            // A late report about an ownership that was renewed since.
+            if o.current != NONE && !is_before(time, o.since) { o.current = NONE }
+        }
+        .Deleted { window, name, sequence } => {
+            for i in 0u64..TRANSFERS {
+                let t = o.transfers[i]
+                if t.window != window || t.property != name || window == 0u32 { continue }
+                // 16-bit numbers that wrap: "at or after" is within half the circle.
+                if ((sequence + 0x1_0000u32 - t.sequence) & 0xFFFFu32) < 0x8000u32 {
+                    o.send_next(mut c, i, now_ms)?
+                }
+            }
+        }
+        .Gone { window } => o.forget(window),
+        .Failed { code, number } => {
+            // 3 is BadWindow: the program ended before it told us.
+            if code == 3u8 { o.forget(number) }
+        }
+        _ => return false,
+    }
+    o.tidy()
+    assert o.current == NONE || o.current < FILES
+    true
+}
+
+/// Compares two times of a clock that starts again after 49 days.
+priv fn is_before(a: u32, b: u32) -> bool {
+    let distance = (a.to_u64() + 0x1_0000_0000u64 - b.to_u64()) & 0xFFFF_FFFFu64
+    assert distance <= 0xFFFF_FFFFu64
+    assert a != b || distance == 0u64
+    distance >= 0x8000_0000u64
+}
+
+/// The window is gone, so nothing may be sent to it any more.
+priv fn Owner.forget(mut o: Owner, window: u32) {
+    assert o.transfers.len == TRANSFERS
+    if window == 0u32 { return }
+    for i in 0u64..TRANSFERS { if o.transfers[i].window == window { o.transfers[i] = FREE } }
+    assert window != 0u32
+}
+
+/// Ends a transfer. The last one of a window also ends our interest in it.
+priv fn Owner.end(mut o: Owner, mut c: x11.Connection, index: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    let window = o.transfers[index].window
+    assert window != 0u32
+    o.transfers[index] = FREE
+    for i in 0u64..TRANSFERS { if o.transfers[i].window == window { return } }
+    c.watch(window, false)?
+    assert o.transfers[index].window == 0u32
+}
+
+/// Gives up on programs that stopped reading. They get no end mark, because a cut picture must
+/// not look complete.
+pub fn Owner.tick(mut o: Owner, mut c: x11.Connection, now_ms: u64)
+    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    assert c.own != 0u32
+    for i in 0u64..TRANSFERS {
+        let t = o.transfers[i]
+        if t.window == 0u32 { continue }
+        assert now_ms >= t.touched_ms
+        if now_ms - t.touched_ms >= STALLED_MS { o.end(mut c, i)? }
+    }
+    o.tidy()
+}
+
+priv fn Owner.on_request(mut o: Owner, mut c: x11.Connection, r: x11.Request, now_ms: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert r.selection == o.names.clipboard
+    let property = if r.property == 0u32 { r.target } else { r.property }
+    let late = r.time != 0u32 && is_before(r.time, o.since)
+    if r.window == 0u32 || r.window == c.own { return }
+    let done = false
+    if o.current != NONE && !late {
+        done = if r.target == o.names.multiple {
+            r.property != 0u32 && o.fill_many(mut c, r.window, property, now_ms)?
+        } else { o.fill(mut c, r.window, property, r.target, now_ms)? }
+    }
+    c.answer(r, if done { property } else { 0u32 })?
+    assert c.left == 0u64
+}
+
+/// Puts the contents, as `target`, into a property. Says if it could.
+priv fn Owner.fill(
+    mut o: Owner, mut c: x11.Connection, window: u32, property: u32, target: u32, now_ms: u64,
+) -> bool needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert o.current < FILES
+    assert window != 0u32
+    let words: [u8; 20] = [0u8; 20]
+    if target == o.names.timestamp {
+        x11.put32(mut words, 0u64, o.since)
+        c.set_property(window, property, x11.ATOM_INTEGER, 32u8, words[0u64..4u64])?
+        return true
+    }
+    if target == o.names.targets {
+        x11.put32(mut words, 0u64, o.names.targets)
+        x11.put32(mut words, 4u64, o.names.timestamp)
+        x11.put32(mut words, 8u64, o.names.multiple)
+        x11.put32(mut words, 12u64, o.names.save)
+        x11.put32(mut words, 16u64, o.names.png)
+        c.set_property(window, property, x11.ATOM_ATOM, 32u8, words)?
+        return true
+    }
+    if target != o.names.png { return false }
+    let size = o.files[o.current].size
+    if size > PIECE_SIZE { return o.begin(mut c, window, property, now_ms)? }
+    let got = o.read(o.current, 0u64, PIECE_SIZE) catch { _ => return false }
+    assert got == size
+    c.set_property(window, property, o.names.png, 8u8, o.piece[0u64..got])?
+    true
+}
+
+/// Announces a picture that comes in pieces.
+priv fn Owner.begin(
+    mut o: Owner, mut c: x11.Connection, window: u32, property: u32, now_ms: u64,
+) -> bool needs { x11.Wire } fails { x11.Error } {
+    assert o.current < FILES
+    let slot = NONE
+    for i in 0u64..TRANSFERS {
+        let t = o.transfers[i]
+        // Asking again for the same place replaces the unfinished answer there.
+        if t.window == window && t.property == property {
+            slot = i
+            break
+        }
+        if t.window == 0u32 && slot == NONE { slot = i }
+    }
+    if slot == NONE { return false }
+    // First listen, then write, or the first deletion could be missed.
+    c.watch(window, true)?
+    let size: [u8; 4] = [0u8; 4]
+    x11.put32(mut size, 0u64, o.files[o.current].size.to_u32())
+    c.set_property(window, property, o.names.incr, 32u8, size)?
+    o.transfers[slot] = Transfer {
+        window: window, property: property, from: o.current, at: 0u64, sequence: c.sequence,
+        touched_ms: now_ms,
+    }
+    assert o.transfers[slot].window == window
+    true
+}
+
+/// Sends the next piece. An empty one marks the end.
+priv fn Owner.send_next(mut o: Owner, mut c: x11.Connection, index: u64, now_ms: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    let t = o.transfers[index]
+    let size = o.files[t.from].size
+    assert t.window != 0u32
+    assert t.at <= size
+    let got: u64 = 0u64
+    if t.at < size {
+        got = o.read(t.from, t.at, PIECE_SIZE) catch {
+            _ => {
+                o.end(mut c, index)?
+                return
+            }
+        }
+    }
+    c.set_property(t.window, t.property, o.names.png, 8u8, o.piece[0u64..got])?
+    o.transfers[index].at = t.at + got
+    o.transfers[index].sequence = c.sequence
+    o.transfers[index].touched_ms = now_ms
+    if got == 0u64 { o.end(mut c, index)? }
+}
+
+/// Answers a list of (target, property) pairs, writing 0 over the properties that failed.
+priv fn Owner.fill_many(
+    mut o: Owner, mut c: x11.Connection, window: u32, list: u32, now_ms: u64,
+) -> bool needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert window != 0u32
+    let p = c.get_property(window, list, 0u64, PAIRS_MAX * 8u64, false) catch {
+        x11.Error.Refused { .. } => return false,
+        _ => ?
+    }
+    if p.bits != 32u8 || p.size == 0u64 || p.size % 8u64 != 0u64 || p.more > 0u64 { return false }
+    let pairs: [u8; 64] = [0u8; 64]
+    assert p.size <= pairs.len
+    for i in 0u64..p.size { pairs[i] = c.in[i] }
+    for i in 0u64..p.size / 8u64 {
+        let target = x11.get32(pairs, i * 8u64)
+        let property = x11.get32(pairs, i * 8u64 + 4u64)
+        let done = property != 0u32 && target != o.names.multiple
+            && o.fill(mut c, window, property, target, now_ms)?
+        if !done { x11.put32(mut pairs, i * 8u64 + 4u64, 0u32) }
+    }
+    c.set_property(window, list, o.names.pair, 32u8, pairs[0u64..p.size])?
+    true
+}

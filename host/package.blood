@@ -1,0 +1,9 @@
+/// What the resident needs from Linux: local sockets that carry an open file, children, signals.
+Package {
+    name: "host"
+    ffi: Ffi { symbols: [
+        "socket", "socketpair", "bind", "listen", "connect", "accept4", "getsockopt",
+        "setsockopt", "sendmsg", "recvmsg", "memcpy", "signalfd", "sigprocmask", "posix_spawn",
+        "posix_spawnattr_*", "posix_spawn_file_actions_*", "waitpid", "kill", "fstatfs",
+    ] }
+}

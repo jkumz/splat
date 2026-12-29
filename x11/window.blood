@@ -233,7 +233,8 @@ pub fn Screen.cover(mut s: Screen, mut c: Connection, area: raster.Rect)
     s.count += 1u64
 }
 
-priv fn Connection.atom(mut c: Connection, name: str) -> u32
+/// The number of a name, which the server makes if it is new.
+pub fn Connection.atom(mut c: Connection, name: str) -> u32
     needs { x11.Wire } fails { x11.Error } {
     let size = 8u64 + (name.len() + 3u64) / 4u64 * 4u64
     assert name.len() > 0u64

@@ -1,0 +1,248 @@
+/// Local sockets between our own programs. One packet holds one message and at most one file.
+namespace host
+
+/// 64-bit Linux `struct msghdr`.
+@derive(Copy)
+@repr(C)
+pub struct Header {
+    priv name: u64
+    priv name_size: u32
+    priv pad_a: u32
+    priv parts: u64
+    priv parts_count: u64
+    priv control: u64
+    priv control_size: u64
+    priv flags: i32
+    priv pad_b: i32
+}
+
+pub shareable extern service Sys {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn bind(fd: i32, @ptr address: [u8], size: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn connect(fd: i32, @ptr address: [u8], size: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut both: [i32]) -> i32
+        fails { std.os.Errno } = "socketpair";
+    fn fstatfs(fd: i32, @ptr mut about: [u64]) -> i32 fails { std.os.Errno } = "fstatfs";
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
+    fn accept4(fd: i32, address: u64, size: u64, flags: i32) -> i32 fails { std.os.Errno }
+        = "accept4";
+    fn getsockopt(fd: i32, level: i32, option: i32, @ptr mut value: [u32], @ptr mut size: [u32])
+        -> i32 fails { std.os.Errno } = "getsockopt";
+    fn setsockopt(fd: i32, level: i32, option: i32, @ptr value: [u64], size: u32) -> i32
+        fails { std.os.Errno } = "setsockopt";
+    fn sendmsg(fd: i32, message: Header, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn recvmsg(fd: i32, mut message: Header, flags: i32) -> i64 fails { std.os.Errno }
+        = "recvmsg";
+    /// With size 0 it only gives the address of `to`.
+    fn address(@ptr mut to: [u8], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
+    fn address64(@ptr mut to: [u64], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+const LOCAL: i32 = 1i32
+const PACKETS: i32 = 5i32
+const STREAM: i32 = 1i32
+const CLOSE_ON_EXEC: i32 = 0x8_0000i32
+const DONT_WAIT: i32 = 0x40i32
+const NO_SIGNAL: i32 = 0x4000i32
+const KEEP_CLOSED: i32 = 0x4000_0000i32
+const LEVEL: i32 = 1i32
+const OPTION_PEER: i32 = 17i32
+const OPTION_RECEIVE_TIMEOUT: i32 = 20i32
+const OPTION_SEND_TIMEOUT: i32 = 21i32
+/// The kernel's `sun_path` has 108 bytes. An abstract name starts with a zero.
+pub const NAME_SIZE_MAX: u64 = 100u64
+const ADDRESS_SIZE: u64 = 110u64
+/// Files that one packet may bring before we refuse it. The kernel may deliver more than asked.
+const FILES_MAX: u64 = 8u64
+const NO_FILE: i32 = -1i32
+
+/// Room for the kernel to write lists of parts and files. Taken once, because the kernel gets
+/// its address.
+pub struct Mail {
+    /// Words 0 and 1 are the part list, the rest is control data.
+    priv words: Vec<u64>
+    pub bytes: Vec<u8>
+}
+
+const CONTROL_AT: u64 = 2u64
+const CONTROL_WORDS: u64 = 2u64 + FILES_MAX / 2u64
+pub const PACKET_MAX: u64 = 2_048u64
+
+pub fn Mail.new() -> Mail {
+    assert PACKET_MAX % 8u64 == 0u64
+    assert CONTROL_WORDS == 6u64
+    Mail {
+        words: std.Vec.filled<u64>(CONTROL_AT + CONTROL_WORDS, 0u64),
+        bytes: std.Vec.filled<u8>(PACKET_MAX, 0u8),
+    }
+}
+
+/// `path` starts with "@" for an abstract name, which has no file.
+priv fn address_of(path: str, mut to: [u8]) -> u32 {
+    assert path.len() > 1u64 && path.len() <= NAME_SIZE_MAX
+    assert to.len == ADDRESS_SIZE
+    to[0u64] = LOCAL.to_u8()
+    for i in 0u64..path.len() { to[2u64 + i] = path.byte(i) }
+    if path.byte(0u64) == 64u8 {
+        to[2u64] = 0u8
+        return (2u64 + path.len()).to_u32()
+    }
+    (3u64 + path.len()).to_u32()
+}
+
+/// Waits for new packet connections on an abstract name.
+pub fn listen_at(name: str) -> i32 needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    assert name.byte(0u64) == 64u8
+    let address: [u8; 110] = [0u8; 110]
+    let size = address_of(name, mut address)
+    let fd = host.Sys.socket(LOCAL, PACKETS | CLOSE_ON_EXEC, 0i32)?
+    errdefer { close(fd) }
+    let bound = host.Sys.bind(fd, address, size)?
+    assert bound == 0i32
+    let _ = host.Sys.listen(fd, 8i32)?
+    fd
+}
+
+/// Connects to a name or a path, for packets or for a stream.
+pub fn connect_to(path: str, packets: bool, wait_ms: u64) -> i32
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    let address: [u8; 110] = [0u8; 110]
+    let size = address_of(path, mut address)
+    let kind = if packets { PACKETS } else { STREAM }
+    let fd = host.Sys.socket(LOCAL, kind | CLOSE_ON_EXEC, 0i32)?
+    errdefer { close(fd) }
+    limit(fd, wait_ms)?
+    let done = host.Sys.connect(fd, address, size)?
+    assert done == 0i32
+    fd
+}
+
+/// Two connected packet sockets, one for us and one to give to a child.
+pub fn pair(wait_ms: u64) -> (i32, i32)
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    let both: [i32; 2] = [0i32; 2]
+    let _ = host.Sys.socketpair(LOCAL, PACKETS | CLOSE_ON_EXEC, 0i32, mut both)?
+    assert both[0u64] >= 0i32
+    assert both[1u64] >= 0i32
+    limit(both[0u64], wait_ms)?
+    (both[0u64], both[1u64])
+}
+
+/// Says if a file really lives in memory, as on tmpfs and ramfs.
+pub fn is_in_memory(fd: i32) -> bool needs { host.Sys } {
+    assert fd >= 0i32
+    let about: [u64; 16] = [0u64; 16]
+    let _ = host.Sys.fstatfs(fd, mut about) catch { _ => return false }
+    assert about.len * 8u64 >= 120u64
+    about[0u64] == 0x0102_1994u64 || about[0u64] == 0x8584_58F6u64
+}
+
+/// Bounds how long reading and writing may block.
+pub fn limit(fd: i32, wait_ms: u64) needs { host.Sys } fails { std.os.Errno } {
+    assert wait_ms > 0u64
+    assert wait_ms <= 60_000u64
+    let time: [u64; 2] = [wait_ms / 1_000u64, wait_ms % 1_000u64 * 1_000u64]
+    let _ = host.Sys.setsockopt(fd, LEVEL, OPTION_RECEIVE_TIMEOUT, time, 16u32)?
+    let _ = host.Sys.setsockopt(fd, LEVEL, OPTION_SEND_TIMEOUT, time, 16u32)?
+}
+
+/// The next waiting connection, if it comes from a program of the same user.
+pub fn accept_from(fd: i32, user: u32) -> Option<i32> needs { host.Sys, std.os.Libc } {
+    assert fd >= 0i32
+    let one = host.Sys.accept4(fd, 0u64, 0u64, CLOSE_ON_EXEC) catch { _ => return .None }
+    assert one >= 0i32
+    if is_from(one, user) { return .Some(one) }
+    close(one)
+    .None
+}
+
+/// Says if the other side runs as this user.
+pub fn is_from(fd: i32, user: u32) -> bool needs { host.Sys } {
+    let who: [u32; 3] = [0u32, 0xFFFF_FFFFu32, 0u32]
+    let size: [u32; 1] = [12u32]
+    let _ = host.Sys.getsockopt(fd, LEVEL, OPTION_PEER, mut who, mut size) catch {
+        _ => return false
+    }
+    assert size[0u64] == 12u32
+    assert who.len == 3u64
+    who[1u64] == user
+}
+
+pub fn close(fd: i32) needs { std.os.Libc } {
+    assert fd >= 0i32
+    assert fd < 1_048_576i32
+    // Nothing can be done about a failure, and the number is free in any case.
+    try { std.os.close(std.os.from_raw(fd))? } catch { _ => () }
+}
+
+priv fn none() -> std.ffi.CSize { std.ffi.CSize.from_u64(0u64) }
+
+/// Fills in what a send or receive of `size` bytes needs to point to.
+priv fn Mail.header(mut m: Mail, size: u64, control_size: u64) -> Header needs { host.Sys } {
+    assert size <= PACKET_MAX
+    assert control_size <= CONTROL_WORDS * 8u64
+    let zero: [u8; 1] = [0u8]
+    let bytes = host.Sys.address(mut m.bytes.slice_mut(0u64, PACKET_MAX), zero, none())
+    let count = m.words.len()
+    let words = host.Sys.address64(mut m.words.slice_mut(0u64, count), zero, none())
+    m.words[0u64] = bytes
+    m.words[1u64] = size
+    Header {
+        name: 0u64, name_size: 0u32, pad_a: 0u32, parts: words, parts_count: 1u64,
+        control: words + CONTROL_AT * 8u64, control_size: control_size, flags: 0i32, pad_b: 0i32,
+    }
+}
+
+/// Sends the first `size` bytes as one packet, with an open file if `file` is not negative.
+pub fn Mail.send(mut m: Mail, fd: i32, size: u64, file: i32)
+    needs { host.Sys } fails { std.os.Errno } {
+    assert size > 0u64
+    let with_file = file >= 0i32
+    let header = m.header(size, if with_file { 24u64 } else { 0u64 })
+    // `struct cmsghdr`: length 20, then the level and the type in one word, then the number.
+    m.words[CONTROL_AT] = 20u64
+    m.words[CONTROL_AT + 1u64] = 0x1_0000_0001u64
+    m.words[CONTROL_AT + 2u64] = if with_file { file.to_u64() } else { 0u64 }
+    let sent = host.Sys.sendmsg(fd, header, NO_SIGNAL)?
+    // Naming the buffers after the call keeps them in place while the kernel reads them.
+    assert m.words.len() > 0u64 && m.bytes.len() == PACKET_MAX
+    if sent != size.to_i64() { fail std.os.Errno { code: std.os.EIO } }
+}
+
+/// What a packet brought. `file` is negative without one.
+@derive(Copy)
+pub struct Parcel { pub size: u64, pub file: i32 }
+
+/// Reads one packet into `bytes`. Size 0 means that the other side is gone, or that the packet
+/// was not well formed: too long, or with more than one file. All of its files are closed then.
+pub fn Mail.receive(mut m: Mail, fd: i32, wait: bool) -> Parcel
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    assert fd >= 0i32
+    for i in CONTROL_AT..CONTROL_AT + CONTROL_WORDS { m.words[i] = 0u64 }
+    let header = m.header(PACKET_MAX, CONTROL_WORDS * 8u64)
+    let flags = KEEP_CLOSED | (if wait { 0i32 } else { DONT_WAIT })
+    let size = host.Sys.recvmsg(fd, mut header, flags)?
+    assert m.words.len() > 0u64 && m.bytes.len() == PACKET_MAX
+    // Cut short: bytes (0x20) or files (8).
+    let bad = (header.flags & 0x28i32) != 0i32
+    let file = NO_FILE
+    let files = m.files()
+    for i in 0u64..files {
+        let word = m.words[CONTROL_AT + 2u64 + i / 2u64]
+        let one = ((word >> (32u64 * (i % 2u64))) & 0xFFFF_FFFFu64).to_i32()
+        if bad || files != 1u64 { close(one) } else { file = one }
+    }
+    if bad || files > 1u64 { return Parcel { size: 0u64, file: NO_FILE } }
+    assert size >= 0i64
+    Parcel { size: size.to_u64(), file: file }
+}
+
+/// How many files the kernel put into the control data.
+priv fn Mail.files(m: Mail) -> u64 {
+    let size = m.words[CONTROL_AT]
+    if m.words[CONTROL_AT + 1u64] != 0x1_0000_0001u64 || size < 20u64 { return 0u64 }
+    let count = (size - 16u64) / 4u64
+    assert size <= CONTROL_WORDS * 8u64
+    assert count <= FILES_MAX
+    count
+}

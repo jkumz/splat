@@ -3,14 +3,15 @@ namespace shot
 
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
-usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
-       shot full   [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
-       shot screen [-n NUMBER] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
+usage: shot gui    [-c] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
+       shot full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
+       shot screen [-n NUMBER] [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
-  gui              select, draw, then save or accept
+  gui              select, draw, then copy, save or accept
   full             all monitors in one picture
   screen           one monitor, by default the one under the pointer
   -n, --number N   which monitor, counted from 0
+  -c, --clipboard  copy the picture
   -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output
   -d, --delay MS   wait this many milliseconds first
@@ -20,7 +21,7 @@ usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font F
   --region WxH+X+Y keep only this part of the picture
   -h, --help       show this text
 
-Exit status: 0 done, 1 error, 2 cancelled"
+Exit status: 0 done, 1 error, 2 cancelled, 3 a selector is open already"
 
 const DELAY_MAX: u64 = 3_600_000u64
 const NUMBER_MAX: u64 = 999_999_999u64
@@ -40,6 +41,9 @@ pub struct Options {
     pub crop: Option<Region>
     pub help: bool
     pub font: str
+    pub copy: bool
+    /// Keep a picture on the clipboard. Only this program starts itself this way.
+    pub hold: bool
 }
 
 /// Why the command line was refused, in words for the user.
@@ -87,7 +91,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
         gui: false, geometry: false, hasty: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
-        help: false, font: "",
+        help: false, font: "", copy: false,
+        hold: false,
     }
     if args.len() == 0u64 { fail Usage.Bad("say what to capture: gui, full or screen") }
     let i: u64 = 1u64
@@ -95,6 +100,10 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "full" => { o.whole = true }
         "screen" => { o.whole = false }
         "gui" => { o.gui = true }
+        "hold" => {
+            if args.len() != 1u64 { fail Usage.Bad("hold takes no options") }
+            o.hold = true
+        }
         "-h" | "--help" | "help" => { o.help = true }
         _ => fail Usage.Bad("unknown command '${args[0u64]}', expected gui, full or screen")
     }
@@ -103,6 +112,10 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         i += 1u64
         if name == "-r" || name == "--raw" {
             o.raw = true
+            continue
+        }
+        if name == "-c" || name == "--clipboard" {
+            o.copy = true
             continue
         }
         if name == "-g" || name == "--print-geometry" {
