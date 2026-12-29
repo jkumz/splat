@@ -100,6 +100,34 @@ pub fn Tile.curve(mut t: Tile, a: Point, control: Point, b: Point) {
     }
 }
 
+/// The same with two control points.
+pub fn Tile.cubic(mut t: Tile, a: Point, first: Point, second: Point, b: Point) {
+    assert a.x.is_finite()
+    let near_x = a.x - 2.0 * first.x + second.x
+    let near_y = a.y - 2.0 * first.y + second.y
+    let far_x = first.x - 2.0 * second.x + b.x
+    let far_y = first.y - 2.0 * second.y + b.y
+    let bend = std.f64.max(
+        near_x * near_x + near_y * near_y, far_x * far_x + far_y * far_y,
+    ).sqrt()
+    let steps = std.num.min((0.75 * bend / CURVE_ERROR).sqrt().to_u64() + 1u64, 256u64)
+    assert steps > 0u64
+    let last = a
+    for i in 1u64..steps + 1u64 {
+        let v = i.to_f64() / steps.to_f64()
+        let u = 1.0 - v
+        let (p, q, r, s) = (u * u * u, 3.0 * u * u * v, 3.0 * u * v * v, v * v * v)
+        let next = if i == steps { b } else {
+            Point {
+                x: p * a.x + q * first.x + r * second.x + s * b.x,
+                y: p * a.y + q * first.y + r * second.y + s * b.y,
+            }
+        }
+        t.line(last, next)
+        last = next
+    }
+}
+
 /// Strokes a polyline that arrives one point at a time: a quad per piece, a triangle on the
 /// outer side of each joint. All pieces turn the same way, so overlap adds and never cancels.
 @derive(Copy)

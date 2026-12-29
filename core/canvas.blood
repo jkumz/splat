@@ -249,6 +249,11 @@ priv fn Canvas.paint_rect(mut c: Canvas, mut h: History, m: Mark, area: raster.R
                 m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, TILE_STRIDE,
             )?
         }
+        .Text => {
+            draw_text(
+                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, TILE_STRIDE,
+            )?
+        }
     }
 }
 

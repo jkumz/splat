@@ -214,13 +214,23 @@ pub fn History.add(mut h: History, m: Mark, payload_mark: u64, mut d: Damage) ->
 pub fn History.edit(mut h: History, index: u64, m: Mark, mut d: Damage)
     needs { store.Disk } fails { store.Error } {
     assert index < h.slots()
-    assert m.object > 0u32
     if h.can_redo() { h.drop_redo()? }
+    h.edit_from(index, m, h.pool.length(STREAM_PAYLOAD), mut d)?
+    assert h.can_undo()
+}
+
+/// The same for a version that brings new payload, which starts at `payload_mark`.
+pub fn History.edit_from(
+    mut h: History, index: u64, m: Mark, payload_mark: u64, mut d: Damage,
+) needs { store.Disk } fails { store.Error } {
+    assert !h.can_redo()
+    assert m.object > 0u32
+    assert payload_mark <= h.pool.length(STREAM_PAYLOAD)
     let old = h.slot(index)?
     let versions = h.pool.length(STREAM_VERSIONS)
     let slot = h.slot_for(m, versions)
     try {
-        let _ = h.pool.append(STREAM_VERSIONS, m.encode(h.pool.length(STREAM_PAYLOAD)))?
+        let _ = h.pool.append(STREAM_VERSIONS, m.encode(payload_mark))?
         h.log(Command {
             operation: Operation.Edit, slot: index, other: 0u64, group: h.group,
             old: old.version, new: versions,
@@ -228,6 +238,7 @@ pub fn History.edit(mut h: History, index: u64, m: Mark, mut d: Damage)
     } catch {
         store.Error.NoSpace => {
             h.pool.truncate(STREAM_VERSIONS, versions)
+            h.pool.truncate(STREAM_PAYLOAD, payload_mark)
             fail store.Error.NoSpace
         }
         store.Error.Disk => fail store.Error.Disk

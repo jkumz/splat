@@ -41,6 +41,8 @@ priv fn History.shows_in(
     match m.kind {
         // Its box is filled, and the slot's box, which is the same, was already checked.
         .Pixelate => return true,
+        // Letters are thin, so the whole box of a text takes clicks, as in stock.
+        .Text => return true,
         .Stroke => draw_stroke(
             m, h.scale(), mut h.pool, mut chunk, mut tile, area, mut pixels[0u64..size], stride,
         )?,

@@ -1,0 +1,317 @@
+/// HarfBuzz, opened by hand when text is first typed, so that nobody else pays for it.
+///
+/// This is the only external library on Linux. Every call to it is in this file.
+namespace typeset
+
+@derive(Copy, Eq)
+pub enum Error { NoLibrary, NoFont }
+
+/// Lengths are in 1/2048 of the font size, as in a stored text.
+const EM: i32 = 2_048i32
+/// Words of one outline: a count, then a command word and its points. 256 KiB, touched as used.
+const WORDS_MAX: u64 = 65_536u64
+const RTLD_NOW: i32 = 2i32
+const LEFT_TO_RIGHT: i32 = 4i32
+const RIGHT_TO_LEFT: i32 = 5i32
+
+/// The functions used, in the order of `Library.at`.
+const SYMBOLS: u64 = 25u64
+
+pub extern service Dl {
+    fn open(@ptr name: [u8], flags: i32) -> u64 = "dlopen"
+    fn sym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+}
+
+pub extern service Hb {
+    @indirect fn blob(f: u64, @ptr path: [u8]) -> u64
+    @indirect fn make_face(f: u64, blob: u64, member: u32) -> u64
+    @indirect fn make(f: u64, from: u64) -> u64
+    @indirect fn drop(f: u64, thing: u64)
+    @indirect fn set_scale(f: u64, font: u64, x: i32, y: i32)
+    @indirect fn glyph(f: u64, font: u64, point: u32, @ptr mut to: [u32]) -> i32
+    @indirect fn extents(f: u64, font: u64, @ptr mut to: [i32]) -> i32
+    @indirect fn create(f: u64) -> u64
+    @indirect fn add(f: u64, b: u64, @ptr text: [u8], size: i32, from: u32, count: i32)
+    @indirect fn set_direction(f: u64, b: u64, direction: i32)
+    @indirect fn set_script(f: u64, b: u64, script: u32)
+    @indirect fn shape(f: u64, font: u64, b: u64, features: u64, count: u32)
+    @indirect fn length(f: u64, b: u64) -> u32
+    @indirect fn glyphs(f: u64, b: u64, count: u64) -> u64
+    @indirect fn script(f: u64, unicode: u64, point: u32) -> u32
+    @indirect fn set_point(
+        f: u64, d: u64,
+        call: std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, u64) -> ()>,
+        user: u64, destroy: u64,
+    )
+    @indirect fn set_quad(
+        f: u64, d: u64,
+        call: std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, f32, f32, u64) -> ()>,
+        user: u64, destroy: u64,
+    )
+    @indirect fn set_cubic(
+        f: u64, d: u64,
+        call: std.ffi.CFn<
+            fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, f32, f32, f32, f32, u64) -> ()
+        >,
+        user: u64, destroy: u64,
+    )
+    @indirect fn draw(f: u64, font: u64, glyph: u32, d: u64, @ptr mut data: [u32])
+    @c_symbol("type_move")
+    fn move_call()
+        -> std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, u64) -> ()>
+    @c_symbol("type_line")
+    fn line_call()
+        -> std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, u64) -> ()>
+    @c_symbol("type_quad")
+    fn quad_call()
+        -> std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, f32, f32, u64) -> ()>
+    @c_symbol("type_cubic")
+    fn cubic_call()
+        -> std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, f32, f32, f32, f32, u64) -> ()>
+}
+
+/// Word 0 counts the words in use. When there is no room the count goes to the end, which marks
+/// the outline as unusable.
+priv fn put(data: std.ffi.MutPtr<u32>, word: u32) needs { std.Unsafe } {
+    let count = data.read().to_u64()
+    assert count < WORDS_MAX
+    assert !data.is_null()
+    if count + 1u64 >= WORDS_MAX { return }
+    data.write_at(count + 1u64, word)
+    data.write((count + 1u64).to_u32())
+}
+
+/// Two coordinates as biased 16-bit numbers. Anything out of range marks the outline.
+priv fn put_point(data: std.ffi.MutPtr<u32>, x: f32, y: f32) needs { std.Unsafe } {
+    let far = 32_767.0f32
+    let fine = x >= -far && x <= far && y >= -far && y <= far
+    if !fine {
+        data.write((WORDS_MAX - 1u64).to_u32())
+        return
+    }
+    // HarfBuzz counts upwards, pictures count downwards.
+    let right = (x.to_f64().round() + 32_768.0).to_u32()
+    let down = (32_768.0 - y.to_f64().round()).to_u32()
+    assert right <= 0xFFFFu32
+    assert down <= 0xFFFFu32
+    put(data, right | (down << 16u32))
+}
+
+@c_fn("type_move")
+pub fn on_move(_d: u64, to: std.ffi.MutPtr<u32>, _s: u64, x: f32, y: f32, _u: u64) {
+    provide { std.Unsafe } {
+        put(to, 1u32)
+        put_point(to, x, y)
+    }
+}
+
+@c_fn("type_line")
+pub fn on_line(_d: u64, to: std.ffi.MutPtr<u32>, _s: u64, x: f32, y: f32, _u: u64) {
+    provide { std.Unsafe } {
+        put(to, 2u32)
+        put_point(to, x, y)
+    }
+}
+
+@c_fn("type_quad")
+pub fn on_quad(
+    _d: u64, to: std.ffi.MutPtr<u32>, _s: u64, ax: f32, ay: f32, x: f32, y: f32, _u: u64,
+) {
+    provide { std.Unsafe } {
+        put(to, 3u32)
+        put_point(to, ax, ay)
+        put_point(to, x, y)
+    }
+}
+
+@c_fn("type_cubic")
+pub fn on_cubic(
+    _d: u64, to: std.ffi.MutPtr<u32>, _s: u64, ax: f32, ay: f32, bx: f32, by: f32, x: f32,
+    y: f32, _u: u64,
+) {
+    provide { std.Unsafe } {
+        put(to, 4u32)
+        put_point(to, ax, ay)
+        put_point(to, bx, by)
+        put_point(to, x, y)
+    }
+}
+
+pub struct Library {
+    /// Addresses of the functions, 0 before `open`.
+    priv at: [u64; 25]
+    priv buffer: u64
+    priv unicode: u64
+    priv pen: u64
+    words: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Font {
+    priv blob: u64
+    priv face: u64
+    priv font: u64
+    /// Above and below the baseline, and the space between lines. All zero or more.
+    pub above: i32
+    pub below: i32
+    pub gap: i32
+}
+
+@derive(Copy)
+pub struct Glyph {
+    pub id: u32
+    /// Where its text starts, counted from the text that was shaped.
+    pub cluster: u32
+    pub advance: i32
+    pub x: i32
+    pub y: i32
+}
+
+pub fn Library.new() -> Library {
+    assert SYMBOLS == 25u64
+    assert WORDS_MAX < 1u64 << 32u64
+    Library {
+        at: [0u64; 25], buffer: 0u64, unicode: 0u64, pen: 0u64,
+        words: std.Vec.filled<u32>(WORDS_MAX, 0u32),
+    }
+}
+
+pub fn Library.is_open(l: Library) -> bool {
+    assert l.words.len() == WORDS_MAX
+    l.buffer != 0u64
+}
+
+/// Loads the library. `name` is a file name or a path, ending with a zero byte.
+pub fn Library.open(mut l: Library, name: [u8]) needs { Dl, Hb } fails { Error } {
+    assert !l.is_open()
+    assert name[name.len - 1u64] == 0u8
+    let lib = Dl.open(name, RTLD_NOW)
+    if lib == 0u64 { fail Error.NoLibrary }
+    l.at = [
+        Dl.sym(lib, c"hb_blob_create_from_file"), Dl.sym(lib, c"hb_blob_destroy"),
+        Dl.sym(lib, c"hb_face_create"), Dl.sym(lib, c"hb_face_destroy"),
+        Dl.sym(lib, c"hb_font_create"), Dl.sym(lib, c"hb_font_destroy"),
+        Dl.sym(lib, c"hb_font_set_scale"), Dl.sym(lib, c"hb_font_get_nominal_glyph"),
+        Dl.sym(lib, c"hb_font_get_h_extents"), Dl.sym(lib, c"hb_buffer_create"),
+        Dl.sym(lib, c"hb_buffer_clear_contents"), Dl.sym(lib, c"hb_buffer_add_utf8"),
+        Dl.sym(lib, c"hb_buffer_set_direction"), Dl.sym(lib, c"hb_buffer_set_script"),
+        Dl.sym(lib, c"hb_shape"), Dl.sym(lib, c"hb_buffer_get_length"),
+        Dl.sym(lib, c"hb_buffer_get_glyph_infos"),
+        Dl.sym(lib, c"hb_buffer_get_glyph_positions"),
+        Dl.sym(lib, c"hb_unicode_funcs_get_default"), Dl.sym(lib, c"hb_unicode_script"),
+        Dl.sym(lib, c"hb_draw_funcs_create"), Dl.sym(lib, c"hb_draw_funcs_set_move_to_func"),
+        Dl.sym(lib, c"hb_draw_funcs_set_quadratic_to_func"),
+        Dl.sym(lib, c"hb_draw_funcs_set_cubic_to_func"),
+        // Before version 7 this one has another name and another meaning.
+        Dl.sym(lib, c"hb_font_draw_glyph"),
+    ]
+    for i in 0u64..SYMBOLS { if l.at[i] == 0u64 { fail Error.NoLibrary } }
+    let line = Dl.sym(lib, c"hb_draw_funcs_set_line_to_func")
+    if line == 0u64 { fail Error.NoLibrary }
+    l.unicode = Hb.create(l.at[18u64])
+    l.pen = Hb.create(l.at[20u64])
+    Hb.set_point(l.at[21u64], l.pen, Hb.move_call(), 0u64, 0u64)
+    Hb.set_point(line, l.pen, Hb.line_call(), 0u64, 0u64)
+    Hb.set_quad(l.at[22u64], l.pen, Hb.quad_call(), 0u64, 0u64)
+    Hb.set_cubic(l.at[23u64], l.pen, Hb.cubic_call(), 0u64, 0u64)
+    l.buffer = Hb.create(l.at[9u64])
+    assert l.is_open()
+}
+
+/// Opens a face. The file is mapped, not read. `path` ends with a zero byte.
+pub fn Library.open_font(l: Library, path: [u8], member: u16) -> Font needs { Hb } {
+    assert l.is_open()
+    assert path[path.len - 1u64] == 0u8
+    let sizes: [i32; 12] = [0i32; 12]
+    let blob = Hb.blob(l.at[0u64], path)
+    let face = Hb.make_face(l.at[2u64], blob, member.to_u32())
+    let font = Hb.make(l.at[4u64], face)
+    Hb.set_scale(l.at[6u64], font, EM, EM)
+    assert font != 0u64
+    let known = Hb.extents(l.at[8u64], font, mut sizes)
+    if known == 0i32 { sizes = [0i32; 12] }
+    let most = 8i32 * EM
+    let above = std.num.max(std.num.min(sizes[0u64], most), 0i32)
+    // Below the baseline is negative there.
+    let below = std.num.max(std.num.min(-std.num.max(sizes[1u64], -most), most), 0i32)
+    let empty = above + below == 0i32
+    Font {
+        blob: blob, face: face, font: font, above: if empty { EM } else { above },
+        below: below, gap: std.num.max(std.num.min(sizes[2u64], most), 0i32),
+    }
+}
+
+pub fn Library.close_font(l: Library, f: Font) needs { Hb } {
+    assert l.is_open()
+    assert f.font != 0u64
+    Hb.drop(l.at[5u64], f.font)
+    Hb.drop(l.at[3u64], f.face)
+    Hb.drop(l.at[1u64], f.blob)
+}
+
+/// Whether the font has a picture for a character.
+pub fn Library.has(l: Library, f: Font, point: u32) -> bool needs { Hb } {
+    assert l.is_open()
+    assert f.font != 0u64
+    assert point <= 0x10_FFFFu32
+    let to: [u32; 1] = [0u32]
+    Hb.glyph(l.at[7u64], f.font, point, mut to) != 0i32
+}
+
+/// The ISO 15924 tag of a character's script.
+pub fn Library.script_of(l: Library, point: u32) -> u32 needs { Hb } {
+    assert l.is_open()
+    assert point <= 0x10_FFFFu32
+    Hb.script(l.at[19u64], l.unicode, point)
+}
+
+/// Shapes `text[from..to]`. The rest of `text` only gives context. Gives the number of glyphs,
+/// from left to right.
+pub fn Library.shape(
+    l: Library, f: Font, text: [u8], from: u64, to: u64, script: u32, backwards: bool,
+) -> u64 needs { Hb } {
+    assert from < to
+    assert to <= text.len
+    assert text.len <= core.TEXT_MAX
+    Hb.drop(l.at[10u64], l.buffer)
+    Hb.add(
+        l.at[11u64], l.buffer, text, text.len.to_i32(), from.to_u32(), (to - from).to_i32(),
+    )
+    let direction = if backwards { RIGHT_TO_LEFT } else { LEFT_TO_RIGHT }
+    Hb.set_direction(l.at[12u64], l.buffer, direction)
+    Hb.set_script(l.at[13u64], l.buffer, script)
+    Hb.shape(l.at[14u64], f.font, l.buffer, 0u64, 0u32)
+    Hb.length(l.at[15u64], l.buffer).to_u64()
+}
+
+/// Glyph `index` of the last `shape`.
+pub fn Library.glyph(l: Library, index: u64) -> Glyph needs { Hb, std.Unsafe } {
+    assert l.is_open()
+    assert index < Hb.length(l.at[15u64], l.buffer).to_u64()
+    let what: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(
+        Hb.glyphs(l.at[16u64], l.buffer, 0u64),
+    )
+    let place: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(
+        Hb.glyphs(l.at[17u64], l.buffer, 0u64),
+    )
+    assert !what.is_null()
+    assert !place.is_null()
+    // Both kinds of record have five 4-byte fields.
+    let at = index * 5u64
+    Glyph {
+        id: what.read_at(at), cluster: what.read_at(at + 2u64), advance: place.read_at(at),
+        x: place.read_at(at + 2u64), y: place.read_at(at + 3u64),
+    }
+}
+
+/// Puts a glyph's outline into `words` and gives how many are used, or none if it is too large.
+pub fn Library.draw(mut l: Library, f: Font, glyph: u32) -> Option<u64> needs { Hb } {
+    assert l.is_open()
+    assert l.words.len() == WORDS_MAX
+    l.words[0u64] = 0u32
+    let to = l.words.slice_mut(0u64, WORDS_MAX)
+    Hb.draw(l.at[24u64], f.font, glyph, l.pen, mut to)
+    let used = l.words[0u64].to_u64()
+    assert used < WORDS_MAX
+    if used + 1u64 >= WORDS_MAX { .None } else { .Some(used) }
+}

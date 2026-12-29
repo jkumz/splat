@@ -1,0 +1,533 @@
+/// Places typed text: chooses fonts, orders both directions, shapes, and builds the stored form.
+namespace typeset
+
+/// Fonts open at a time. A text that needs more shows the missing-character box for the rest.
+const FONTS_MAX: u64 = 8u64
+/// Characters known to be in no font, so that a key press does not search all fonts again.
+const MISSING_MAX: u64 = 64u64
+const COMMON: u32 = 0x5A79_7979u32
+const INHERITED: u32 = 0x5A69_6E68u32
+const TEXT_MAX: u64 = core.TEXT_MAX
+/// Coordinates of outlines are stored as 16-bit numbers around this one.
+const BIAS: i32 = 32_768i32
+const GLYPHS_MAX: u64 = 4u64 * TEXT_MAX
+/// What is left for outlines when everything else in a record is at its largest.
+const OUTLINES_MAX: u64 = core.TEXT_RECORD_MAX - core.TEXT_HEADER - TEXT_MAX
+    - GLYPHS_MAX * core.TEXT_GLYPH
+
+@derive(Copy)
+priv struct Open { priv font: Font, priv face: u32, priv used: bool }
+
+/// One user-perceived character of the line being placed.
+@derive(Copy)
+priv struct Cell { priv at: u16, priv font: u8, priv script: u32 }
+
+/// Where the caret stands before a byte, in text units from the top left corner.
+@derive(Copy)
+pub struct Caret { pub x: i32, pub line: u32 }
+
+@derive(Copy)
+priv struct Placed { priv x: i32, priv y: i32, priv font: u8, priv id: u32, priv outline: u32 }
+
+pub struct Typesetter {
+    priv library: Library
+    priv catalog: Catalog
+    priv fonts: [Open; 8]
+    priv font_count: u64
+    priv missing: [u32; 64]
+    priv missing_next: u64
+    priv cells: Vec<Cell>
+    priv levels: Vec<u8>
+    priv runs: Vec<ui.tokens.BidiRun>
+    priv glyphs: Vec<Placed>
+    priv outlines: Vec<u8>
+    /// The stored form of the last text.
+    pub record: Vec<u8>
+    pub carets: Vec<Caret>
+    /// Top of each line, and one more for the bottom of the last.
+    pub tops: Vec<i32>
+    /// The box of the lines and everything that is painted outside of it.
+    pub width: i32
+    pub height: i32
+    pub left: i32
+    pub top: i32
+    priv bottom: i32
+    /// Some glyphs were left out because the record is full.
+    pub cut: bool
+}
+
+const NO_FONT: Font = Font {
+    blob: 0u64, face: 0u64, font: 0u64, above: 0i32, below: 0i32, gap: 0i32,
+}
+
+/// Takes all memory. Most of it is touched only when text is typed.
+pub fn Typesetter.new(move family: str) -> Typesetter {
+    assert GLYPHS_MAX > TEXT_MAX
+    assert TEXT_MAX < 65_536u64
+    Typesetter {
+        library: Library.new(), catalog: Catalog.new(move family),
+        fonts: [Open { font: NO_FONT, face: 0u32, used: false }; 8], font_count: 0u64,
+        missing: [0u32; 64], missing_next: 0u64,
+        cells: std.Vec.with_capacity<Cell>(TEXT_MAX),
+        levels: std.Vec.with_capacity<u8>(TEXT_MAX),
+        runs: std.Vec.with_capacity<ui.tokens.BidiRun>(TEXT_MAX),
+        glyphs: std.Vec.with_capacity<Placed>(GLYPHS_MAX),
+        outlines: std.Vec.with_capacity<u8>(core.TEXT_RECORD_MAX),
+        record: std.Vec.with_capacity<u8>(core.TEXT_RECORD_MAX),
+        carets: std.Vec.with_capacity<Caret>(TEXT_MAX + 1u64),
+        tops: std.Vec.with_capacity<i32>(TEXT_MAX + 2u64),
+        width: 0i32, height: 0i32, left: 0i32, top: 0i32, bottom: 0i32,
+        cut: false,
+    }
+}
+
+pub fn Typesetter.faces(t: Typesetter) -> u64 { t.catalog.count() }
+
+/// Path, place in its file, and rank of a face, for tests.
+pub fn Typesetter.face(t: Typesetter, index: u64) -> (str, u16, u32) fails { std.Malformed } {
+    assert index < t.faces()
+    let f = t.catalog.face(index)
+    let path = t.catalog.path_of(f)
+    assert path.len > 1u64
+    (std.bytes.to_str(path[0u64..path.len - 1u64])?, f.member, f.rank)
+}
+
+pub fn Typesetter.is_ready(t: Typesetter) -> bool { t.font_count > 0u64 }
+
+/// Opens HarfBuzz and finds the fonts.
+pub fn Typesetter.start(mut t: Typesetter)
+    needs { Dl, Hb, std.Unsafe, std.sys.Env, std.os.Libc, std.os.FdAtSys } fails { Error } {
+    assert !t.is_ready()
+    if !t.library.is_open() {
+        // Systems without a library folder, such as NixOS, name the file.
+        if std.sys.Env.var("SHOT_HARFBUZZ") is .Some(path) {
+            t.library.open(std.bytes.of_str("${path}\0").view_of())?
+        } else { t.library.open(b"libharfbuzz.so.0\0")? }
+    }
+    if t.catalog.count() == 0u64 {
+        find_folders(mut t.catalog)
+        t.catalog.scan()
+    }
+    if t.catalog.count() == 0u64 { fail Error.NoFont }
+    let _ = t.open_face(0u32)
+    assert t.is_ready()
+}
+
+priv fn find_folders(mut c: Catalog) needs { std.sys.Env, std.os.Libc, std.os.FdAtSys } {
+    // Copies of three variables, made once.
+    let home = std.bytes.of_str(std.sys.Env.var("HOME") ?? "")
+    let data = std.bytes.of_str(std.sys.Env.var("XDG_DATA_HOME") ?? "")
+    let none: [u8] = ""
+    assert none.len == 0u64
+    if data.len() > 0u64 { c.add_folder(data.view_of(), b"/fonts") }
+    else if home.len() > 0u64 {
+        c.add_folder(home.view_of(), b"/.local/share/fonts")
+    }
+    if home.len() > 0u64 { c.add_folder(home.view_of(), b"/.fonts") }
+    c.add_folder(b"/usr/local/share/fonts", none)
+    c.add_folder(b"/usr/share/fonts", none)
+    let shared = std.bytes.of_str(std.sys.Env.var("XDG_DATA_DIRS") ?? "")
+    let at: u64 = 0u64
+    while at < shared.len() {
+        let end = std.bytes.find_byte(shared.view_of(), at, shared.len(), 58u8)
+        c.add_folder(shared[at..end], b"/fonts")
+        at = end + 1u64
+    }
+    c.read_config(b"/etc/fonts/fonts.conf", home.view_of())
+    c.read_config_folder(b"/etc/fonts/conf.d", home.view_of())
+    assert at >= shared.len()
+}
+
+/// Opens a face from the list in a free place, or in that of a font this text does not use.
+priv fn Typesetter.open_face(mut t: Typesetter, face: u32) -> Option<u8> needs { Hb, std.Unsafe } {
+    assert face.to_u64() < t.catalog.count()
+    let place = t.font_count
+    if place == FONTS_MAX {
+        // The first font is the main one and always stays.
+        for i in 1u64..FONTS_MAX { if !t.fonts[i].used { place = i } }
+        if place == FONTS_MAX { return .None }
+        t.library.close_font(t.fonts[place].font)
+    } else { t.font_count += 1u64 }
+    let f = t.catalog.face(face.to_u64())
+    let font = t.library.open_font(t.catalog.path_of(f), f.member)
+    t.fonts[place] = Open { font: font, face: face, used: false }
+    assert t.font_count <= FONTS_MAX
+    .Some(place.to_u8())
+}
+
+/// Characters that never need a picture: joiners, direction marks, variation selectors.
+priv fn is_unseen(point: u32) -> bool {
+    assert point <= 0x10_FFFFu32
+    point < 32u32 || point >= 0x7Fu32 && point < 0xA0u32 || point == 0xADu32
+        || point >= 0x200Bu32 && point <= 0x200Fu32
+        || point >= 0x2028u32 && point <= 0x202Eu32
+        || point >= 0x2060u32 && point <= 0x206Fu32
+        || point >= 0xFE00u32 && point <= 0xFE0Fu32 || point == 0xFEFFu32
+        || point >= 0xE_0000u32 && point <= 0xE_0FFFu32
+}
+
+/// Whether a font has everything a character needs, accents included.
+priv fn Typesetter.covers(t: Typesetter, font: Font, text: [u8]) -> bool needs { Hb, std.Unsafe } {
+    assert text.len > 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        let (point, size) = point_at(text, at)
+        assert size > 0u64
+        if !is_unseen(point) && !t.library.has(font, point) { return false }
+        at += size
+    }
+    true
+}
+
+/// Typed text is checked when it comes in, so a broken one cannot reach this.
+priv fn point_at(text: [u8], at: u64) -> (u32, u64) {
+    assert at < text.len
+    let d = std.bytes.decode_utf8_at(text, at) catch { _ => assert false }
+    assert d.len > 0u64
+    let point: u32 = d.c
+    (point, d.len)
+}
+
+/// The font for one user-perceived character. Font 0 also stands for "none has it".
+priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std.Unsafe } {
+    assert t.is_ready()
+    for i in 0u64..t.font_count {
+        if t.covers(t.fonts[i].font, text) {
+            t.fonts[i].used = true
+            return i.to_u8()
+        }
+    }
+    let (first, _) = point_at(text, 0u64)
+    for i in 0u64..MISSING_MAX { if t.missing[i] == first { return 0u8 } }
+    for i in 0u64..t.catalog.count() {
+        let f = t.catalog.face(i)
+        let font = t.library.open_font(t.catalog.path_of(f), f.member)
+        let fits = t.covers(font, text)
+        t.library.close_font(font)
+        if !fits { continue }
+        let .Some(place) = t.open_face(i.to_u32()) else { return 0u8 }
+        t.fonts[place.to_u64()].used = true
+        return place
+    }
+    t.missing[t.missing_next] = first
+    t.missing_next = (t.missing_next + 1u64) % MISSING_MAX
+    assert t.missing_next < MISSING_MAX
+    0u8
+}
+
+/// Places a whole text and builds its record. The text is valid UTF-8 without control
+/// characters other than the line feed.
+pub fn Typesetter.set(mut t: Typesetter, text: [u8]) needs { Hb, std.Unsafe } {
+    assert t.is_ready()
+    assert text.len <= TEXT_MAX
+    for i in 0u64..FONTS_MAX { t.fonts[i].used = false }
+    t.glyphs.clear()
+    t.outlines.clear()
+    t.carets.clear()
+    t.tops.clear()
+    t.width = 0i32
+    t.height = 0i32
+    t.left = 0i32
+    t.top = 0i32
+    t.bottom = 0i32
+    t.cut = false
+    for _ in 0u64..text.len + 1u64 { t.carets.push(Caret { x: 0i32, line: 0u32 }) }
+    let at: u64 = 0u64
+    for _ in 0u64..TEXT_MAX + 1u64 {
+        let end = std.bytes.find_byte(text, at, text.len, 10u8)
+        t.set_line(text, at, end)
+        if end >= text.len { break }
+        at = end + 1u64
+    }
+    t.tops.push(t.height)
+    t.build(text)
+    assert t.tops.len() >= 2u64
+    assert t.carets.len() == text.len + 1u64
+}
+
+/// The line's own height: its fonts, or the main one when it is empty.
+priv fn Typesetter.line_sizes(t: Typesetter) -> (i32, i32) {
+    let above = t.fonts[0u64].font.above + t.fonts[0u64].font.gap / 2i32
+    let below = t.fonts[0u64].font.below + t.fonts[0u64].font.gap / 2i32
+    for i in 0u64..t.cells.len() {
+        let f = t.fonts[t.cells[i].font.to_u64()].font
+        above = std.num.max(above, f.above)
+        below = std.num.max(below, f.below)
+    }
+    assert above >= 0i32
+    assert below >= 0i32
+    (above, below)
+}
+
+priv fn Typesetter.set_line(mut t: Typesetter, text: [u8], start: u64, end: u64)
+    needs { Hb, std.Unsafe } {
+    assert start <= end
+    assert end <= text.len
+    let base_rtl = t.split(text[start..end])
+    let (above, below) = t.line_sizes()
+    let line = t.tops.len()
+    t.tops.push(t.height)
+    let baseline = t.height + above
+    t.height += above + below
+    let x: i32 = 0i32
+    for at in start..end + 1u64 { t.carets[at] = Caret { x: 0i32, line: line.to_u32() } }
+    if start == end { return }
+    ui.tokens.bidi_resolve_implicit_in_place(mut t.levels, base_rtl)
+    ui.tokens.bidi_coalesce_and_reorder(t.levels.view_of(), mut t.runs)
+    for i in 0u64..t.runs.len() {
+        let run = t.runs[i]
+        let backwards = run.is_rtl()
+        // Inside a run, parts with one font and script go from left to right as well.
+        let first = run.start
+        let last = run.start + run.len
+        while first < last {
+            let from = first
+            let to = last
+            if backwards { from = t.part_start(first, last) } else { to = t.part_end(first, last) }
+            x = t.set_part(text, start, end, from, to, backwards, x, baseline)
+            if backwards { last = from } else { first = to }
+        }
+    }
+    t.width = std.num.max(t.width, x)
+    assert x >= 0i32
+}
+
+/// Where the cells with the font and script of cell `first` end.
+priv fn Typesetter.part_end(t: Typesetter, first: u64, last: u64) -> u64 {
+    assert first < last
+    let c = t.cells[first]
+    let to = first + 1u64
+    while to < last && t.cells[to].font == c.font && t.cells[to].script == c.script { to += 1u64 }
+    assert to <= last
+    to
+}
+
+priv fn Typesetter.part_start(t: Typesetter, first: u64, last: u64) -> u64 {
+    assert first < last
+    let c = t.cells[last - 1u64]
+    let from = last - 1u64
+    while from > first && t.cells[from - 1u64].font == c.font
+        && t.cells[from - 1u64].script == c.script { from -= 1u64 }
+    assert from >= first
+    from
+}
+
+/// Cuts a line into cells with font, script and direction class. Says if the line runs from right
+/// to left, which its first letter decides.
+priv fn Typesetter.split(mut t: Typesetter, line: [u8]) -> bool needs { Hb, std.Unsafe } {
+    assert line.len <= TEXT_MAX
+    t.cells.clear()
+    t.levels.clear()
+    let base: Option<bool> = .None
+    let script = COMMON
+    let at: u64 = 0u64
+    while at < line.len {
+        let end = std.text.next_grapheme_bytes(line, at)
+        assert end > at
+        let cluster = ui.tokens.BidiCluster.new()
+        let k = at
+        while k < end {
+            let (point, size) = point_at(line, k)
+            cluster.push(point)
+            let class = ui.tokens.bidi_class(point)
+            if base is .None {
+                if class == ui.tokens.BIDI_L { base = .Some(false) }
+                if class == ui.tokens.BIDI_R || class == ui.tokens.BIDI_AL { base = .Some(true) }
+            }
+            let own = t.library.script_of(point)
+            if own != COMMON && own != INHERITED { script = own }
+            k += size
+        }
+        let font = t.font_for(line[at..end])
+        t.cells.push(Cell { at: at.to_u16(), font: font, script: script })
+        t.levels.push(cluster.finish())
+        at = end
+    }
+    // Signs before the first letter belong to its script.
+    let first = t.cells.len()
+    for i in 0u64..t.cells.len() { if t.cells[i].script != COMMON { first = i; break } }
+    if first < t.cells.len() {
+        for i in 0u64..first { t.cells[i].script = t.cells[first].script }
+    }
+    assert t.levels.len() == t.cells.len()
+    base ?? false
+}
+
+/// Shapes cells `from..to` and places their glyphs from `x` on. Gives the new `x`.
+priv fn Typesetter.set_part(
+    mut t: Typesetter, text: [u8], start: u64, end: u64, from: u64, to: u64, backwards: bool,
+    x: i32, baseline: i32,
+) -> i32 needs { Hb, std.Unsafe } {
+    assert from < to
+    assert to <= t.cells.len()
+    let first = t.cells[from].at.to_u64()
+    let last = if to < t.cells.len() { t.cells[to].at.to_u64() } else { end - start }
+    let c = t.cells[from]
+    let font = t.fonts[c.font.to_u64()].font
+    let count = t.library.shape(font, text[start..end], first, last, c.script, backwards)
+    // Without glyphs all characters stand in one place.
+    if count == 0u64 { t.set_carets(start, first, last, (x, x), backwards) }
+    let pen = x
+    // Clusters rise from left to right, or fall when the text runs backwards. So where one ends
+    // is where its neighbour begins.
+    let after = last
+    let i: u64 = 0u64
+    while i < count {
+        let cluster = t.library.glyph(i).cluster.to_u64()
+        let left = pen
+        while i < count {
+            let g = t.library.glyph(i)
+            if g.cluster.to_u64() != cluster { break }
+            t.place(c.font, g, pen + g.x, baseline - g.y)
+            // A font may step back, but never out of the line.
+            pen = std.num.max(pen + g.advance, left)
+            i += 1u64
+        }
+        if !backwards {
+            after = if i < count { t.library.glyph(i).cluster.to_u64() } else { last }
+        }
+        t.set_carets(start, cluster, after, (left, pen), backwards)
+        after = cluster
+    }
+    pen
+}
+
+/// Spreads the characters `from..to` of a line evenly over their glyphs.
+priv fn Typesetter.set_carets(
+    mut t: Typesetter, start: u64, from: u64, to: u64, sides: (i32, i32), backwards: bool,
+) {
+    assert from < to
+    assert sides.0 <= sides.1
+    let first = t.cell_of(from)
+    let last = first
+    while last < t.cells.len() && t.cells[last].at.to_u64() < to { last += 1u64 }
+    let count = std.num.max((last - first).to_i32(), 1i32)
+    let index: i32 = 0i32
+    for at in from..to {
+        let next = first + index.to_u64() + 1u64
+        if next < last && t.cells[next].at.to_u64() == at { index += 1i32 }
+        let done = (sides.1 - sides.0) / count * index
+        t.carets[start + at].x = if backwards { sides.1 - done } else { sides.0 + done }
+    }
+    // Holds for the end of the line. Another cluster overwrites it otherwise.
+    let line_end = t.cells.len() == last
+    if line_end { t.carets[start + to].x = if backwards { sides.0 } else { sides.1 } }
+}
+
+/// The first cell that starts at or after a byte of the line.
+priv fn Typesetter.cell_of(t: Typesetter, at: u64) -> u64 {
+    assert t.cells.len() <= TEXT_MAX
+    let low: u64 = 0u64
+    let high = t.cells.len()
+    while low < high {
+        let middle = (low + high) / 2u64
+        if t.cells[middle].at.to_u64() < at { low = middle + 1u64 } else { high = middle }
+    }
+    assert low == t.cells.len() || t.cells[low].at.to_u64() >= at
+    low
+}
+
+priv fn Typesetter.place(mut t: Typesetter, font: u8, g: Glyph, x: i32, y: i32)
+    needs { Hb, std.Unsafe } {
+    assert font.to_u64() < t.font_count
+    if t.glyphs.len() == GLYPHS_MAX {
+        t.cut = true
+        return
+    }
+    let known: Option<u32> = .None
+    for i in 0u64..t.glyphs.len() {
+        if t.glyphs[i].id == g.id && t.glyphs[i].font == font {
+            known = .Some(t.glyphs[i].outline)
+            break
+        }
+    }
+    if known is .None { known = t.add_outline(font, g.id) }
+    let .Some(outline) = known else { return }
+    let box: [i32; 4] = [0i32; 4]
+    for i in 0u64..4u64 {
+        let at = outline.to_u64() + i * 2u64
+        box[i] = core.get(t.outlines[at..at + 2u64], 0u64, 2u64).to_i32() - BIAS
+    }
+    // Only a broken font reaches this far out. A stored text cannot say so.
+    if x + box[0u64] < -BIAS || y + box[1u64] < -BIAS {
+        t.cut = true
+        return
+    }
+    t.glyphs.push(Placed { x: x, y: y, font: font, id: g.id, outline: outline })
+    t.left = std.num.min(t.left, x + box[0u64])
+    t.top = std.num.min(t.top, y + box[1u64])
+    t.width = std.num.max(t.width, x + box[2u64])
+    t.bottom = std.num.max(t.bottom, y + box[3u64])
+}
+
+/// Stores a glyph's outline: its box, then its commands. Gives none for an empty one.
+priv fn Typesetter.add_outline(mut t: Typesetter, font: u8, id: u32) -> Option<u32>
+    needs { Hb, std.Unsafe } {
+    assert font.to_u64() < t.font_count
+    let drawn = t.library.draw(t.fonts[font.to_u64()].font, id)
+    let .Some(words) = drawn else {
+        t.cut = true
+        return .None
+    }
+    if words == 0u64 { return .None }
+    let start = t.outlines.len()
+    // Four bytes for each word is more than enough.
+    if start + 9u64 + words * 4u64 > OUTLINES_MAX {
+        t.cut = true
+        return .None
+    }
+    for _ in 0u64..8u64 { t.outlines.push(0u8) }
+    let low: [u32; 2] = [0xFFFFu32; 2]
+    let high: [u32; 2] = [0u32; 2]
+    let at: u64 = 1u64
+    while at <= words {
+        let command = t.library.words[at]
+        assert command >= 1u32 && command <= 4u32
+        t.outlines.push(command.to_u8())
+        let points = std.num.max(command, 2u32).to_u64() - 1u64
+        for k in 1u64..points + 1u64 {
+            let word = t.library.words[at + k]
+            let both: [u32; 2] = [word & 0xFFFFu32, word >> 16u32]
+            for axis in 0u64..2u64 {
+                low[axis] = std.num.min(low[axis], both[axis])
+                high[axis] = std.num.max(high[axis], both[axis])
+                t.outlines.push((both[axis] & 255u32).to_u8())
+                t.outlines.push((both[axis] >> 8u32).to_u8())
+            }
+        }
+        at += points + 1u64
+    }
+    t.outlines.push(0u8)
+    let sides: [u32; 4] = [low[0u64], low[1u64], high[0u64], high[1u64]]
+    for i in 0u64..4u64 {
+        t.outlines[start + i * 2u64] = (sides[i] & 255u32).to_u8()
+        t.outlines[start + i * 2u64 + 1u64] = (sides[i] >> 8u32).to_u8()
+    }
+    assert t.outlines.len() <= OUTLINES_MAX
+    .Some(start.to_u32())
+}
+
+/// Writes the record: header, text, glyphs, outlines.
+priv fn Typesetter.build(mut t: Typesetter, text: [u8]) {
+    let padded = (text.len + 3u64) / 4u64 * 4u64
+    let outlines_at = core.TEXT_HEADER + padded + t.glyphs.len() * core.TEXT_GLYPH
+    let size = outlines_at + t.outlines.len()
+    assert size <= core.TEXT_RECORD_MAX
+    t.height = std.num.max(t.height, t.bottom)
+    t.record.clear()
+    t.record.resize_u8(size, 0u8)
+    let head = t.record.slice_mut(0u64, outlines_at)
+    core.put(mut head, 0u64, 2u64, core.TEXT_VERSION)
+    core.put(mut head, 2u64, 2u64, text.len)
+    core.put(mut head, 4u64, 4u64, t.glyphs.len())
+    for i in 0u64..text.len { head[core.TEXT_HEADER + i] = text[i] }
+    for i in 0u64..t.glyphs.len() {
+        let g = t.glyphs[i]
+        let at = core.TEXT_HEADER + padded + i * core.TEXT_GLYPH
+        core.put_signed(mut head, at, g.x)
+        core.put_signed(mut head, at + 4u64, g.y)
+        core.put(mut head, at + 8u64, 4u64, g.outline.to_u64())
+    }
+    t.record.copy_from_slice(outlines_at, t.outlines.view_of(), 0u64, t.outlines.len())
+    assert t.record.len() == size
+}

@@ -7,10 +7,11 @@ pub const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 /// The numbers are stored, so they never change.
 const CODE_STROKE: u8 = 9u8
 const CODE_PIXELATE: u8 = 10u8
+const CODE_TEXT: u8 = 11u8
 const FLAG_HIDDEN: u8 = 1u8
 
 @derive(Copy, Eq)
-pub enum Kind { Shape(raster.Kind), Stroke, Pixelate }
+pub enum Kind { Shape(raster.Kind), Stroke, Pixelate, Text }
 
 /// A rectangle in half pixels, the unit of stroke points.
 @derive(Copy, Eq)
@@ -25,16 +26,19 @@ pub struct Mark {
     pub colour: raster.Colour
     pub object: u32
     /// End points in pixels. For a stroke, its box in half pixels, which may be stretched.
+    /// For a text, `a` is its top left corner in pixels and `b` its size in text units.
     pub ax: i32
     pub ay: i32
     pub bx: i32
     pub by: i32
     /// A stroke's points: where its chunks start and how many there are.
+    /// For a text, `chunks` is the size of its record in bytes.
     pub payload_at: u64
     pub chunks: u32
     /// The number in a counter bubble.
     pub number: u32
-    /// The box the stored points were drawn in.
+    /// The box the stored points were drawn in. For a text, how far it reaches out of its box to
+    /// the left and to the top, in text units, zero or less.
     pub source: HalfBox
 }
 
@@ -49,6 +53,7 @@ priv fn Kind.code(k: Kind) -> u8 {
     match k {
         .Stroke => CODE_STROKE,
         .Pixelate => CODE_PIXELATE,
+        .Text => CODE_TEXT,
         .Shape(shape) => {
             for i in 0u64..9u64 { if SHAPES[i] == shape { return i.to_u8() } }
             assert false
@@ -57,7 +62,8 @@ priv fn Kind.code(k: Kind) -> u8 {
 }
 
 priv fn kind_of(code: u8) -> Kind {
-    assert code <= CODE_PIXELATE
+    assert code <= CODE_TEXT
+    if code == CODE_TEXT { return Kind.Text }
     if code == CODE_STROKE { return Kind.Stroke }
     if code == CODE_PIXELATE { return Kind.Pixelate }
     assert code < CODE_STROKE
@@ -121,7 +127,7 @@ pub fn decode(from: [u8]) -> Mark {
 }
 
 pub fn payload_mark_of(from: [u8]) -> u64 {
-    assert from[0u64] <= CODE_PIXELATE
+    assert from[0u64] <= CODE_TEXT
     assert from.len == VERSION_SIZE
     get(from, 40u64, 8u64)
 }
@@ -141,7 +147,7 @@ pub fn get(from: [u8], at: u64, size: u64) -> u64 {
     value
 }
 
-priv fn put_signed(mut to: [u8], at: u64, value: i32) {
+pub fn put_signed(mut to: [u8], at: u64, value: i32) {
     put(mut to, at, 4u64, (value.to_i64() + 2_147_483_648i64).to_u64())
 }
 
@@ -173,6 +179,7 @@ pub fn Mark.bounds(m: Mark, scale: f64, picture: raster.Rect) -> raster.Rect {
             right: std.num.max(m.ax, m.bx).to_i64() + 1i64,
             bottom: std.num.max(m.ay, m.by).to_i64() + 1i64,
         },
+        .Text => m.text_box(scale),
         .Stroke => {
             // A cap's corner is half the width times the square root of two away.
             let far = (stroke_width(m, scale) * 0.7072).to_i64() + 2i64
@@ -186,6 +193,20 @@ pub fn Mark.bounds(m: Mark, scale: f64, picture: raster.Rect) -> raster.Rect {
     }
     let seen = all.meet(picture)
     if seen.is_empty() { nothing } else { seen }
+}
+
+/// The pixels a text may touch.
+pub fn Mark.text_box(m: Mark, scale: f64) -> raster.Rect {
+    assert m.kind is .Text
+    let unit = text_scale(m.width, scale)
+    let r = raster.Rect {
+        left: m.ax.to_i64() + (m.source.left.to_f64() * unit).floor().to_i64(),
+        top: m.ay.to_i64() + (m.source.top.to_f64() * unit).floor().to_i64(),
+        right: m.ax.to_i64() + (m.bx.to_f64() * unit).ceil().to_i64() + 1i64,
+        bottom: m.ay.to_i64() + (m.by.to_f64() * unit).ceil().to_i64() + 1i64,
+    }
+    assert !r.is_empty()
+    r
 }
 
 pub fn stroke_width(m: Mark, scale: f64) -> f64 {

@@ -1,0 +1,10 @@
+/// Test program: lays out a text and prints what it did, for comparing with other tools.
+Package {
+    name: "type_check"
+    entry: "type_check.main"
+    deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "typeset", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

@@ -1,0 +1,46 @@
+/// `type_check fonts [FAMILY]` prints the font list.
+/// `type_check set FAMILY TEXT RECORD` writes the stored form and prints the carets.
+namespace type_check
+
+const HELP: str = "usage: type_check fonts FAMILY | type_check set FAMILY TEXT RECORD"
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, typeset.Error } {
+    provide { typeset.Dl, std.Unsafe } { provide { typeset.Hb } { run()? } }
+}
+
+priv fn run() needs { typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, typeset.Error } {
+    let args = std.os.args()
+    if args.len() < 2u64 {
+        std.sys.Stdio.eprintln(HELP)
+        fail std.Malformed { at: 0u64 }
+    }
+    let t = typeset.Typesetter.new(args[1u64].clone())
+    let started = std.perf.now_ns()
+    provide { std.os.FdAtSys } { t.start()? }
+    std.sys.Stdio.eprintln("start_us=${(std.perf.now_ns() - started) / 1000u64}")
+    if args[0u64] == "fonts" {
+        for i in 0u64..t.faces() {
+            let (path, member, rank) = t.face(i)?
+            std.sys.Stdio.write_out("${rank} ${member} ${path}\n")?
+        }
+        return
+    }
+    if args.len() != 4u64 { fail std.Malformed { at: 0u64 } }
+    let text = std.bytes.of_str(args[2u64])
+    // The second time shows what a key press costs.
+    t.set(text.view_of())
+    let again = std.perf.now_ns()
+    t.set(text.view_of())
+    std.sys.Stdio.eprintln("set_us=${(std.perf.now_ns() - again) / 1000u64}")
+    let out = std.os.open_bytes(
+        args[3u64], std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 384u32,
+    )?
+    defer { try { std.os.close(move out)? } catch { _ => () } }
+    std.os.write_all(out, t.record.view_of())?
+    std.sys.Stdio.write_out("box ${t.left} ${t.top} ${t.width} ${t.height} cut ${t.cut}\n")?
+    for i in 0u64..t.carets.len() {
+        std.sys.Stdio.write_out("caret ${i} ${t.carets[i].x} ${t.carets[i].line}\n")?
+    }
+}

@@ -1,0 +1,428 @@
+/// Which font files there are, best ones first. Reads a few kB of each file.
+namespace typeset
+
+pub const FACES_MAX: u64 = 2_048u64
+const FOLDERS_MAX: u64 = 1_024u64
+const PATHS_SIZE: u64 = 524_288u64
+pub const PATH_MAX: u64 = 4_096u64
+const HEAD_SIZE: u64 = 16_384u64
+/// Entries read from one folder at a time.
+const CHUNK: u64 = 32_768u64
+/// Faces taken from one collection file.
+const MEMBERS_MAX: u64 = 16u64
+const RANK_UNUSABLE: u32 = 1_000u32
+
+/// Common families for screens. Stock leaves this choice to the desktop.
+const LIKED: [str; 12] = [
+    "Noto Sans", "DejaVu Sans", "Liberation Sans", "Open Sans", "Roboto", "Ubuntu", "Cantarell",
+    "Inter", "Arial", "Helvetica", "FreeSans", "Noto Sans Thai",
+]
+
+@derive(Copy)
+pub struct Face {
+    /// The path of the file in the pool, ending with a zero byte.
+    priv path: u32
+    priv path_size: u16
+    pub member: u16
+    /// Lower is better.
+    pub rank: u32
+}
+
+pub struct Catalog {
+    priv paths: Vec<u8>
+    priv used: u64
+    priv folders: [u32; 1024]
+    priv folder_count: u64
+    priv faces: Vec<Face>
+    priv entries: std.bytes.Bytes
+    priv head: Vec<u8>
+    /// The family the user asked for, or empty.
+    priv wanted: str
+    pub skipped: u64
+}
+
+pub fn Catalog.new(move wanted: str) -> Catalog {
+    assert PATHS_SIZE < 1u64 << 32u64
+    assert wanted.len() < 256u64
+    Catalog {
+        paths: std.Vec.filled<u8>(PATHS_SIZE, 0u8), used: 0u64, folders: [0u32; 1024],
+        folder_count: 0u64, faces: std.Vec.with_capacity<Face>(FACES_MAX),
+        entries: std.bytes.Bytes.zeroed(CHUNK), head: std.Vec.filled<u8>(HEAD_SIZE, 0u8),
+        wanted: move wanted, skipped: 0u64,
+    }
+}
+
+pub fn Catalog.count(c: Catalog) -> u64 {
+    assert c.faces.len() <= FACES_MAX
+    c.faces.len()
+}
+
+pub fn Catalog.face(c: Catalog, index: u64) -> Face {
+    assert index < c.count()
+    c.faces[index]
+}
+
+/// The path of a face with its zero byte, for C.
+pub fn Catalog.path_of(c: Catalog, f: Face) -> [u8] from { c } {
+    assert f.path_size > 0u16
+    let start = f.path.to_u64()
+    assert start + f.path_size.to_u64() < c.used
+    c.paths[start..start + f.path_size.to_u64() + 1u64]
+}
+
+/// Appends bytes to the open path at the end of the pool. Says if there was room.
+priv fn Catalog.put(mut c: Catalog, at: u64, from: [u8]) -> bool {
+    assert at >= c.used
+    if at + from.len + 1u64 > PATHS_SIZE { return false }
+    c.paths.copy_from_slice(at, from, 0u64, from.len)
+    c.paths[at + from.len] = 0u8
+    assert c.paths[at + from.len] == 0u8
+    true
+}
+
+/// Adds a folder to look into. Unknown ones do no harm.
+pub fn Catalog.add_folder(mut c: Catalog, path: [u8], below: [u8]) {
+    assert c.folder_count <= FOLDERS_MAX
+    if path.len == 0u64 || c.folder_count == FOLDERS_MAX { return }
+    let size = path.len + below.len
+    if size >= PATH_MAX { return }
+    let start = c.used
+    if !c.put(start, path) || !c.put(start + path.len, below) { return }
+    for i in 0u64..c.folder_count {
+        if c.same_path(c.folders[i].to_u64(), start) { return }
+    }
+    c.folders[c.folder_count] = start.to_u32()
+    c.folder_count += 1u64
+    c.used = start + size + 1u64
+    assert c.used <= PATHS_SIZE
+}
+
+priv fn Catalog.same_path(c: Catalog, a: u64, b: u64) -> bool {
+    assert a < PATHS_SIZE
+    assert b < PATHS_SIZE
+    for i in 0u64..PATH_MAX {
+        if c.paths[a + i] != c.paths[b + i] { return false }
+        if c.paths[a + i] == 0u8 { return true }
+    }
+    false
+}
+
+/// Goes through all folders. Folders found on the way join the end of the list, so there is no
+/// recursion, and links that lead in circles end at the limit.
+pub fn Catalog.scan(mut c: Catalog) needs { std.os.Libc, std.os.FdAtSys } {
+    assert c.faces.len() == 0u64
+    let i: u64 = 0u64
+    while i < c.folder_count {
+        let start = c.folders[i].to_u64()
+        i += 1u64
+        let size = c.path_size(start)
+        let folder = std.os.open_bytes(c.paths[start..start + size], std.os.O_RDONLY, 0u32) catch {
+            _ => continue
+        }
+        try { c.read_folder(folder.borrow(), start, size)? } catch { _ => { c.skipped += 1u64 } }
+        try { std.os.close(move folder)? } catch { _ => () }
+    }
+    c.sort()
+    assert i <= FOLDERS_MAX
+}
+
+priv fn Catalog.path_size(c: Catalog, start: u64) -> u64 {
+    assert start < c.used
+    let size: u64 = 0u64
+    while c.paths[start + size] != 0u8 { size += 1u64 }
+    assert size < PATH_MAX
+    size
+}
+
+priv fn Catalog.read_folder(mut c: Catalog, folder: std.os.BorrowedFd, start: u64, size: u64)
+    needs { std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
+    // Every folder holds fewer entries than the pool holds bytes.
+    for _ in 0u64..PATHS_SIZE {
+        let got = std.os.getdents64(folder.raw_fd(), mut c.entries.slice_mut(0u64, CHUNK))?
+        if got <= 0i64 { return }
+        let cursor = std.os.DirCursor.over(got.to_u64(), 0u64)
+        for _ in 0u64..CHUNK {
+            let .Some(entry) = cursor.next_in_chunk(c.entries)? else { break }
+            // Hidden names are kept out, as fontconfig does.
+            if entry.hidden { continue }
+            c.visit(start, size, entry.name_off, entry.name_len)
+        }
+    }
+    assert size < PATH_MAX
+    assert start < c.used
+}
+
+/// A name in a folder: a font file, or perhaps another folder.
+priv fn Catalog.visit(mut c: Catalog, start: u64, size: u64, name_at: u64, name_size: u64)
+    needs { std.os.Libc } {
+    assert name_size > 0u64
+    let full = size + 1u64 + name_size
+    if full >= PATH_MAX || c.used + full + 1u64 > PATHS_SIZE { return }
+    let at = c.used
+    for i in 0u64..size { c.paths[at + i] = c.paths[start + i] }
+    c.paths[at + size] = 47u8
+    for i in 0u64..name_size { c.paths[at + size + 1u64 + i] = c.entries.byte(name_at + i) }
+    c.paths[at + full] = 0u8
+    if is_font(c.paths[at..at + full]) {
+        if c.read_file(at, full) { c.used = at + full + 1u64 }
+        return
+    }
+    // A name with a short suffix is a file. Opening it as a folder would only cost time.
+    let suffix = full > 4u64 && c.paths[at + full - 4u64] == 46u8
+    if suffix || c.folder_count == FOLDERS_MAX { return }
+    c.folders[c.folder_count] = at.to_u32()
+    c.folder_count += 1u64
+    c.used = at + full + 1u64
+    assert c.used <= PATHS_SIZE
+}
+
+priv fn is_font(path: [u8]) -> bool {
+    assert path.len > 0u64
+    if path.len < 5u64 { return false }
+    let end = path[path.len - 4u64..]
+    if end[0u64] != 46u8 { return false }
+    // Both cases, by setting the bit that tells them apart.
+    let kind = (end[1u64] | 32u8, end[2u64] | 32u8, end[3u64] | 32u8)
+    assert end.len == 4u64
+    let t = 116u8
+    let f = 102u8
+    let c = 99u8
+    let o = 111u8
+    kind == (t, t, f) || kind == (o, t, f) || kind == (t, t, c) || kind == (o, t, c)
+}
+
+/// Reads the names in a font file and adds its faces. Says if there was one.
+priv fn Catalog.read_file(mut c: Catalog, at: u64, size: u64) -> bool needs { std.os.Libc } {
+    assert size < PATH_MAX
+    let file = std.os.open_bytes(c.paths[at..at + size], std.os.O_RDONLY, 0u32) catch {
+        _ => return false
+    }
+    let before = c.faces.len()
+    let members: u64 = 1u64
+    let collection = read_at(file.borrow(), 0u64, mut c.head.slice_mut(0u64, 76u64))
+        && big32(c.head.view_of(), 0u64) == 0x7474_6366u32
+    let starts: [u64; 16] = [0u64; 16]
+    if collection {
+        members = std.num.min(big32(c.head.view_of(), 8u64).to_u64(), MEMBERS_MAX)
+        for i in 0u64..members {
+            starts[i] = big32(c.head.view_of(), 12u64 + i * 4u64).to_u64()
+        }
+    }
+    for i in 0u64..members {
+        if c.faces.len() == FACES_MAX { break }
+        let rank = c.rank_of(file.borrow(), starts[i])
+        if rank >= RANK_UNUSABLE { continue }
+        c.faces.push(Face {
+            path: at.to_u32(), path_size: size.to_u16(), member: i.to_u16(), rank: rank,
+        })
+    }
+    try { std.os.close(move file)? } catch { _ => () }
+    assert c.faces.len() >= before
+    c.faces.len() > before
+}
+
+/// Fills `to` from a place in the file. Says if all of it was there.
+priv fn read_at(file: std.os.BorrowedFd, at: u64, mut to: [u8]) -> bool needs { std.os.Libc } {
+    assert to.len <= HEAD_SIZE
+    let done: u64 = 0u64
+    let size = to.len
+    while done < size {
+        let step = file.pread(mut to[done..size], at + done) catch { _ => return false }
+        if step == 0u64 { return false }
+        done += step
+    }
+    assert done == size
+    true
+}
+
+priv fn big16(from: [u8], at: u64) -> u32 {
+    assert at + 2u64 <= from.len
+    let value = (from[at].to_u32() << 8u32) | from[at + 1u64].to_u32()
+    assert value <= 0xFFFFu32
+    value
+}
+priv fn big32(from: [u8], at: u64) -> u32 {
+    assert at + 4u64 <= from.len
+    let value = (big16(from, at) << 16u32) | big16(from, at + 2u64)
+    assert value >= big16(from, at + 2u64)
+    value
+}
+
+/// How good a face is for plain text: its family, then weight and slant.
+priv fn Catalog.rank_of(mut c: Catalog, file: std.os.BorrowedFd, start: u64) -> u32
+    needs { std.os.Libc } {
+    assert start < 1u64 << 32u64
+    if !read_at(file, start, mut c.head.slice_mut(0u64, 12u64)) { return RANK_UNUSABLE }
+    let tables = big16(c.head.view_of(), 4u64).to_u64()
+    if tables == 0u64 || tables > 256u64 { return RANK_UNUSABLE }
+    if !read_at(file, start + 12u64, mut c.head.slice_mut(0u64, tables * 16u64)) {
+        return RANK_UNUSABLE
+    }
+    let style: Option<u64> = .None
+    let names: Option<(u64, u64)> = .None
+    let outlines = false
+    for i in 0u64..tables {
+        let tag = big32(c.head.view_of(), i * 16u64)
+        let at = big32(c.head.view_of(), i * 16u64 + 8u64).to_u64()
+        let size = big32(c.head.view_of(), i * 16u64 + 12u64).to_u64()
+        // OS/2, name, glyf, CFF and CFF2.
+        if tag == 0x4F53_2F32u32 && size >= 64u64 { style = .Some(at) }
+        if tag == 0x6E61_6D65u32 { names = .Some((at, std.num.min(size, HEAD_SIZE))) }
+        if tag == 0x676C_7966u32 || tag == 0x4346_4620u32 || tag == 0x4346_4632u32 {
+            outlines = true
+        }
+    }
+    if !outlines { return RANK_UNUSABLE }
+    let rank: u32 = 0u32
+    if style is .Some(at) { rank += c.style_rank(file, at) }
+    if names is .Some(place) { rank += c.family_rank(file, place.0, place.1) }
+    assert outlines
+    std.num.min(rank, RANK_UNUSABLE - 1u32)
+}
+
+/// 0 for upright and regular.
+priv fn Catalog.style_rank(mut c: Catalog, file: std.os.BorrowedFd, at: u64) -> u32
+    needs { std.os.Libc } {
+    if !read_at(file, at, mut c.head.slice_mut(0u64, 64u64)) { return 400u32 }
+    let weight = big16(c.head.view_of(), 4u64)
+    let selection = big16(c.head.view_of(), 62u64)
+    let rank: u32 = 0u32
+    if weight != 400u32 { rank += 200u32 }
+    if (selection & 1u32) != 0u32 { rank += 200u32 }
+    assert rank <= 400u32
+    assert weight <= 0xFFFFu32
+    rank
+}
+
+priv fn Catalog.family_rank(mut c: Catalog, file: std.os.BorrowedFd, at: u64, size: u64) -> u32
+    needs { std.os.Libc } {
+    assert size <= HEAD_SIZE
+    // A long table is read as far as fits. Names past that are not found.
+    if size < 6u64 || !read_at(file, at, mut c.head.slice_mut(0u64, size)) { return 90u32 }
+    let table = c.head.view_of()
+    let count = big16(table, 2u64).to_u64()
+    let strings = big16(table, 4u64).to_u64()
+    let family: [u8; 64] = [0u8; 64]
+    let length: u64 = 0u64
+    let found: u32 = 0u32
+    for i in 0u64..count {
+        let record = 6u64 + i * 12u64
+        if record + 12u64 > size { break }
+        let platform = big16(table, record)
+        let id = big16(table, record + 6u64)
+        // Name 16 is the family without its weight. Name 1 is what older fonts have.
+        let better = id == 16u32 && found != 16u32 || id == 1u32 && found == 0u32
+        if platform != 3u32 || !better { continue }
+        let bytes = big16(table, record + 8u64).to_u64()
+        let from = strings + big16(table, record + 10u64).to_u64()
+        if from + bytes > size { continue }
+        length = std.num.min(bytes / 2u64, 64u64)
+        for k in 0u64..length { family[k] = table[from + k * 2u64 + 1u64] }
+        found = id
+    }
+    assert length <= 64u64
+    rank_family(family[0u64..length], c.wanted)
+}
+
+priv fn is_same(a: [u8], b: str) -> bool {
+    assert b.len() < 256u64
+    if a.len != b.len() { return false }
+    for i in 0u64..a.len { if (a[i] | 32u8) != (b.byte(i) | 32u8) { return false } }
+    assert a.len == b.len()
+    true
+}
+
+priv fn has_word(text: [u8], word: str) -> bool {
+    assert word.len() > 0u64
+    if text.len < word.len() { return false }
+    for start in 0u64..text.len - word.len() + 1u64 {
+        if is_same(text[start..start + word.len()], word) { return true }
+    }
+    false
+}
+
+priv fn rank_family(family: [u8], wanted: str) -> u32 {
+    assert LIKED.len() == 12u64
+    if wanted.len() > 0u64 && is_same(family, wanted) { return 0u32 }
+    for i in 0u64..12u64 { if is_same(family, LIKED[i]) { return 1u32 + i.to_u32() } }
+    let rank: u32 = 40u32
+    if has_word(family, "Sans") { rank -= 10u32 }
+    if has_word(family, "Noto") { rank -= 5u32 }
+    if has_word(family, "UI") || has_word(family, "Looped") { rank += 2u32 }
+    if has_word(family, "Mono") || has_word(family, "Serif") { rank += 20u32 }
+    if has_word(family, "Display") || has_word(family, "Symbol") { rank += 5u32 }
+    assert rank < 100u32
+    rank
+}
+
+/// Best first. Equal ones keep the order they were found in.
+priv fn Catalog.sort(mut c: Catalog) {
+    assert c.faces.len() <= FACES_MAX
+    for i in 1u64..std.num.max(c.faces.len(), 1u64) {
+        let f = c.faces[i]
+        let k = i
+        while k > 0u64 && c.faces[k - 1u64].rank > f.rank {
+            c.faces[k] = c.faces[k - 1u64]
+            k -= 1u64
+        }
+        c.faces[k] = f
+    }
+    for i in 1u64..std.num.max(c.faces.len(), 1u64) {
+        assert c.faces[i - 1u64].rank <= c.faces[i].rank
+    }
+}
+
+/// Reads one fontconfig file for its `<dir>` entries. Systems such as NixOS keep fonts in places
+/// that only this file names.
+pub fn Catalog.read_config(mut c: Catalog, path: [u8], home: [u8]) needs { std.os.Libc } {
+    assert path.len > 0u64
+    let file = std.os.open_bytes(path, std.os.O_RDONLY, 0u32) catch { _ => return }
+    let size = file.borrow().pread(mut c.head.slice_mut(0u64, HEAD_SIZE), 0u64) catch {
+        _ => 0u64
+    }
+    try { std.os.close(move file)? } catch { _ => () }
+    let at: u64 = 0u64
+    while at + 4u64 < size {
+        // "<dir", then anything up to ">", then the path up to "<".
+        let word = c.head[at] == 60u8 && c.head[at + 1u64] == 100u8
+            && c.head[at + 2u64] == 105u8 && c.head[at + 3u64] == 114u8
+        at += 1u64
+        if !word { continue }
+        while at < size && c.head[at] != 62u8 { at += 1u64 }
+        at += 1u64
+        let start = at
+        while at < size && c.head[at] != 60u8 { at += 1u64 }
+        if at >= size || at <= start || at - start >= PATH_MAX { continue }
+        let entry: [u8; 4096] = [0u8; 4096]
+        let length = at - start
+        for i in 0u64..length { entry[i] = c.head[start + i] }
+        if entry[0u64] == 126u8 { c.add_folder(home, entry[1u64..length]) }
+        if entry[0u64] == 47u8 { c.add_folder(entry[0u64..length], b"") }
+    }
+    assert size <= HEAD_SIZE
+}
+
+/// Reads the fontconfig files of a folder.
+pub fn Catalog.read_config_folder(mut c: Catalog, path: [u8], home: [u8])
+    needs { std.os.Libc, std.os.FdAtSys } {
+    assert path.len > 0u64
+    let folder = std.os.open_bytes(path, std.os.O_RDONLY, 0u32) catch { _ => return }
+    let full: [u8; 512] = [0u8; 512]
+    assert path.len < 256u64
+    for i in 0u64..path.len { full[i] = path[i] }
+    full[path.len] = 47u8
+    let to = c.entries.slice_mut(0u64, CHUNK)
+    let got = std.os.getdents64(folder.borrow().raw_fd(), mut to) catch { _ => 0i64 }
+    // One chunk holds several hundred names, far more than any such folder has.
+    let cursor = std.os.DirCursor.over(std.num.max(got, 0i64).to_u64(), 0u64)
+    for _ in 0u64..CHUNK {
+        let .Some(entry) = cursor.next_in_chunk(c.entries) catch { _ => break } else { break }
+        if entry.hidden || entry.name_len > 255u64 { continue }
+        let size = path.len + 1u64 + entry.name_len
+        for i in 0u64..entry.name_len {
+            full[path.len + 1u64 + i] = c.entries.byte(entry.name_off + i)
+        }
+        c.read_config(full[0u64..size], home)
+    }
+    try { std.os.close(move folder)? } catch { _ => () }
+}

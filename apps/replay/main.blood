@@ -120,6 +120,42 @@ priv fn add_stroke(mut s: Session, mut w: Words, text: [u8])
     let _ = s.history.add(mark, start, mut s.canvas.damage)?
 }
 
+/// `text WIDTH COLOUR X Y LEFT TOP RIGHT BOTTOM RECORD`, with the record in hexadecimal digits.
+priv fn add_text(mut s: Session, mut w: Words, text: [u8])
+    needs { store.Disk } fails { store.Error, std.Malformed } {
+    let width = w.number(text)?
+    if width < 0i32 || width.to_u32() > raster.WIDTH_MAX { fail std.Malformed { at: w.at } }
+    let mark = core.Mark {
+        kind: core.Kind.Text, hidden: false, width: width.to_u32(), colour: w.colour(text)?,
+        object: 0u32, ax: w.number(text)?, ay: w.number(text)?, bx: 0i32, by: 0i32,
+        payload_at: 0u64, chunks: 0u32, number: 0u32,
+        source: core.HalfBox {
+            left: w.number(text)?, top: w.number(text)?, right: 0i32, bottom: 0i32,
+        },
+    }
+    mark.bx = w.number(text)?
+    mark.by = w.number(text)?
+    let digits = w.next(text)
+    if (digits.1 - digits.0) % 2u64 != 0u64 { fail std.Malformed { at: digits.0 } }
+    s.history.new_step()
+    s.history.drop_redo()?
+    let start = s.history.pool.length(core.STREAM_PAYLOAD)
+    mark.payload_at = start
+    mark.chunks = ((digits.1 - digits.0) / 2u64).to_u32()
+    for i in 0u64..mark.chunks.to_u64() {
+        let at = digits.0 + i * 2u64
+        let byte = digit(text[at])? * 16u8 + digit(text[at + 1u64])?
+        let _ = s.history.pool.append(core.STREAM_PAYLOAD, [byte])?
+    }
+    let _ = s.history.add(mark, start, mut s.canvas.damage)?
+}
+
+priv fn digit(letter: u8) -> u8 fails { std.Malformed } {
+    if letter >= 48u8 && letter <= 57u8 { return letter - 48u8 }
+    if letter >= 97u8 && letter <= 102u8 { return letter - 87u8 }
+    fail std.Malformed { at: 0u64 }
+}
+
 priv fn change(mut s: Session, mut w: Words, text: [u8], moving: bool)
     needs { store.Disk } fails { store.Error, std.Malformed } {
     let index = w.slot(text)?
@@ -146,6 +182,8 @@ priv fn run_line(mut s: Session, mut w: Words, text: [u8], original: [u8])
         add_shape(mut s, mut w, text)?
     } else if is_word(text, word, "stroke") {
         add_stroke(mut s, mut w, text)?
+    } else if is_word(text, word, "text") {
+        add_text(mut s, mut w, text)?
     } else if is_word(text, word, "move") {
         change(mut s, mut w, text, true)?
     } else if is_word(text, word, "colour") {
