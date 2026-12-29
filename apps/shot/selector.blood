@@ -109,6 +109,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let everything = Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
         raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
+        stay: false, hotkey: .None,
     }
     let (plan, file) = take(mut link, everything)?
     defer { try { std.os.close(move file)? } catch { _ => () } }

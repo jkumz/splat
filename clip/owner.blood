@@ -25,7 +25,10 @@ priv struct Names {
 }
 
 /// A picture's file with the key that opens it.
-priv struct Held { file: i32, size: u64, sealer: store.Sealer }
+priv struct Held { file: i32, size: u64, sealer: store.Sealer, key: [u8; 32] }
+
+/// What another program needs to take a picture over.
+pub struct Offer { pub file: i32, pub size: u64, pub key: [u8; 32] }
 
 @derive(Copy)
 priv struct Transfer {
@@ -59,7 +62,7 @@ priv fn no_picture() -> Held {
     let key: [u8; 32] = [0u8; 32]
     assert key.len == store.KEY_SIZE
     assert NO_FILE < 0i32
-    Held { file: NO_FILE, size: 0u64, sealer: store.Sealer.new(key) }
+    Held { file: NO_FILE, size: 0u64, sealer: store.Sealer.new(key), key: key }
 }
 
 /// Takes all the memory it will ever use. `make_own` must have been called on the connection.
@@ -88,12 +91,13 @@ pub fn Owner.is_busy(o: Owner) -> bool {
     false
 }
 
-/// The file and size of the picture on offer, to pass it on.
-pub fn Owner.picture(o: Owner) -> Option<(i32, u64)> {
+/// The picture on offer, to pass it on. The file stays ours.
+pub fn Owner.picture(o: Owner) -> Option<Offer> {
     if o.current == NONE { return .None }
+    let held = o.files[o.current]
     assert o.current < FILES
-    assert o.files[o.current].file >= 0i32
-    .Some((o.files[o.current].file, o.files[o.current].size))
+    assert held.file >= 0i32
+    .Some(Offer { file: held.file, size: held.size, key: held.key })
 }
 
 /// Offers a new picture and takes over `file`. Gives false if it is not what `size` and `key`
@@ -112,6 +116,8 @@ pub fn Owner.offer(mut o: Owner, mut c: x11.Connection, file: i32, size: u64, ke
     o.files[slot].file = file
     o.files[slot].size = size
     o.files[slot].sealer.restart(key)
+    let copied = std.slice.copy_bytes(mut o.files[slot].key, key)
+    assert copied == store.KEY_SIZE
     if !o.looks_right(slot) {
         o.drop_file(slot)
         return false
@@ -158,6 +164,7 @@ priv fn Owner.drop_file(mut o: Owner, slot: u64) needs { std.os.Libc } {
     o.files[slot].file = NO_FILE
     o.files[slot].size = 0u64
     o.files[slot].sealer.forget()
+    std.mem.volatile_zero(mut o.files[slot].key)
     assert o.files[slot].file < 0i32
 }
 

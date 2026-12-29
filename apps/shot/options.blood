@@ -3,10 +3,13 @@ namespace shot
 
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
-usage: shot gui    [-c] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
+usage: shot        [--hotkey KEY]
+       shot gui    [-c] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
        shot full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
        shot screen [-n NUMBER] [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
+  (no command)     stay in the background and start gui with a hotkey
+  --hotkey KEY     such as Print (the default), Ctrl+Shift+S, F9, or none
   gui              select, draw, then copy, save or accept
   full             all monitors in one picture
   screen           one monitor, by default the one under the pointer
@@ -44,6 +47,9 @@ pub struct Options {
     pub copy: bool
     /// Keep a picture on the clipboard. Only this program starts itself this way.
     pub hold: bool
+    /// Stay in the background.
+    pub stay: bool
+    pub hotkey: Option<x11.Chord>
 }
 
 /// Why the command line was refused, in words for the user.
@@ -87,14 +93,36 @@ priv fn read_crop(text: str) -> Region fails { Usage } {
     fail Usage.Bad("--region must look like 800x600+10+20, not '${text}'")
 }
 
+/// The options of the program that stays.
+priv fn parse_resident(args: Vec<str>, mut o: Options) fails { Usage } {
+    assert !o.gui
+    o.stay = true
+    o.hotkey = x11.parse_chord("Print")
+    assert o.hotkey is .Some(_)
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] != "--hotkey" { fail Usage.Bad("unknown option ${args[i]}") }
+        if i + 1u64 == args.len() { fail Usage.Bad("--hotkey needs a key, such as Ctrl+Print") }
+        let value = args[i + 1u64]
+        o.hotkey = x11.parse_chord(value)
+        if value != "none" && o.hotkey is .None {
+            fail Usage.Bad("'${value}' is not a hotkey such as Print, F9 or Ctrl+Shift+S")
+        }
+        i += 2u64
+    }
+}
+
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
         gui: false, geometry: false, hasty: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
         help: false, font: "", copy: false,
-        hold: false,
+        hold: false, stay: false, hotkey: .None,
     }
-    if args.len() == 0u64 { fail Usage.Bad("say what to capture: gui, full or screen") }
+    if args.len() == 0u64 || args[0u64] == "--hotkey" {
+        parse_resident(args, mut o)?
+        return o
+    }
     let i: u64 = 1u64
     match args[0u64] {
         "full" => { o.whole = true }

@@ -146,6 +146,8 @@ pub fn Program.start(mut p: Program) -> i32 needs { host.Spawn } fails { std.os.
 pub enum End {
     Running
     Stopped
+    /// Running again after a stop.
+    Continued
     /// It ended by itself, with this status.
     Ended(u8)
     Killed(u8)
@@ -155,14 +157,15 @@ pub enum End {
 pub fn look_at(pid: i32) -> End needs { host.Spawn } {
     assert pid > 1i32
     let status: [i32; 1] = [0i32]
-    // Do not wait (1), and also report a stop (2).
-    let got = host.Spawn.waitpid(pid, mut status, 3i32)
+    // Do not wait (1), and also report stopping (2) and going on (8).
+    let got = host.Spawn.waitpid(pid, mut status, 11i32)
     if got == 0i32 { return End.Running }
     // Only a lost child gives an error, and then there is nothing left to wait for.
     if got < 0i32 { return End.Killed(0u8) }
     assert got == pid
     let word = status[0u64]
     let signal = (word & 127i32).to_u8()
+    if word == 0xFFFFi32 { return End.Continued }
     if (word & 255i32) == 127i32 { return End.Stopped }
     if signal == 0u8 { End.Ended(((word >> 8i32) & 255i32).to_u8()) } else { End.Killed(signal) }
 }

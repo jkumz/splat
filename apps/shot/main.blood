@@ -393,7 +393,7 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
     0u8
 }
 
-priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
+pub fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     assert text.len() > 0u64
     assert EXIT_FAILED != 0u8
     std.sys.Stdio.eprintln("shot: ${text}")
@@ -417,6 +417,7 @@ pub fn main() -> u8
     }
     provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
         if o.hold { return hold() }
+        if o.stay { return stay(o) }
         provide { typeset.Hb } { run(o) }
     }
 }

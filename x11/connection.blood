@@ -51,6 +51,9 @@ pub struct Connection {
     /// A window of ours without a picture, and the server's time when its property last changed.
     pub own: u32
     pub stamp: u32
+    /// The keyboard's key numbers.
+    pub first_key: u8
+    pub last_key: u8
 }
 
 pub fn Connection.new() -> Connection {
@@ -72,6 +75,8 @@ pub fn Connection.new() -> Connection {
         segment: 0u32,
         own: 0u32,
         stamp: 0u32,
+        first_key: 8u8,
+        last_key: 255u8,
     }
 }
 
@@ -124,6 +129,9 @@ priv fn Connection.read_setup(mut c: Connection, wanted: u64)
     let vendor = get16(c.in.view_of(), 16u64).to_u64()
     let screens = c.in[20u64].to_u64()
     let formats = c.in[21u64].to_u64()
+    c.first_key = c.in[26u64]
+    c.last_key = c.in[27u64]
+    if c.first_key < 8u8 || c.last_key < c.first_key { fail x11.Error.Broken }
     // Pixels must be little-endian.
     if c.in[22u64] != 0u8 { fail x11.Error.Format { depth: 0u8 } }
     if wanted >= screens { fail x11.Error.Broken }
