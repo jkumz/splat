@@ -41,7 +41,7 @@ pub struct Desktop { pub bytes: Vec<u8>, pub width: u64 }
 /// Moves the desktop out of the shared file, from its end, giving the file's memory back on the
 /// way. So the picture is never in memory twice.
 pub fn absorb(mut file: std.os.Fd, plan: Plan, mut picture: Vec<u8>)
-    needs { std.os.Libc } fails { std.os.Errno } {
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
     let width = (plan.area.right - plan.area.left).to_u64()
     let stride = width * 4u64
     let packed = width * core.PACKED
@@ -75,7 +75,7 @@ pub fn scale_of(dpi: Option<u64>) -> f64 {
 /// Copies the desktop, then covers every monitor with a window that shows the copy.
 pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Options)
     -> (Front, Desktop)
-    needs { x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Random,
+    needs { host.Sys, x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Random,
         std.sys.Clock }
     fails { Failure, x11.Error, std.os.Errno } {
     let dpi = link.text_dpi()?

@@ -1,0 +1,59 @@
+/// Whole monitors on a Wayland desktop.
+namespace shot
+
+/// Connects to the session's compositor, if there is one that answers.
+priv fn join() -> Option<i32>
+    needs { host.Sys, std.os.Libc, std.sys.Env } {
+    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let .Some(path) = way.socket_path(display, folder) else { return .None }
+    assert path.len() > 0u64
+    let socket = host.connect_to(path, false, way.WAIT_MS) catch { _ => return .None }
+    // Whoever listens there gets our memory, and tells us what is on the screen.
+    if host.is_from(socket, user()) { return .Some(socket) }
+    host.close(socket)
+    .None
+}
+
+/// Takes the pictures. Gives none without a Wayland session.
+pub fn look_wayland(o: Options) -> Option<(Plan, std.os.Fd)>
+    needs { host.Sys, std.os.Libc, std.sys.Env } fails { Failure, way.Error, std.os.Errno } {
+    let .Some(socket) = join() else { return .None }
+    defer { host.close(socket) }
+    let d = way.Desk.new(socket)
+    defer { d.link.close() }
+    d.open()?
+    let wanted = [o.whole; 16]
+    if !o.whole {
+        // Wayland does not tell where the pointer is.
+        if o.monitor is .None && d.count > 1u64 { fail Failure.Which { count: d.count } }
+        let one = o.monitor ?? 0u64
+        if one >= d.count { fail Failure.Monitor { count: d.count } }
+        wanted[one] = true
+    }
+    let (file, size) = d.capture(wanted)?
+    errdefer { try { std.os.close(move file)? } catch { _ => () } }
+    // The mapping stays until this program ends.
+    let sheet = d.sheet(host.map(file.borrow().raw_fd(), size)?)?
+    let whole = raster.Rect { left: 0i64, top: 0i64, right: sheet.width, bottom: sheet.height }
+    let plan = Plan {
+        area: whole, monitors: [whole; 16], count: sheet.count, sheet: .Some(sheet),
+    }
+    for i in 0u64..sheet.count { plan.monitors[i] = sheet.place(i) }
+    if o.crop is .Some(r) { plan.area = crop(whole, r)? }
+    assert !plan.area.is_empty()
+    .Some((plan, move file))
+}
+
+/// The user's region inside of `area`.
+pub fn crop(area: raster.Rect, r: Region) -> raster.Rect fails { Failure } {
+    let left = area.left + r.left
+    let top = area.top + r.top
+    assert r.width > 0i64 && r.height > 0i64
+    assert !area.is_empty()
+    let kept = area.meet(raster.Rect {
+        left: left, top: top, right: left + r.width, bottom: top + r.height,
+    })
+    if kept.is_empty() { fail Failure.Outside }
+    kept
+}

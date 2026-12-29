@@ -1,0 +1,318 @@
+/// What the compositor offers, and its monitors.
+namespace way
+
+pub const MONITORS_MAX: u64 = 16u64
+const NAME_MAX: u64 = 64u64
+const SIDE_MAX: i64 = 16_384i64
+const PLACE_MAX: i64 = 1_000_000i64
+
+/// One offered interface: its number at the registry, or version 0 if it is missing.
+@derive(Copy)
+struct Offer { name: u32, version: u32 }
+
+@derive(Copy)
+pub struct Monitor {
+    /// Our objects for the monitor and for its place.
+    output: u32
+    place: u32
+    name: u32
+    pub label: [u8; 64]
+    pub label_size: u64
+    /// Pixels as the monitor scans them out, before turning.
+    mode_width: i64
+    mode_height: i64
+    /// 0 to 3 are quarter turns, 4 to 7 the same after mirroring.
+    turn: u32
+    /// In the units of the desktop.
+    left: i64
+    top: i64
+    width: i64
+    height: i64
+    whole_scale: i64
+}
+
+pub struct Desk {
+    pub link: Link
+    registry: u32
+    memory: Offer
+    places: Offer
+    sources: Offer
+    sessions: Offer
+    screens: Offer
+    outputs: [Offer; 16]
+    pub monitors: [Monitor; 16]
+    pub count: u64
+    /// Our objects for the offers above.
+    memory_object: u32
+    places_object: u32
+    sources_object: u32
+    sessions_object: u32
+    screens_object: u32
+    /// The answer to our last `sync` came.
+    synced: bool
+    /// The pictures being taken, one for each monitor.
+    takes: [Take; 16]
+}
+
+priv fn no_monitor() -> Monitor {
+    assert MONITORS_MAX == 16u64
+    assert NAME_MAX == 64u64
+    Monitor {
+        output: 0u32, place: 0u32, name: 0u32, label: [0u8; 64], label_size: 0u64,
+        mode_width: 0i64, mode_height: 0i64, turn: 0u32, left: 0i64, top: 0i64, width: 0i64,
+        height: 0i64, whole_scale: 1i64,
+    }
+}
+
+/// Connects to the session's compositor. The socket stays with the caller.
+pub fn Desk.new(fd: i32) -> Desk {
+    let none = Offer { name: 0u32, version: 0u32 }
+    assert none.version == 0u32
+    assert fd >= 0i32
+    Desk {
+        link: Link.new(fd), registry: 0u32,
+        memory: none, places: none, sources: none, sessions: none, screens: none,
+        outputs: [none; 16], monitors: [no_monitor(); 16], count: 0u64,
+        memory_object: 0u32, places_object: 0u32, sources_object: 0u32, sessions_object: 0u32,
+        screens_object: 0u32, synced: false, takes: [no_take(); 16],
+    }
+}
+
+/// Where the socket is, or none without a Wayland session.
+pub fn socket_path(display: str, folder: str) -> Option<str> {
+    if display.len() == 0u64 { return .None }
+    let path = if display.starts_with("/") { display.clone() } else { "${folder}/${display}" }
+    if !path.starts_with("/") || path.len() > host.NAME_SIZE_MAX { return .None }
+    assert path.len() > 1u64
+    .Some(path)
+}
+
+/// Learns what there is: two questions to the compositor, each with its answer.
+pub fn Desk.open(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.registry == 0u32
+    d.registry = d.link.make(Kind.Registry)?
+    d.link.begin(1u32, 1u32)?
+    d.link.put(d.registry)
+    d.link.finish()
+    d.sync()?
+    if d.memory.version == 0u32 { fail way.Error.Missing { name: "wl_shm" } }
+    if d.count == 0u64 { fail way.Error.Missing { name: "a monitor" } }
+    d.memory_object = d.bind(d.memory, "wl_shm", 1u32, Kind.Memory)?
+    d.places_object = d.bind(d.places, "zxdg_output_manager_v1", 3u32, Kind.Places)?
+    let sources = "ext_output_image_capture_source_manager_v1"
+    d.sources_object = d.bind(d.sources, sources, 1u32, Kind.Sources)?
+    let sessions = "ext_image_copy_capture_manager_v1"
+    d.sessions_object = d.bind(d.sessions, sessions, 1u32, Kind.Sessions)?
+    d.screens_object = d.bind(d.screens, "zwlr_screencopy_manager_v1", 3u32, Kind.Screens)?
+    for i in 0u64..d.count {
+        d.monitors[i].output = d.bind(d.outputs[i], "wl_output", 4u32, Kind.Output)?
+        d.monitors[i].name = d.outputs[i].name
+        if d.places_object == 0u32 { continue }
+        d.monitors[i].place = d.link.make(Kind.Place)?
+        d.link.begin(d.places_object, 1u32)?
+        d.link.put(d.monitors[i].place)
+        d.link.put(d.monitors[i].output)
+        d.link.finish()
+    }
+    d.sync()?
+    d.check_monitors()?
+    d.sort()
+}
+
+/// Asks for our own object for an offer. Gives 0 for one that is missing. Versions above ours
+/// may have events we do not know, and versions above theirs are refused.
+priv fn Desk.bind(mut d: Desk, offer: Offer, name: str, version: u32, kind: Kind) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert version > 0u32
+    assert d.registry != 0u32
+    if offer.version == 0u32 { return 0u32 }
+    let object = d.link.make(kind)?
+    d.link.begin(d.registry, 0u32)?
+    d.link.put(offer.name)
+    d.link.put_text(name)
+    d.link.put(std.num.min(offer.version, version))
+    d.link.put(object)
+    d.link.finish()
+    object
+}
+
+/// Waits until the compositor has handled everything sent so far, and handles what it sent.
+pub fn Desk.sync(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let answer = d.link.make(Kind.Callback)?
+    d.link.begin(1u32, 0u32)?
+    d.link.put(answer)
+    d.link.finish()
+    d.synced = false
+    let until = std.perf.now_ns() + WAIT_MS * 1_000_000u64
+    while !d.synced { d.step(until)? }
+    assert d.synced
+}
+
+/// Handles one event. Silence until `until_ns` is an error, and so is endless talk.
+fn Desk.step(mut d: Desk, until_ns: u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert until_ns > 0u64
+    if std.perf.now_ns() >= until_ns { fail way.Error.Silent }
+    if !d.link.next(until_ns)? { fail way.Error.Silent }
+    match d.link.kind {
+        Kind.Registry => d.on_registry()?,
+        Kind.Callback => { d.synced = true }
+        Kind.Output => d.on_output()?,
+        Kind.Place => d.on_place()?,
+        Kind.Session | Kind.Picture | Kind.Frame => d.on_take()?,
+        // Formats of `wl_shm` and the like say nothing that we need.
+        _ => (),
+    }
+    assert d.count <= MONITORS_MAX
+}
+
+priv fn Desk.on_registry(mut d: Desk) fails { way.Error } {
+    assert d.link.kind == Kind.Registry
+    if d.link.event != 0u32 {
+        // A monitor that goes makes its picture fail.
+        return
+    }
+    let name = d.link.word()?
+    let text: [u8; 64] = [0u8; 64]
+    let size = d.link.copy_text(mut text)?
+    let offer = Offer { name: name, version: d.link.word()? }
+    if offer.version == 0u32 { fail way.Error.Broken }
+    assert size <= text.len
+    let interface = std.bytes.to_str(text[0u64..size]) catch { _ => return }
+    match interface {
+        "wl_shm" => { d.memory = offer }
+        "zxdg_output_manager_v1" => { d.places = offer }
+        "ext_output_image_capture_source_manager_v1" => { d.sources = offer }
+        "ext_image_copy_capture_manager_v1" => { d.sessions = offer }
+        "zwlr_screencopy_manager_v1" => { d.screens = offer }
+        "wl_output" => {
+            // One that is plugged in after the start is not ours to show.
+            if d.memory_object != 0u32 { return }
+            if d.count == MONITORS_MAX { fail way.Error.Large }
+            d.outputs[d.count] = offer
+            d.count += 1u64
+        }
+        _ => (),
+    }
+}
+
+/// The monitor that `object` belongs to.
+priv fn Desk.owner(d: Desk, object: u32) -> u64 fails { way.Error } {
+    assert object != 0u32
+    for i in 0u64..d.count {
+        if d.monitors[i].output == object || d.monitors[i].place == object { return i }
+    }
+    assert d.count <= MONITORS_MAX
+    fail way.Error.Broken
+}
+
+priv fn Desk.on_output(mut d: Desk) fails { way.Error } {
+    let i = d.owner(d.link.object)?
+    assert i < MONITORS_MAX
+    assert d.link.kind == Kind.Output
+    match d.link.event {
+        0u32 => {
+            let left = d.link.number()?
+            let top = d.link.number()?
+            // Only a guess, for a compositor without `zxdg_output_manager_v1`.
+            if d.places_object == 0u32 { d.put_place(i, left, top)? }
+            for _ in 0u64..3u64 { let _ = d.link.word()? }
+            let text: [u8; 64] = [0u8; 64]
+            let _ = d.link.copy_text(mut text)?
+            let _ = d.link.copy_text(mut text)?
+            d.monitors[i].turn = d.link.word()?
+            if d.monitors[i].turn > 7u32 { fail way.Error.Broken }
+        }
+        1u32 => {
+            // Old compositors list other modes, too.
+            if (d.link.word()? & 1u32) == 0u32 { return }
+            d.monitors[i].mode_width = d.link.number()?
+            d.monitors[i].mode_height = d.link.number()?
+        }
+        3u32 => { d.monitors[i].whole_scale = d.link.number()? }
+        4u32 => {
+            let text: [u8; 64] = [0u8; 64]
+            d.monitors[i].label_size = d.link.copy_text(mut text)?
+            d.monitors[i].label = text
+        }
+        _ => (),
+    }
+}
+
+priv fn Desk.put_place(mut d: Desk, i: u64, left: i64, top: i64) fails { way.Error } {
+    assert i < d.count
+    assert PLACE_MAX > SIDE_MAX
+    if left < -PLACE_MAX || left > PLACE_MAX || top < -PLACE_MAX || top > PLACE_MAX {
+        fail way.Error.Broken
+    }
+    d.monitors[i].left = left
+    d.monitors[i].top = top
+}
+
+priv fn Desk.on_place(mut d: Desk) fails { way.Error } {
+    let i = d.owner(d.link.object)?
+    assert i < d.count
+    assert d.link.kind == Kind.Place
+    match d.link.event {
+        0u32 => {
+            let left = d.link.number()?
+            let top = d.link.number()?
+            d.put_place(i, left, top)?
+        }
+        1u32 => {
+            d.monitors[i].width = d.link.number()?
+            d.monitors[i].height = d.link.number()?
+        }
+        _ => (),
+    }
+}
+
+/// Every monitor needs a sane size, or nothing after this makes sense.
+priv fn Desk.check_monitors(mut d: Desk) fails { way.Error } {
+    assert d.count > 0u64
+    assert d.count <= MONITORS_MAX
+    for i in 0u64..d.count {
+        let m = d.monitors[i]
+        if m.whole_scale < 1i64 || m.whole_scale > 64i64 { fail way.Error.Broken }
+        if m.mode_width < 1i64 || m.mode_width > SIDE_MAX { fail way.Error.Broken }
+        if m.mode_height < 1i64 || m.mode_height > SIDE_MAX { fail way.Error.Broken }
+        if d.places_object == 0u32 {
+            let turned = m.turn % 2u32 == 1u32
+            let width = if turned { m.mode_height } else { m.mode_width }
+            let height = if turned { m.mode_width } else { m.mode_height }
+            d.monitors[i].width = std.num.max(width / m.whole_scale, 1i64)
+            d.monitors[i].height = std.num.max(height / m.whole_scale, 1i64)
+        }
+        let r = d.monitors[i]
+        if r.width < 1i64 || r.width > SIDE_MAX || r.height < 1i64 || r.height > SIDE_MAX {
+            fail way.Error.Broken
+        }
+    }
+}
+
+/// The compositor's order changes from run to run. Ours is from left to right, then from top to
+/// bottom, then by name.
+priv fn Desk.sort(mut d: Desk) {
+    assert d.count <= MONITORS_MAX
+    for i in 1u64..d.count {
+        let at = i
+        while at > 0u64 && comes_before(d.monitors[at], d.monitors[at - 1u64]) {
+            let kept = d.monitors[at]
+            d.monitors[at] = d.monitors[at - 1u64]
+            d.monitors[at - 1u64] = kept
+            at -= 1u64
+        }
+        assert at <= i
+    }
+}
+
+priv fn comes_before(a: Monitor, b: Monitor) -> bool {
+    if a.left != b.left { return a.left < b.left }
+    if a.top != b.top { return a.top < b.top }
+    assert a.label_size <= NAME_MAX
+    assert b.label_size <= NAME_MAX
+    for i in 0u64..NAME_MAX {
+        if a.label[i] != b.label[i] { return a.label[i] < b.label[i] }
+    }
+    a.name < b.name
+}

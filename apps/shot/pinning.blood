@@ -63,7 +63,7 @@ priv fn seal_edited(s: select.Selector, key: [u8])
 
 /// Seals a picture without annotations. It lies on one monitor, so nothing has to be blacked out.
 priv fn seal_picture(plan: Plan, picture: std.os.BorrowedFd, key: [u8])
-    needs { store.Disk, std.os.Libc } fails { store.Error, std.os.Errno } {
+    needs { host.Sys, store.Disk, std.os.Libc } fails { store.Error, std.os.Errno } {
     let size = pin_size(plan.area)
     let sheet = Sheet.new(key)
     for tile in 0u64..size.tiles() {
@@ -71,6 +71,14 @@ priv fn seal_picture(plan: Plan, picture: std.os.BorrowedFd, key: [u8])
         std.slice.fill(mut sheet.page.slice_mut(0u64, store.PAGE_SIZE), 0u8)
         for y in area.top..area.bottom {
             let (at, end) = Sheet.row(area, y)
+            if plan.sheet is .Some(screen) {
+                screen.read(
+                    plan.area.left + area.left, plan.area.top + y,
+                    mut sheet.page.slice_mut(at, end),
+                )
+                raster.to_rgba(mut sheet.page.slice_mut(at, end))
+                continue
+            }
             let from = (y.to_u64() * size.width + area.left.to_u64()) * 4u64
             let done: u64 = 0u64
             while done < end - at {

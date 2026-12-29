@@ -1,0 +1,208 @@
+/// Several captured monitors as one picture, read row by row. Nothing is joined in memory: the
+/// rows come straight from the file, turned upright and with red first.
+namespace way
+
+const SHEET_SIDE_MAX: i64 = 32_768i64
+
+/// A picture and its place on the sheet.
+@derive(Copy)
+struct Piece { shot: Shot, place: raster.Rect }
+
+@derive(Copy)
+pub struct Sheet {
+    map: host.Mapping
+    pieces: [Piece; 16]
+    pub count: u64
+    pub width: i64
+    pub height: i64
+}
+
+/// Upright size.
+priv fn Shot.size(s: Shot) -> (i64, i64) {
+    assert s.width > 0u64 && s.height > 0u64
+    assert s.turn < 8u32
+    if s.turn % 2u32 == 1u32 { (s.height.to_i64(), s.width.to_i64()) }
+    else { (s.width.to_i64(), s.height.to_i64()) }
+}
+
+/// `value * a / b`, rounded to the nearest.
+priv fn part(value: i64, a: i64, b: i64) -> i64 {
+    assert a > 0i64 && b > 0i64
+    assert value >= 0i64
+    (value * a * 2i64 + b) / (b * 2i64)
+}
+
+/// Pixels for each 120 units of the desktop, rounded to what `wp_fractional_scale_v1` can say.
+/// `wl_output.scale` is rounded up, so it cannot be used.
+priv fn Desk.scale(d: Desk, i: u64) -> i64 {
+    let (width, _) = d.takes[i].shot.size()
+    let units = d.monitors[i].width
+    assert units > 0i64
+    assert width > 0i64
+    std.num.max(part(width, 120i64, units), 1i64)
+}
+
+/// Lays the captured monitors out as they stand on the desktop. A single one keeps its own
+/// pixels. With several scales the largest rules, and the other pictures are enlarged.
+pub fn Desk.sheet(d: Desk, map: host.Mapping) -> Sheet fails { way.Error } {
+    let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let sheet = Sheet {
+        map: map, pieces: [Piece { shot: no_take().shot, place: empty }; 16], count: 0u64,
+        width: 0i64, height: 0i64,
+    }
+    let scale: i64 = 1i64
+    let left = PLACE_MAX
+    let top = PLACE_MAX
+    for i in 0u64..d.count {
+        if d.takes[i].stage != Stage.Ready { continue }
+        scale = std.num.max(scale, d.scale(i))
+        left = std.num.min(left, d.monitors[i].left)
+        top = std.num.min(top, d.monitors[i].top)
+    }
+    for i in 0u64..d.count {
+        if d.takes[i].stage != Stage.Ready { continue }
+        let (width, height) = d.takes[i].shot.size()
+        let own = d.scale(i)
+        let x = part(d.monitors[i].left - left, scale, 120i64)
+        let y = part(d.monitors[i].top - top, scale, 120i64)
+        let place = raster.Rect {
+            left: x, top: y, right: x + part(width, scale, own),
+            bottom: y + part(height, scale, own),
+        }
+        if place.right > SHEET_SIDE_MAX || place.bottom > SHEET_SIDE_MAX {
+            fail way.Error.Large
+        }
+        sheet.pieces[sheet.count] = Piece { shot: d.takes[i].shot, place: place }
+        sheet.count += 1u64
+        sheet.width = std.num.max(sheet.width, place.right)
+        sheet.height = std.num.max(sheet.height, place.bottom)
+    }
+    assert sheet.count > 0u64
+    assert sheet.width > 0i64 && sheet.height > 0i64
+    sheet
+}
+
+pub fn Sheet.place(s: Sheet, i: u64) -> raster.Rect {
+    assert i < s.count
+    assert !s.pieces[i].place.is_empty()
+    s.pieces[i].place
+}
+
+/// Fills `to` with the pixels of row `y` from `left` on. Where no monitor is, it is black.
+pub fn Sheet.read(s: Sheet, left: i64, y: i64, mut to: [u8]) needs { host.Sys } {
+    let right = left + (to.len / 4u64).to_i64()
+    assert to.len % 4u64 == 0u64 && to.len > 0u64
+    assert left >= 0i64 && right <= s.width && y >= 0i64 && y < s.height
+    for i in 0u64..to.len { to[i] = if i % 4u64 == 3u64 { 255u8 } else { 0u8 } }
+    for i in 0u64..s.count {
+        let p = s.pieces[i]
+        if y < p.place.top || y >= p.place.bottom { continue }
+        let from = std.num.max(left, p.place.left)
+        let end = std.num.min(right, p.place.right)
+        if from >= end { continue }
+        let at = (from - left).to_u64() * 4u64
+        let size = (end - from).to_u64() * 4u64
+        p.read(s.map, from - p.place.left, y - p.place.top, mut to[at..at + size])
+        if !p.shot.is_red_first { raster.to_rgba(mut to[at..at + size]) }
+        else { for k in 0u64..size / 4u64 { to[at + k * 4u64 + 3u64] = 255u8 } }
+    }
+}
+
+priv fn Piece.read(p: Piece, map: host.Mapping, x: i64, y: i64, mut to: [u8])
+    needs { host.Sys } {
+    let (width, height) = p.shot.size()
+    let wide = p.place.right - p.place.left
+    let high = p.place.bottom - p.place.top
+    assert x >= 0i64 && x < wide
+    assert y >= 0i64 && y < high
+    if width == wide && height == high { return p.shot.read(map, x, y, mut to) }
+    let across = part_of(x, width, wide)
+    // A whole factor repeats pixels, which keeps them sharp.
+    let whole = wide % width == 0i64 && high % height == 0i64
+    let down = if whole { Mix { first: y * height / high, weight: 0u32 } }
+        else { part_of(y, height, high) }
+    let below = std.num.min(down.first + 1i64, height - 1i64)
+    let four: [u8; 16] = [0u8; 16]
+    for k in 0u64..to.len / 4u64 {
+        let at = x + k.to_i64()
+        across = if whole { Mix { first: at * width / wide, weight: 0u32 } }
+            else { part_of(at, width, wide) }
+        p.shot.read(map, across.first, down.first, mut four[0u64..4u64])
+        if !whole {
+            let beside = std.num.min(across.first + 1i64, width - 1i64)
+            p.shot.read(map, beside, down.first, mut four[4u64..8u64])
+            p.shot.read(map, across.first, below, mut four[8u64..12u64])
+            p.shot.read(map, beside, below, mut four[12u64..16u64])
+        }
+        for c in 0u64..3u64 {
+            let up = blend(four[c], four[4u64 + c], across.weight)
+            let low = blend(four[8u64 + c], four[12u64 + c], across.weight)
+            let sum = up * (256u32 - down.weight) + low * down.weight
+            to[k * 4u64 + c] = ((sum + 32_768u32) >> 16u32).to_u8()
+        }
+    }
+}
+
+/// The two pixels a point lies between: the first one, and how much the next one counts of 256.
+@derive(Copy)
+struct Mix { first: i64, weight: u32 }
+
+/// Where the middle of pixel `at` of `wide` falls among `width` pixels.
+priv fn part_of(at: i64, width: i64, wide: i64) -> Mix {
+    assert at >= 0i64 && at < wide
+    assert width > 0i64
+    let place = ((2i64 * at + 1i64) * width * 256i64 / wide - 256i64) / 2i64
+    let inside = std.num.min(std.num.max(place, 0i64), (width - 1i64) * 256i64)
+    Mix { first: inside / 256i64, weight: (inside % 256i64).to_u32() }
+}
+
+/// 256 times the mixed colour.
+priv fn blend(a: u8, b: u8, weight: u32) -> u32 {
+    assert weight < 256u32
+    a.to_u32() * (256u32 - weight) + b.to_u32() * weight
+}
+
+/// Where upright pixel (x, y) lies in the file.
+priv fn Shot.at(s: Shot, x: i64, y: i64) -> i64 {
+    let (width, height) = s.size()
+    assert x >= 0i64 && x < width
+    assert y >= 0i64 && y < height
+    let right = width - 1i64 - x
+    let low = height - 1i64 - y
+    let (column, row) = match s.turn {
+        0u32 => (x, y), 1u32 => (y, right), 2u32 => (right, low), 3u32 => (low, x),
+        4u32 => (right, y), 5u32 => (y, x), 6u32 => (x, low), _ => (low, right),
+    }
+    let line = if s.is_upside_down { s.height.to_i64() - 1i64 - row } else { row }
+    s.offset.to_i64() + line * s.stride.to_i64() + column * 4i64
+}
+
+/// Copies upright pixels of row `y` as they are in the file.
+priv fn Shot.read(s: Shot, map: host.Mapping, x: i64, y: i64, mut to: [u8])
+    needs { host.Sys } {
+    let count = to.len / 4u64
+    let first = s.at(x, y)
+    let last = s.at(x + count.to_i64() - 1i64, y)
+    assert count > 0u64
+    if last - first == (count.to_i64() - 1i64) * 4i64 {
+        return map.read(first.to_u64(), mut to)
+    }
+    if first - last == (count.to_i64() - 1i64) * 4i64 {
+        map.read(last.to_u64(), mut to)
+        for i in 0u64..count / 2u64 {
+            for c in 0u64..4u64 {
+                let kept = to[i * 4u64 + c]
+                let other = (count - 1u64 - i) * 4u64 + c
+                to[i * 4u64 + c] = to[other]
+                to[other] = kept
+            }
+        }
+        return
+    }
+    // A row of the turned monitor is a column of the file.
+    let step = (last - first) / (count.to_i64() - 1i64)
+    assert step % 4i64 == 0i64
+    for i in 0u64..count {
+        map.read((first + step * i.to_i64()).to_u64(), mut to[i * 4u64..i * 4u64 + 4u64])
+    }
+}

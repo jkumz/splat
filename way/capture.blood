@@ -1,0 +1,338 @@
+/// Takes pictures of whole monitors. The compositor writes them into one file of ours, by the
+/// newer of the two protocols that it offers.
+namespace way
+
+const FORMATS_MAX: u64 = 4u64
+const BYTES_MAX: u64 = 512u64 << 20u64
+const PAGE: u64 = 4_096u64
+/// Blue lies first in memory in the first two, red in the others. The second and the last have
+/// a see-through value that means nothing here.
+const FORMATS: [u32; 4] = [1u32, 0u32, 0x3432_4258u32, 0x3432_4241u32]
+const NO_FORMAT: u64 = 9u64
+
+@derive(Copy, Eq)
+enum Stage { Idle, Asked, Described, Copying, Ready, Failed }
+
+/// One picture being taken.
+@derive(Copy)
+struct Take {
+    stage: Stage
+    source: u32
+    session: u32
+    frame: u32
+    buffer: u32
+    /// Place in `FORMATS`.
+    format: u64
+    pub shot: Shot
+}
+
+/// A picture as it lies in the file.
+@derive(Copy)
+pub struct Shot {
+    offset: u64
+    stride: u64
+    width: u64
+    height: u64
+    turn: u32
+    /// The first row in the file is the lowest.
+    is_upside_down: bool
+    is_red_first: bool
+}
+
+fn no_take() -> Take {
+    assert FORMATS.len == FORMATS_MAX
+    assert NO_FORMAT > FORMATS_MAX
+    Take {
+        stage: Stage.Idle, source: 0u32, session: 0u32, frame: 0u32, buffer: 0u32,
+        format: NO_FORMAT,
+        shot: Shot {
+            offset: 0u64, stride: 0u64, width: 0u64, height: 0u64, turn: 0u32,
+            is_upside_down: false, is_red_first: false,
+        },
+    }
+}
+
+/// Takes the monitors that `wanted` names, all at the same moment as far as the compositor can.
+/// Gives the file with the pictures and its size.
+pub fn Desk.capture(mut d: Desk, wanted: [bool; 16]) -> (std.os.Fd, u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    let newer = d.sources_object != 0u32 && d.sessions_object != 0u32
+    if !newer && d.screens_object == 0u32 {
+        fail way.Error.Missing { name: "ext-image-copy-capture or wlr-screencopy" }
+    }
+    assert d.count > 0u64
+    let first = d.try_capture(wanted, newer) catch {
+        way.Error.Failed => {
+            // A monitor that changes its mode refuses once.
+            d.forget_takes()?
+            d.sync()?
+            let again = d.try_capture(wanted, newer)?
+            return again
+        }
+        _ => ?
+    }
+    first
+}
+
+priv fn Desk.try_capture(mut d: Desk, wanted: [bool; 16], newer: bool) -> (std.os.Fd, u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error, std.os.Errno } {
+    for i in 0u64..d.count {
+        assert d.takes[i].stage == Stage.Idle
+        if wanted[i] { if newer { d.ask(i)? } else { d.ask_old(i)? } }
+    }
+    d.wait_for(Stage.Described)?
+    let size = d.lay_out()?
+    let file = host.shared_file(size)?
+    errdefer { try { std.os.close(move file)? } catch { _ => () } }
+    let fd = file.borrow().raw_fd()
+    let pool = d.link.make(Kind.Pool)?
+    d.link.begin(d.memory_object, 0u32)?
+    d.link.put(pool)
+    d.link.put(size.to_u32())
+    d.link.finish_with(fd)?
+    for i in 0u64..d.count {
+        if d.takes[i].stage == Stage.Described { d.fetch(i, pool, newer)? }
+    }
+    d.destroy(pool, 1u32)?
+    d.wait_for(Stage.Ready)?
+    host.freeze(fd)
+    (move file, size)
+}
+
+/// Sends a request without fields after which the object is gone.
+priv fn Desk.destroy(mut d: Desk, object: u32, request: u32)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert object != 0u32
+    assert request <= 8u32
+    d.link.begin(object, request)?
+    d.link.finish()
+    d.link.retire(object)
+}
+
+/// `ext-image-copy-capture`: a session tells which buffers it takes.
+priv fn Desk.ask(mut d: Desk, i: u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert i < d.count
+    let source = d.link.make(Kind.Source)?
+    d.link.begin(d.sources_object, 0u32)?
+    d.link.put(source)
+    d.link.put(d.monitors[i].output)
+    d.link.finish()
+    let session = d.link.make(Kind.Session)?
+    d.link.begin(d.sessions_object, 0u32)?
+    d.link.put(session)
+    d.link.put(source)
+    // Without the mouse pointer.
+    d.link.put(0u32)
+    d.link.finish()
+    d.takes[i].source = source
+    d.takes[i].session = session
+    d.takes[i].shot.turn = d.monitors[i].turn
+    d.takes[i].stage = Stage.Asked
+}
+
+/// `wlr-screencopy`: each frame tells which buffer it takes.
+priv fn Desk.ask_old(mut d: Desk, i: u64)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert i < d.count
+    assert d.screens_object != 0u32
+    let frame = d.link.make(Kind.Frame)?
+    d.link.begin(d.screens_object, 0u32)?
+    d.link.put(frame)
+    d.link.put(0u32)
+    d.link.put(d.monitors[i].output)
+    d.link.finish()
+    d.takes[i].frame = frame
+    d.takes[i].shot.turn = d.monitors[i].turn
+    d.takes[i].stage = Stage.Asked
+}
+
+/// Waits until every picture that was asked for is at `stage`.
+priv fn Desk.wait_for(mut d: Desk, stage: Stage)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert stage == Stage.Described || stage == Stage.Ready
+    let until = std.perf.now_ns() + WAIT_MS * 1_000_000u64
+    let before = if stage == Stage.Ready { Stage.Copying } else { Stage.Asked }
+    loop {
+        let waiting = false
+        for i in 0u64..d.count {
+            if d.takes[i].stage == Stage.Failed { fail way.Error.Failed }
+            if d.takes[i].stage == before { waiting = true }
+        }
+        if !waiting { return }
+        d.step(until)?
+    }
+}
+
+/// Gives every picture its place in the file, and the size of the file. Each begins on a page.
+priv fn Desk.lay_out(mut d: Desk) -> u64 fails { way.Error } {
+    let end: u64 = 0u64
+    for i in 0u64..d.count {
+        let t = d.takes[i]
+        if t.stage == Stage.Idle { continue }
+        if t.format == NO_FORMAT { fail way.Error.Format }
+        let s = t.shot
+        let largest = SIDE_MAX.to_u64()
+        if s.width == 0u64 || s.width > largest { fail way.Error.Broken }
+        if s.height == 0u64 || s.height > largest { fail way.Error.Broken }
+        if s.stride < s.width * 4u64 || s.stride > s.width * 4u64 + PAGE {
+            fail way.Error.Broken
+        }
+        if s.stride % 4u64 != 0u64 { fail way.Error.Broken }
+        d.takes[i].shot.offset = end
+        d.takes[i].shot.is_red_first = t.format >= 2u64
+        end += (s.stride * s.height + PAGE - 1u64) / PAGE * PAGE
+        if end > BYTES_MAX { fail way.Error.Large }
+    }
+    assert end > 0u64
+    assert end % PAGE == 0u64
+    end
+}
+
+priv fn Desk.fetch(mut d: Desk, i: u64, pool: u32, newer: bool)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let t = d.takes[i]
+    assert t.stage == Stage.Described && t.format < FORMATS_MAX
+    let buffer = d.link.make(Kind.Buffer)?
+    d.takes[i].buffer = buffer
+    d.link.begin(pool, 0u32)?
+    d.link.put(buffer)
+    d.link.put(t.shot.offset.to_u32())
+    d.link.put(t.shot.width.to_u32())
+    d.link.put(t.shot.height.to_u32())
+    d.link.put(t.shot.stride.to_u32())
+    d.link.put(FORMATS[t.format])
+    d.link.finish()
+    d.takes[i].stage = Stage.Copying
+    if !newer {
+        d.link.begin(t.frame, 0u32)?
+        d.link.put(buffer)
+        d.link.finish()
+        return
+    }
+    let frame = d.link.make(Kind.Picture)?
+    d.takes[i].frame = frame
+    d.link.begin(t.session, 0u32)?
+    d.link.put(frame)
+    d.link.finish()
+    d.link.begin(frame, 1u32)?
+    d.link.put(buffer)
+    d.link.finish()
+    // Our buffer holds nothing yet, so all of it is wanted.
+    d.link.begin(frame, 2u32)?
+    d.link.put(0u32)
+    d.link.put(0u32)
+    d.link.put(t.shot.width.to_u32())
+    d.link.put(t.shot.height.to_u32())
+    d.link.finish()
+    d.link.begin(frame, 3u32)?
+    d.link.finish()
+}
+
+fn Desk.on_take(mut d: Desk) fails { way.Error } {
+    let object = d.link.object
+    assert object != 0u32
+    assert d.count <= MONITORS_MAX
+    for i in 0u64..d.count {
+        if d.takes[i].session != object && d.takes[i].frame != object { continue }
+        match d.link.kind {
+            Kind.Session => d.on_session(i)?,
+            Kind.Picture => d.on_picture(i)?,
+            _ => d.on_frame(i)?,
+        }
+        return
+    }
+    fail way.Error.Broken
+}
+
+/// Remembers the best format that we can read.
+priv fn Desk.offer_format(mut d: Desk, i: u64, format: u32) -> bool {
+    assert i < d.count
+    for k in 0u64..FORMATS_MAX {
+        if FORMATS[k] == format && k < d.takes[i].format {
+            d.takes[i].format = k
+            return true
+        }
+    }
+    assert d.takes[i].format <= NO_FORMAT
+    false
+}
+
+priv fn Desk.on_session(mut d: Desk, i: u64) fails { way.Error } {
+    let asked = d.takes[i].stage == Stage.Asked
+    assert d.link.kind == Kind.Session
+    if d.link.event == 5u32 { d.takes[i].stage = Stage.Failed }
+    // The needs may change later. The copy fails then, and the second try asks anew.
+    if !asked { return }
+    match d.link.event {
+        0u32 => {
+            d.takes[i].shot.width = d.link.word()?.to_u64()
+            d.takes[i].shot.height = d.link.word()?.to_u64()
+            d.takes[i].shot.stride = d.takes[i].shot.width * 4u64
+        }
+        1u32 => { let _ = d.offer_format(i, d.link.word()?) }
+        4u32 => { d.takes[i].stage = Stage.Described }
+        _ => (),
+    }
+}
+
+priv fn Desk.on_picture(mut d: Desk, i: u64) fails { way.Error } {
+    assert d.link.kind == Kind.Picture
+    assert i < d.count
+    match d.link.event {
+        0u32 => {
+            d.takes[i].shot.turn = d.link.word()?
+            if d.takes[i].shot.turn > 7u32 { fail way.Error.Broken }
+        }
+        3u32 => { d.end_copy(i, Stage.Ready)? }
+        4u32 => { d.takes[i].stage = Stage.Failed }
+        _ => (),
+    }
+}
+
+/// "Ready" before we asked for a copy would leave us with an empty picture.
+priv fn Desk.end_copy(mut d: Desk, i: u64, stage: Stage) fails { way.Error } {
+    assert stage == Stage.Ready
+    assert i < d.count
+    if d.takes[i].stage != Stage.Copying { fail way.Error.Broken }
+    d.takes[i].stage = stage
+}
+
+priv fn Desk.on_frame(mut d: Desk, i: u64) fails { way.Error } {
+    assert d.link.kind == Kind.Frame
+    assert i < d.count
+    let asked = d.takes[i].stage == Stage.Asked
+    match d.link.event {
+        0u32 => {
+            if !asked { return }
+            if d.offer_format(i, d.link.word()?) {
+                d.takes[i].shot.width = d.link.word()?.to_u64()
+                d.takes[i].shot.height = d.link.word()?.to_u64()
+                d.takes[i].shot.stride = d.link.word()?.to_u64()
+            }
+            // Before version 3 there is only this one, and nothing says so.
+            if d.screens.version < 3u32 { d.takes[i].stage = Stage.Described }
+        }
+        1u32 => { d.takes[i].shot.is_upside_down = (d.link.word()? & 1u32) != 0u32 }
+        2u32 => { d.end_copy(i, Stage.Ready)? }
+        3u32 => { d.takes[i].stage = Stage.Failed }
+        6u32 => { if asked { d.takes[i].stage = Stage.Described } }
+        _ => (),
+    }
+}
+
+/// Destroys the objects of the last try, so that a new one can begin.
+priv fn Desk.forget_takes(mut d: Desk)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.count <= MONITORS_MAX
+    for i in 0u64..d.count {
+        let t = d.takes[i]
+        let old = t.session == 0u32
+        if t.frame != 0u32 { d.destroy(t.frame, if old { 1u32 } else { 0u32 })? }
+        if t.session != 0u32 { d.destroy(t.session, 1u32)? }
+        if t.source != 0u32 { d.destroy(t.source, 0u32)? }
+        if t.buffer != 0u32 { d.destroy(t.buffer, 0u32)? }
+        d.takes[i] = no_take()
+        assert d.takes[i].stage == Stage.Idle
+    }
+}

@@ -13,13 +13,20 @@ const AUTHORITY_SIZE_MAX: u64 = 1u64 << 20u64
 
 /// What goes wrong outside the packages.
 pub enum Failure {
-    NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled, Open
+    NoDisplay, NoServer, Outside, Busy, Cancelled, Open
+    Monitor { count: u64 }, Which { count: u64 }
     /// Where the picture was saved instead, or nothing.
     NotCopied { path: str }
     NotPinned { path: str, full: bool }
 }
 
-pub struct Plan { pub area: raster.Rect, pub monitors: [raster.Rect; 16], pub count: u64 }
+pub struct Plan {
+    pub area: raster.Rect
+    pub monitors: [raster.Rect; 16]
+    pub count: u64
+    /// On Wayland, how to read the pictures of the monitors.
+    pub sheet: Option<way.Sheet>
+}
 
 /// Logs in with the user's cookie, if there is one.
 pub fn login(mut c: x11.Connection, address: x11.Address)
@@ -46,7 +53,7 @@ pub fn login(mut c: x11.Connection, address: x11.Address)
 priv fn choose(mut c: x11.Connection, o: Options) -> Plan
     needs { x11.Wire } fails { x11.Error, Failure } {
     let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
-    let plan = Plan { area: empty, monitors: [empty; 16], count: 0u64 }
+    let plan = Plan { area: empty, monitors: [empty; 16], count: 0u64, sheet: .None }
     plan.count = c.monitors(mut plan.monitors)?
     assert plan.count > 0u64
     assert plan.count <= x11.MONITORS_MAX
@@ -68,21 +75,15 @@ priv fn choose(mut c: x11.Connection, o: Options) -> Plan
             if x >= r.left && x < r.right && y >= r.top && y < r.bottom { plan.area = r }
         }
     }
-    if o.crop is .Some(r) {
-        let left = plan.area.left + r.left
-        let top = plan.area.top + r.top
-        plan.area = plan.area.meet(raster.Rect {
-            left: left, top: top, right: left + r.width, bottom: top + r.height,
-        })
-        if plan.area.is_empty() { fail Failure.Outside }
-    }
+    if o.crop is .Some(r) { plan.area = crop(plan.area, r)? }
     plan
 }
 
 /// Reads one row, and blacks out what no monitor shows.
 pub fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut to: [u8])
-    needs { std.os.Libc } fails { std.os.Errno } {
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
     assert from.len == to.len
+    if plan.sheet is .Some(sheet) { return sheet.read(plan.area.left, y, mut to) }
     let size = from.len
     let at = (y - plan.area.top).to_u64() * size
     let done: u64 = 0u64
@@ -105,7 +106,7 @@ pub fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut
 
 /// Compresses the captured area.
 pub fn encode(plan: Plan, picture: std.os.BorrowedFd)
-    needs { png.Sink, std.os.Libc } fails { png.Error, std.os.Errno } {
+    needs { png.Sink, host.Sys, std.os.Libc } fails { png.Error, std.os.Errno } {
     let width = (plan.area.right - plan.area.left).to_u64()
     let size = width * 4u64
     assert width > 0u64
@@ -153,7 +154,7 @@ pub fn take(mut c: x11.Connection, o: Options) -> (Plan, std.os.Fd)
 }
 
 priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
-    needs { std.os.Libc } fails { png.Error, std.os.Errno } {
+    needs { host.Sys, std.os.Libc } fails { png.Error, std.os.Errno } {
     assert !plan.area.is_empty()
     assert target >= 0i32
     provide { png.Sink.File(target) } { encode(plan, picture)? }
@@ -171,7 +172,7 @@ pub fn new_target(o: Options) -> files.Target
 
 /// Makes the file, fills it, and removes it again if that fails.
 priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
-    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
+    needs { host.Sys, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
     fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
@@ -216,7 +217,7 @@ priv fn save_edited(s: select.Selector, o: Options) -> str
 
 /// Lets the user select and draw. The connection ends here, which removes the windows.
 priv fn interact(o: Options) -> (Front, Desktop, select.Verdict)
-    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { host.Sys, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Random,
         std.sys.Clock }
     fails { Failure, x11.Error, store.Error, std.os.Errno } {
@@ -305,8 +306,9 @@ pub fn connect() -> (x11.Address, std.os.Fd)
 /// Everything that needs the server. The connection ends here, so the server can drop its side
 /// while the picture is compressed.
 priv fn look(o: Options) -> (Plan, std.os.Fd)
-    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs }
-    fails { Failure, x11.Error, std.os.Errno } {
+    needs { host.Sys, std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs }
+    fails { Failure, x11.Error, way.Error, std.os.Errno } {
+    if look_wayland(o)? is .Some(seen) { return move seen }
     let (address, socket) = connect()?
     defer { try { std.os.close(move socket)? } catch { _ => () } }
     let c = x11.Connection.new()
@@ -321,7 +323,7 @@ priv fn shoot(o: Options) -> str
     needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
-    fails { Failure, files.Error, png.Error, x11.Error, store.Error, std.os.Errno,
+    fails { Failure, files.Error, png.Error, x11.Error, way.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
     assert o.delay_ms <= 3_600_000u64
     if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
@@ -353,10 +355,20 @@ priv fn attempt(o: Options) -> (u8, str)
     assert !o.raw || o.path.len() == 0u64
     assert o.delay_ms <= 3_600_000u64
     let path = shoot(o) catch {
-        Failure.NoDisplay => return failed("DISPLAY is not set to a local X11 display such as :0"),
+        Failure.NoDisplay => return failed(
+            "neither WAYLAND_DISPLAY nor DISPLAY names a desktop that answers"),
         Failure.NoServer => return failed("no X11 server answers on this DISPLAY"),
         Failure.Monitor { count } =>
             return failed("no such monitor, there are ${count}, counted from 0"),
+        Failure.Which { count } =>
+            return failed("there are ${count} monitors, choose one with -n, counted from 0"),
+        way.Error.Refused { text } => return failed("the desktop ended the connection, ${text}"),
+        way.Error.Broken => return failed("the connection to the desktop broke"),
+        way.Error.Silent => return failed("the desktop does not answer"),
+        way.Error.Missing { name } => return failed("this desktop does not offer ${name}"),
+        way.Error.Format => return failed("the desktop offers only unknown pixel formats"),
+        way.Error.Failed => return failed("the desktop could not take the picture"),
+        way.Error.Large => return failed("the picture would be too large"),
         Failure.Outside => return failed("the region lies outside the picture"),
         Failure.Busy => return failed("another program holds the mouse or the keyboard"),
         Failure.Cancelled => return (EXIT_CANCELLED, "cancelled"),

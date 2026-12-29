@@ -1,0 +1,7 @@
+/// A small Wayland client over a raw socket: monitors and pictures of the screen.
+Package {
+    name: "way"
+    caps: []
+    deps: [Dep { name: "host", caps: [], allow_ffi: true }, Dep { name: "raster", caps: [] }]
+    ffi: Ffi {}
+}
