@@ -20,6 +20,8 @@ pub service Wire {
     fn send(bytes: [u8]) fails { x11.Error }
     /// Sends bytes together with an open file, which the server then owns as well.
     fn send_file(bytes: [u8], file: i32) fails { x11.Error }
+    /// Says if bytes can be read, waiting at most `ms`.
+    fn wait(ms: u64) -> bool fails { x11.Error }
     /// Fills `to` completely, or fails.
     fn receive(mut to: [u8]) fails { x11.Error }
 }
@@ -48,6 +50,7 @@ pub shareable extern service Kernel {
         fails { std.os.Errno } = "setsockopt";
     fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno }
         = "memfd_create";
+    fn alarm(seconds: u32) -> u32 = "alarm";
 }
 
 /// `struct cmsghdr` with one descriptor: length (8), level (4), type (4), descriptor (4), pad.
@@ -63,6 +66,17 @@ pub layer x11.Wire.Socket(fd: i32): x11.Wire needs { std.os.Libc, x11.Kernel } {
     }
     fn send_file(bytes: [u8], file: i32) fails { x11.Error } {
         send_with_file(fd, bytes, file)?
+    }
+    fn wait(ms: u64) -> bool fails { x11.Error } {
+        assert ms <= 3_600_000u64
+        let batch = std.os.poll_batch(fd, std.os.POLLIN)
+        let ready = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), ms.to_i32()) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { return false }
+                fail x11.Error.Broken
+            }
+        }
+        ready > 0i32
     }
     fn receive(mut to: [u8]) fails { x11.Error } {
         let done: u64 = 0u64
@@ -130,6 +144,21 @@ pub fn limit_wait(fd: i32) needs { x11.Kernel } fails { std.os.Errno } {
     let level = SOCKET_LEVEL.to_i32()
     let done = x11.Kernel.setsockopt(fd, level, OPTION_RECEIVE_TIMEOUT, time, 16u32)?
     assert done == 0i32
+}
+
+/// Ends this process unless it is called again in time. A program that holds all input and hangs
+/// would lock the user out, but the server takes the input back when the program ends.
+pub fn keep_alive(seconds: u32) needs { x11.Kernel } {
+    assert seconds > 0u32
+    let left = x11.Kernel.alarm(seconds)
+    assert left <= seconds
+}
+
+/// The program holds nothing any more, so it may take its time.
+pub fn stop_alarm() needs { x11.Kernel } {
+    let _ = x11.Kernel.alarm(0u32)
+    let left = x11.Kernel.alarm(0u32)
+    assert left == 0u32
 }
 
 /// A file that exists only in memory, of a fixed size.

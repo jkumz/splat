@@ -3,5 +3,5 @@ Package {
     name: "x11"
     caps: []
     deps: [Dep { name: "raster", caps: [] }]
-    ffi: Ffi { symbols: ["sendmsg", "memfd_create", "memcpy", "setsockopt"] }
+    ffi: Ffi { symbols: ["sendmsg", "memfd_create", "memcpy", "setsockopt", "alarm"] }
 }

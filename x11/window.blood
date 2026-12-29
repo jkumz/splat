@@ -1,0 +1,425 @@
+/// Windows that cover monitors, the pixels in them, and the input they take.
+namespace x11
+
+/// Bytes of pixels in one strip. Two strips are in flight at most.
+pub const STRIP_SIZE: u64 = 262_144u64
+const STRIPS: u64 = 2u64
+/// The most one request may carry when pixels go by socket.
+const REQUEST_SIZE_MAX: u64 = 262_140u64
+
+const OP_CREATE_WINDOW: u8 = 1u8
+const OP_MAP_WINDOW: u8 = 8u8
+const OP_INTERN_ATOM: u8 = 16u8
+const OP_CHANGE_PROPERTY: u8 = 18u8
+const OP_GRAB_POINTER: u8 = 26u8
+const OP_UNGRAB_POINTER: u8 = 27u8
+const OP_CHANGE_GRAB: u8 = 30u8
+const OP_GRAB_KEYBOARD: u8 = 31u8
+const OP_UNGRAB_KEYBOARD: u8 = 32u8
+const OP_OPEN_FONT: u8 = 45u8
+const OP_CREATE_GC: u8 = 55u8
+const OP_PUT_IMAGE: u8 = 72u8
+const OP_CREATE_CURSOR: u8 = 94u8
+const SHM_PUT_IMAGE: u8 = 3u8
+
+/// Our names for server objects, counted from the first one we may use. The capture uses 0 to 15.
+const NAME_WINDOW: u32 = 16u32
+const NAME_CONTEXT: u32 = 32u32
+const NAME_STRIPS: u32 = 33u32
+const NAME_FONT: u32 = 34u32
+const NAME_CURSOR: u32 = 48u32
+
+/// Pointer shapes, by their numbers in the server's cursor font.
+@derive(Copy, Eq)
+pub enum Cursor { Cross, Arrow, Move, Across, Along, TopLeft, TopRight, BottomLeft, BottomRight }
+
+const CURSORS: u64 = 9u64
+
+priv fn glyph_of(index: u64) -> i64 {
+    assert index < CURSORS
+    let glyphs: [i64; 9] = [34i64, 68i64, 52i64, 108i64, 116i64, 134i64, 136i64, 12i64, 14i64]
+    assert glyphs[index] < 154i64
+    glyphs[index]
+}
+
+priv fn Cursor.index(c: Cursor) -> u64 {
+    match c {
+        .Cross => 0u64,
+        .Arrow => 1u64,
+        .Move => 2u64,
+        .Across => 3u64,
+        .Along => 4u64,
+        .TopLeft => 5u64,
+        .TopRight => 6u64,
+        .BottomLeft => 7u64,
+        .BottomRight => 8u64,
+    }
+}
+
+/// Input and changes. Places are desktop pixels.
+@derive(Copy)
+pub enum Event {
+    Press { button: u8, x: i64, y: i64, state: u32 }
+    Release { button: u8, x: i64, y: i64, state: u32 }
+    Motion { x: i64, y: i64, state: u32 }
+    Key { code: u8, state: u32 }
+    KeyUp { code: u8, state: u32 }
+    Damaged(raster.Rect)
+    /// Something covers a whole window of ours, for example a screen locker.
+    Covered
+    Uncovered
+    /// Monitors were added, removed or resized.
+    Monitors
+    /// The keyboard layout changed.
+    Keyboard
+    Other
+}
+
+pub struct Screen {
+    priv areas: [raster.Rect; 16]
+    priv count: u64
+    /// The shared strips, or none when pixels go by socket.
+    priv file: Option<i32>
+    priv shared: Extension
+    priv keys: Extension
+    priv randr: Extension
+    priv busy: [bool; 2]
+    priv turn: u64
+    priv cursor: Cursor
+}
+
+const NO_EXTENSION: Extension = Extension { major: 0u8, event: 0u8 }
+
+pub fn Screen.count(s: Screen) -> u64 { s.count }
+pub fn Screen.area(s: Screen, index: u64) -> raster.Rect {
+    assert index < s.count
+    assert s.count <= MONITORS_MAX
+    s.areas[index]
+}
+pub fn Screen.keys_major(s: Screen) -> u8 { s.keys.major }
+
+/// Prepares everything the windows share. `file` holds the strips and must have
+/// `strips_size()` bytes. It must stay open as long as the screen is used.
+pub fn Screen.open(mut c: Connection, file: std.os.BorrowedFd) -> Screen
+    needs { x11.Wire } fails { x11.Error } {
+    assert c.root != 0u32
+    let none = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let s = Screen {
+        areas: [none; 16], count: 0u64, file: .None, shared: NO_EXTENSION, keys: NO_EXTENSION,
+        randr: NO_EXTENSION, busy: [false; 2], turn: 0u64, cursor: Cursor.Cross,
+    }
+    c.start(OP_CREATE_GC, 0u8, 20u64)
+    c.arg32(4u64, c.resource + NAME_CONTEXT)
+    c.arg32(8u64, c.root)
+    // Without this bit the server would report every copy.
+    c.arg32(12u64, 0x1_0000u32)
+    x11.Wire.send(c.out[0u64..20u64])?
+    s.make_cursors(mut c)?
+    s.attach(mut c, file)?
+    if c.extension("RANDR")? is .Some(randr) {
+        s.randr = randr
+        c.start(randr.major, 4u8, 12u64)
+        c.arg32(4u64, c.root)
+        c.arg32(8u64, 7u32)
+        x11.Wire.send(c.out[0u64..12u64])?
+    }
+    s.watch_keyboard(mut c)?
+    assert s.count == 0u64
+    s
+}
+
+pub fn strips_size() -> u64 { STRIP_SIZE * STRIPS }
+
+priv fn Screen.attach(mut s: Screen, mut c: Connection, file: std.os.BorrowedFd)
+    needs { x11.Wire } fails { x11.Error } {
+    assert s.file is .None
+    let .Some(shared) = c.extension("MIT-SHM")? else { return }
+    c.start(shared.major, 0u8, 4u64)
+    x11.Wire.send(c.out[0u64..4u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    if get16(c.head, 8u64) * 100u32 + get16(c.head, 10u64) < 102u32 { return }
+    c.start(shared.major, SHM_ATTACH_FILE, 12u64)
+    c.arg32(4u64, c.resource + NAME_STRIPS)
+    // The server only reads the strips.
+    c.out[8u64] = 1u8
+    let sequence = c.sequence
+    x11.Wire.send_file(c.out[0u64..12u64], file.raw_fd())?
+    c.sync()?
+    if c.late.code != 0u8 && c.late.sequence == sequence { return }
+    s.shared = shared
+    s.file = .Some(file.raw_fd())
+    assert s.shared.major >= 128u8
+}
+
+priv fn Screen.make_cursors(s: Screen, mut c: Connection)
+    needs { x11.Wire } fails { x11.Error } {
+    assert s.count == 0u64
+    assert c.resource != 0u32
+    let name = "cursor"
+    c.start(OP_OPEN_FONT, 0u8, 20u64)
+    c.arg32(4u64, c.resource + NAME_FONT)
+    c.arg16(8u64, name.len().to_i64())
+    for i in 0u64..name.len() { c.out[12u64 + i] = name.byte(i) }
+    x11.Wire.send(c.out[0u64..20u64])?
+    for index in 0u64..CURSORS {
+        let glyph = glyph_of(index)
+        // The mask of a glyph follows it in the font.
+        assert glyph % 2i64 == 0i64
+        c.start(OP_CREATE_CURSOR, 0u8, 32u64)
+        c.arg32(4u64, c.resource + NAME_CURSOR + index.to_u32())
+        c.arg32(8u64, c.resource + NAME_FONT)
+        c.arg32(12u64, c.resource + NAME_FONT)
+        c.arg16(16u64, glyph)
+        c.arg16(18u64, glyph + 1i64)
+        for i in 0u64..3u64 { c.arg16(26u64 + i * 2u64, 65_535i64) }
+        x11.Wire.send(c.out[0u64..32u64])?
+    }
+}
+
+priv fn Screen.watch_keyboard(mut s: Screen, mut c: Connection)
+    needs { x11.Wire } fails { x11.Error } {
+    assert s.keys.major == 0u8
+    let .Some(keys) = c.extension("XKEYBOARD")? else { return }
+    c.start(keys.major, 0u8, 8u64)
+    c.arg16(4u64, 1i64)
+    x11.Wire.send(c.out[0u64..8u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    if c.head[1u64] == 0u8 { return }
+    // New keyboards and changed key maps.
+    c.start(keys.major, 1u8, 16u64)
+    c.arg16(4u64, 0x100i64)
+    c.arg16(6u64, 3i64)
+    c.arg16(10u64, 3i64)
+    c.arg16(12u64, 0xFFi64)
+    c.arg16(14u64, 0xFFi64)
+    x11.Wire.send(c.out[0u64..16u64])?
+    s.keys = keys
+    assert s.keys.major >= 128u8
+}
+
+/// Covers `area` with a window. The old picture stays visible until something is shown.
+pub fn Screen.cover(mut s: Screen, mut c: Connection, area: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    assert !area.is_empty()
+    assert s.count < MONITORS_MAX
+    let window = c.resource + NAME_WINDOW + s.count.to_u32()
+    c.start(OP_CREATE_WINDOW, 0u8, 44u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, c.root)
+    c.put_area(12u64, area)
+    c.arg16(22u64, 1i64)
+    // Bypass the window manager, then the events, then the pointer shape.
+    c.arg32(28u64, 0x4A00u32)
+    c.arg32(32u64, 1u32)
+    c.arg32(36u64, 0x3_804Fu32)
+    c.arg32(40u64, c.resource + NAME_CURSOR + s.cursor.index().to_u32())
+    x11.Wire.send(c.out[0u64..44u64])?
+    let atom = c.atom("_NET_WM_BYPASS_COMPOSITOR")?
+    c.start(OP_CHANGE_PROPERTY, 0u8, 28u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, atom)
+    c.arg32(12u64, 6u32)
+    c.out[16u64] = 32u8
+    c.arg32(20u64, 1u32)
+    c.arg32(24u64, 1u32)
+    x11.Wire.send(c.out[0u64..28u64])?
+    c.start(OP_MAP_WINDOW, 0u8, 8u64)
+    c.arg32(4u64, window)
+    x11.Wire.send(c.out[0u64..8u64])?
+    s.areas[s.count] = area
+    s.count += 1u64
+}
+
+priv fn Connection.atom(mut c: Connection, name: str) -> u32
+    needs { x11.Wire } fails { x11.Error } {
+    let size = 8u64 + (name.len() + 3u64) / 4u64 * 4u64
+    assert name.len() > 0u64
+    assert size <= 128u64
+    c.start(OP_INTERN_ATOM, 0u8, size)
+    c.arg16(4u64, name.len().to_i64())
+    for i in 0u64..name.len() { c.out[8u64 + i] = name.byte(i) }
+    x11.Wire.send(c.out[0u64..size])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    get32(c.head, 8u64)
+}
+
+/// Shows `pixels` (blue, green, red, unused, without gaps) at `area`, which must lie in
+/// window `index`. The caller may reuse `pixels` at once.
+pub fn Screen.show(mut s: Screen, mut c: Connection, index: u64, area: raster.Rect, pixels: [u8])
+    needs { x11.Wire, std.os.FdAtSys } fails { x11.Error, std.os.Errno } {
+    assert pixels.len == picture_size(area) && pixels.len <= STRIP_SIZE
+    assert area.meet(s.area(index)) == area
+    let .Some(file) = s.file else {
+        s.show_by_socket(mut c, index, area, pixels)?
+        return
+    }
+    let strip = s.turn
+    s.wait_for(mut c, strip)?
+    let done: u64 = 0u64
+    let strip_at = strip * STRIP_SIZE
+    while done < pixels.len {
+        let step = std.os.FdAtSys.pwrite(file, pixels[done..], (strip_at + done).to_i64())?
+        if step <= 0i64 { fail std.os.Errno { code: std.os.EIO } }
+        done += step.to_u64()
+    }
+    let place = s.areas[index]
+    let width = area.right - area.left
+    let height = area.bottom - area.top
+    c.start(s.shared.major, SHM_PUT_IMAGE, 40u64)
+    c.arg32(4u64, c.resource + NAME_WINDOW + index.to_u32())
+    c.arg32(8u64, c.resource + NAME_CONTEXT)
+    c.arg16(12u64, width)
+    c.arg16(14u64, height)
+    c.arg16(20u64, width)
+    c.arg16(22u64, height)
+    c.arg16(24u64, area.left - place.left)
+    c.arg16(26u64, area.top - place.top)
+    c.out[28u64] = 24u8
+    c.out[29u64] = 2u8
+    c.arg32(32u64, c.resource + NAME_STRIPS)
+    c.arg32(36u64, strip_at.to_u32())
+    x11.Wire.send(c.out[0u64..40u64])?
+    s.busy[strip] = true
+    s.turn = (strip + 1u64) % STRIPS
+}
+
+/// Waits until the server has read a strip. Reusing it earlier would show torn pixels. Any reply
+/// proves it, because the server copies the strip while it handles the request.
+priv fn Screen.wait_for(mut s: Screen, mut c: Connection, strip: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert strip < STRIPS
+    if !s.busy[strip] { return }
+    c.sync()?
+    // The server handles requests in order, so after a reply every strip has been read.
+    for i in 0u64..STRIPS { s.busy[i] = false }
+    if c.late.code != 0u8 { fail x11.Error.Refused { code: c.late.code, request: 0u8 } }
+    assert !s.busy[strip]
+}
+
+priv fn Screen.show_by_socket(
+    s: Screen, mut c: Connection, index: u64, area: raster.Rect, pixels: [u8],
+) needs { x11.Wire } fails { x11.Error } {
+    let row = (area.right - area.left).to_u64() * 4u64
+    let rows_max = ((REQUEST_SIZE_MAX - 24u64) / row).to_i64()
+    assert rows_max > 0i64
+    let place = s.area(index)
+    let y = area.top
+    while y < area.bottom {
+        let rows = std.num.min(area.bottom - y, rows_max)
+        let from = (y - area.top).to_u64() * row
+        let size = rows.to_u64() * row
+        c.start(OP_PUT_IMAGE, 2u8, 24u64)
+        c.arg16(2u64, ((24u64 + size) / 4u64).to_i64())
+        c.arg32(4u64, c.resource + NAME_WINDOW + index.to_u32())
+        c.arg32(8u64, c.resource + NAME_CONTEXT)
+        c.arg16(12u64, area.right - area.left)
+        c.arg16(14u64, rows)
+        c.arg16(16u64, area.left - place.left)
+        c.arg16(18u64, y - place.top)
+        c.out[21u64] = 24u8
+        x11.Wire.send(c.out[0u64..24u64])?
+        x11.Wire.send(pixels[from..from + size])?
+        y += rows
+    }
+    assert y == area.bottom
+}
+
+/// Asks for all mouse and keyboard input. Gives false while another program has it. The root
+/// window takes it, so this also works before our windows exist.
+pub fn Screen.grab(s: Screen, mut c: Connection) -> bool needs { x11.Wire } fails { x11.Error } {
+    let window = c.root
+    assert window != 0u32
+    c.start(OP_GRAB_KEYBOARD, 0u8, 16u64)
+    c.arg32(4u64, window)
+    c.out[12u64] = 1u8
+    c.out[13u64] = 1u8
+    x11.Wire.send(c.out[0u64..16u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    if c.head[1u64] != 0u8 { return false }
+    c.start(OP_GRAB_POINTER, 0u8, 24u64)
+    c.arg32(4u64, window)
+    // Presses, releases and motion.
+    c.arg16(8u64, 0x4Ci64)
+    c.out[10u64] = 1u8
+    c.out[11u64] = 1u8
+    c.arg32(16u64, c.resource + NAME_CURSOR + s.cursor.index().to_u32())
+    x11.Wire.send(c.out[0u64..24u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    if c.head[1u64] == 0u8 { return true }
+    s.release(mut c)?
+    assert c.left == 0u64
+    false
+}
+
+/// Gives the input back.
+pub fn Screen.release(s: Screen, mut c: Connection) needs { x11.Wire } fails { x11.Error } {
+    assert s.count <= MONITORS_MAX
+    let requests: [u8; 2] = [OP_UNGRAB_KEYBOARD, OP_UNGRAB_POINTER]
+    for i in 0u64..2u64 {
+        c.start(requests[i], 0u8, 8u64)
+        x11.Wire.send(c.out[0u64..8u64])?
+    }
+    assert c.left == 0u64
+}
+
+/// Changes the pointer shape while we hold the pointer.
+pub fn Screen.point(mut s: Screen, mut c: Connection, cursor: Cursor)
+    needs { x11.Wire } fails { x11.Error } {
+    if s.cursor == cursor { return }
+    assert s.count <= MONITORS_MAX
+    s.cursor = cursor
+    c.start(OP_CHANGE_GRAB, 0u8, 16u64)
+    c.arg32(4u64, c.resource + NAME_CURSOR + cursor.index().to_u32())
+    c.arg16(12u64, 0x4Ci64)
+    x11.Wire.send(c.out[0u64..16u64])?
+    assert s.cursor == cursor
+}
+
+/// The next event, or none within `wait_ms`.
+pub fn Screen.next(s: Screen, mut c: Connection, wait_ms: u64) -> Option<Event>
+    needs { x11.Wire } fails { x11.Error } {
+    if !c.read_event(wait_ms)? { return .None }
+    let kind = c.head[0u64] & 127u8
+    assert c.left == 0u64
+    assert kind != 1u8
+    if s.randr.major != 0u8 && (kind == s.randr.event || kind == s.randr.event + 1u8) {
+        return .Some(Event.Monitors)
+    }
+    if s.keys.major != 0u8 && kind == s.keys.event { return .Some(Event.Keyboard) }
+    if kind >= 2u8 && kind <= 6u8 { return .Some(input_event(kind, c.head)) }
+    if kind == 12u8 {
+        let index = (get32(c.head, 4u64) - c.resource - NAME_WINDOW).to_u64()
+        if index >= s.count { return .Some(Event.Other) }
+        let left = s.areas[index].left + get16(c.head, 8u64).to_i64()
+        let top = s.areas[index].top + get16(c.head, 10u64).to_i64()
+        return .Some(Event.Damaged(raster.Rect {
+            left: left, top: top, right: left + get16(c.head, 12u64).to_i64(),
+            bottom: top + get16(c.head, 14u64).to_i64(),
+        }.meet(s.areas[index])))
+    }
+    if kind == 15u8 {
+        return .Some(if c.head[8u64] == 2u8 { Event.Covered } else { Event.Uncovered })
+    }
+    .Some(Event.Other)
+}
+
+priv fn input_event(kind: u8, head: [u8]) -> Event {
+    assert kind >= 2u8 && kind <= 6u8
+    assert head.len == 32u64
+    let detail = head[1u64]
+    let x = get_place(head, 20u64)
+    let y = get_place(head, 22u64)
+    let state = get16(head, 28u64)
+    match kind {
+        2u8 => Event.Key { code: detail, state: state },
+        3u8 => Event.KeyUp { code: detail, state: state },
+        4u8 => Event.Press { button: detail, x: x, y: y, state: state },
+        5u8 => Event.Release { button: detail, x: x, y: y, state: state },
+        _ => Event.Motion { x: x, y: y, state: state },
+    }
+}
