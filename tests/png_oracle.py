@@ -6,6 +6,7 @@ import concurrent.futures
 import io
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +62,33 @@ def check(case):
     return f"{flag} {name}: {out.stat().st_size} bytes, {ratio:.3f} of Pillow, {run.stderr.strip()}"
 
 
+def check_profile(size):
+    """Pillow reads the same profile back, and the pixels are the same."""
+    profile = rng.integers(0, 256, size, np.uint8).tobytes()
+    pixels = rng.integers(0, 256, (5, 40, 4), np.uint8)
+    raw, icc, out = WORK / "icc.rgba", WORK / "icc.icc", WORK / f"icc-{size}.png"
+    raw.write_bytes(pixels.tobytes())
+    icc.write_bytes(profile)
+    run = subprocess.run([PROGRAM, raw, "40", "5", out, "rgb", icc], capture_output=True, text=True,
+                         check=False)
+    if size == 0 or size > 1 << 20:
+        return None if run.returncode else f"FAIL profile {size}: accepted"
+    if run.returncode or "allocations=0 " not in run.stderr:
+        return f"FAIL profile {size}: exit {run.returncode} {run.stderr[-300:]}"
+    data = out.read_bytes()
+    at = 8
+    while at < len(data):
+        end = at + 12 + int.from_bytes(data[at:at + 4])
+        if zlib.crc32(data[at + 4:end - 4]) != int.from_bytes(data[end - 4:end]):
+            return f"FAIL profile {size}: checksum of {data[at + 4:at + 8]}"
+        at = end
+    image = Image.open(out)
+    if image.info.get("icc_profile") != profile:
+        return f"FAIL profile {size}: another profile"
+    same = np.array_equal(np.asarray(image), pixels[..., :3])
+    return None if same else f"FAIL profile {size}: pixels differ"
+
+
 cases = [(f"{kind}-{w}x{h}-{mode}", p, mode, False)
          for w in [*range(1, 41), 257, 16384] for h in (1, 9)
          for mode in ("rgb", "rgba") for kind, p in patterns(w, h)]
@@ -71,6 +99,10 @@ cases += [("distant-rgb", distant(720, 900), "rgb", False),
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     failures = [r for r in pool.map(check, cases) if r]
 print(f"{len(cases) - len(failures)} of {len(cases)} generated pictures match", *failures[:10], sep="\n")
+SIZES = (0, 1, 548, 4096, 65535, 65536, 131070, 131071, 1 << 20, (1 << 20) + 1)
+wrong = [r for r in map(check_profile, SIZES) if r]
+print(f"{len(SIZES) - len(wrong)} of {len(SIZES)} profiles right", *wrong, sep="\n")
+failures += wrong
 for path in sys.argv[3:]:
     pixels = np.asarray(Image.open(path).convert("RGBA"))
     line = check((Path(path).stem, pixels, "rgb", True))

@@ -1,15 +1,19 @@
 namespace png_check
 
-/// Arguments: input file, width, height, output file, `rgb` or `rgba`.
+/// Arguments: input file, width, height, output file, `rgb` or `rgba`, and maybe a file
+/// with a colour profile.
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno, png.Error, std.Malformed, std.Overflow } {
     let args = std.os.args()
-    assert args.len() == 5u64
+    assert args.len() == 5u64 || args.len() == 6u64
     let width = std.text.parse_u64(args[1u64])?
     let height = std.text.parse_u64(args[2u64])?
     let colour = if args[4u64] == "rgb" { png.Colour.Rgb } else { png.Colour.Rgba }
     let pixels = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
     assert pixels.len() == width * height * 4u64
+    // Without a sixth argument this is the picture again, and nobody looks at it.
+    let extra = if args.len() == 6u64 { args[5u64] } else { args[0u64] }
+    let profile = std.sys.Fs.read_regular_bounded(extra, 1u64 << 30u64)?
     let encoder = png.Encoder.new(png.WIDTH_MAX)
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
     let out = std.os.open_bytes(args[3u64], flags, 384u32)?
@@ -18,6 +22,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     let started = std.perf.now_ns()
     provide { png.Sink.File(out.borrow().raw_fd()) } {
         encoder.begin(width, height, colour)?
+        if args.len() == 6u64 { encoder.profile(profile.view_of())? }
         for y in 0u64..height {
             encoder.row(pixels.view_of()[y * width * 4u64..(y + 1u64) * width * 4u64])?
         }

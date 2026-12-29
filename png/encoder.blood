@@ -49,6 +49,8 @@ pub struct Encoder {
     priv rows_left: u64
     priv colour: png.Colour
     priv filter: u8
+    /// Nothing but the header is written.
+    priv is_fresh: bool
 }
 
 /// Takes all the memory the encoder will ever use, for rows up to `width_max` pixels.
@@ -68,6 +70,7 @@ pub fn Encoder.new(width_max: u64) -> png.Encoder {
         rows_left: 0u64,
         colour: png.Colour.Rgb,
         filter: 1u8,
+        is_fresh: false,
     }
 }
 
@@ -87,6 +90,7 @@ pub fn Encoder.begin(mut e: png.Encoder, width: u64, height: u64, colour: png.Co
     e.bits = 0u64
     e.bits_count = 0u64
     e.adler = 1u32
+    e.is_fresh = false
     e.width = width
     e.rows_left = height
     e.colour = colour
@@ -105,12 +109,14 @@ pub fn Encoder.begin(mut e: png.Encoder, width: u64, height: u64, colour: png.Co
     // zlib header: deflate, 32 KiB window, no dictionary.
     put_byte(mut e, 120u8)?
     put_byte(mut e, 1u8)?
+    e.is_fresh = true
     assert e.chunk_len == 2u64
 }
 
 /// Adds the next row, as `width` RGBA pixels.
 pub fn Encoder.row(mut e: png.Encoder, rgba: [u8]) needs { png.Sink } fails { png.Error } {
     if e.rows_left == 0u64 || rgba.len != e.width * 4u64 { fail png.Error.Shape }
+    e.is_fresh = false
     let rgb = e.colour is .Rgb
     let size = e.width * (if rgb { 3u64 } else { 4u64 }) + 1u64
     assert size <= e.filtered.len()

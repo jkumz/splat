@@ -1,0 +1,68 @@
+/// The colour profile of a picture: one `iCCP` chunk before the pixels.
+///
+/// Why: macOS hands over a display's own numbers. Without its profile, another screen shows them
+/// in the wrong colours. The profile goes in stored blocks, not compressed: it is a few KiB, and
+/// the encoder's history belongs to the pixels.
+namespace png
+
+pub const PROFILE_SIZE_MAX: u64 = 1_048_576u64
+/// Length (4), type (4), "display" and its zero (8), method (1), zlib header (2).
+const PROFILE_HEAD: u64 = 19u64
+/// The part of the head that counts as chunk data.
+const PROFILE_HEAD_DATA: u64 = 11u64
+const STORED_HEAD: u64 = 5u64
+
+/// Adds the display's profile. Allowed once, between `begin` and the first row.
+pub fn Encoder.profile(mut e: png.Encoder, profile: [u8]) needs { png.Sink } fails { png.Error } {
+    if !e.is_fresh || profile.len == 0u64 || profile.len > PROFILE_SIZE_MAX {
+        fail png.Error.Shape
+    }
+    e.is_fresh = false
+    let blocks = (profile.len + STORED_MAX - 1u64) / STORED_MAX
+    assert blocks >= 1u64
+    let size = PROFILE_HEAD_DATA + blocks * STORED_HEAD + profile.len + 4u64
+    let head: [u8; 19] = [0u8; 19]
+    put_be32(mut head, 0u64, size.to_u32())
+    let copied = std.slice.copy_bytes(mut head[4u64..15u64], b"iCCPdisplay")
+    assert copied == 11u64
+    // The name's end and method 0 are zero already.
+    head[17u64] = 120u8
+    head[18u64] = 1u8
+    png.Sink.write(head)?
+    let check = std.hash.crc32(head[4u64..PROFILE_HEAD])
+    check = write_blocks(profile, check)?
+    let tail: [u8; 8] = [0u8; 8]
+    put_be32(mut tail, 0u64, std.compress.deflate.adler32_from(1u32, profile))
+    check = std.hash.crc32_from(check, tail[0u64..4u64])
+    put_be32(mut tail, 4u64, check)
+    png.Sink.write(tail)?
+}
+
+/// Writes the profile as stored blocks and returns the checksum over them.
+priv fn write_blocks(profile: [u8], before: u32) -> u32 needs { png.Sink } fails { png.Error } {
+    assert profile.len > 0u64
+    assert profile.len <= PROFILE_SIZE_MAX
+    let check = before
+    let at: u64 = 0u64
+    while at < profile.len {
+        let end = std.num.min(at + STORED_MAX, profile.len)
+        let size = end - at
+        let head: [u8; 5] = [0u8; 5]
+        head[0u64] = if end == profile.len { 1u8 } else { 0u8 }
+        head[1u64] = (size & 255u64).to_u8()
+        head[2u64] = (size >> 8u64).to_u8()
+        head[3u64] = 255u8 - head[1u64]
+        head[4u64] = 255u8 - head[2u64]
+        png.Sink.write(head)?
+        png.Sink.write(profile[at..end])?
+        check = std.hash.crc32_from(std.hash.crc32_from(check, head), profile[at..end])
+        at = end
+    }
+    check
+}
+
+priv fn put_be32(mut to: [u8], at: u64, value: u32) {
+    assert at < to.len
+    assert at + 4u64 <= to.len
+    for i in 0u64..4u64 { to[at + i] = ((value >> (24u32 - 8u32 * i.to_u32())) & 255u32).to_u8() }
+}
