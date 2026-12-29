@@ -44,18 +44,18 @@ pub fn Selector.typed_by(mut s: Selector, code: u8, state: u32) -> u32 {
     assert s.writer.pending < 0x3100u32
     if (state & (STATE_CONTROL | STATE_ALT | STATE_SUPER)) != 0u32 { return 0u32 }
     let symbol = s.keys.symbol(code, state)
-    let mark = x11.dead_mark(symbol)
+    let mark = keys.dead_mark(symbol)
     let waiting = s.writer.pending
     if mark != 0u32 {
         // Twice the same key gives the sign alone.
         s.writer.pending = if waiting == mark { 0u32 } else { mark }
-        return if waiting == 0u32 { 0u32 } else { x11.dead_alone(waiting) }
+        return if waiting == 0u32 { 0u32 } else { keys.dead_alone(waiting) }
     }
-    let point = x11.typed(symbol)
+    let point = keys.typed(symbol)
     // Shift and its like arrive as keys too, and must not end the wait for a letter.
     if point == 0u32 || waiting == 0u32 { return point }
     s.writer.pending = 0u32
-    if point == 0x20u32 { return x11.dead_alone(waiting) }
+    if point == 0x20u32 { return keys.dead_alone(waiting) }
     s.writer.mark = waiting
     point
 }

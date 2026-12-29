@@ -27,7 +27,7 @@ const STATE_CONTROL: u32 = 4u32
 pub struct Selector {
     priv link: x11.Connection
     priv screen: x11.Screen
-    priv keys: x11.KeyMap
+    priv keys: keys.KeyMap
     priv session: overlay.Session
     pub editor: overlay.Editor
     /// The desktop as it was, three bytes a pixel.
@@ -126,8 +126,8 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     // The input comes first. Covering a selector that already runs would make it let go.
     take_input(screen, mut link)?
     for i in 0u64..plan.count { screen.cover(mut link, plan.monitors[i])? }
-    let keys = x11.KeyMap.new()
-    keys.load(mut link, screen.keys_major())?
+    let layout = keys.KeyMap.new()
+    link.load_keys(mut layout, screen.keys_major())?
     let (x, y) = link.pointer()?
     let area = monitor_at(screen, overlay.Place { x: x, y: y })
     let scale = scale_of(dpi)
@@ -148,7 +148,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let _ = damage.add(plan.area)
     let look = session.look
     Selector {
-        link: move link, screen: screen, keys: move keys, session: session,
+        link: move link, screen: screen, keys: move layout, session: session,
         editor: overlay.Editor.new(store.Pool.new(FRAMES, key.view_of()), width, height, scale),
         picture: move picture, size: plan.area, damage: move damage,
         writer: Writer.new(o.font.clone()), paste: Paste.new(),
@@ -285,7 +285,7 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
             })
         }
         .Damaged(area) => { let _ = s.damage.add(area) }
-        .Keyboard => s.keys.load(mut s.link, s.screen.keys_major())?,
+        .Keyboard => s.link.load_keys(mut s.keys, s.screen.keys_major())?,
         .Covered => {
             // A screen locker needs the input more than we do.
             if s.held { s.screen.release(mut s.link)? }

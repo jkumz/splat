@@ -8,6 +8,7 @@ Package {
         Dep { name: "host", caps: [], allow_ffi: true },
         Dep { name: "core", caps: [] },
         Dep { name: "ini", caps: [] },
+        Dep { name: "keys", caps: [] },
         Dep { name: "outline", caps: [] },
         Dep { name: "overlay", caps: [] },
         Dep { name: "pin", caps: [] },

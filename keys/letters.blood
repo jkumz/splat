@@ -1,5 +1,5 @@
 /// Written by tools/keysyms.py. Do not edit.
-namespace x11
+namespace keys
 
 /// Key symbols in rising order, each followed by its character.
 const LETTERS: u64 = 762u64

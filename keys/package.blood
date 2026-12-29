@@ -1,0 +1,7 @@
+/// What keys mean: the layout as X11 sends it or as Wayland describes it, and what symbols type.
+Package {
+    name: "keys"
+    caps: []
+    deps: []
+    ffi: Ffi {}
+}

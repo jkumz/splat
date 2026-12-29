@@ -1,0 +1,7 @@
+/// Test program: prints what every key of keymap files gives, for comparing with libxkbcommon.
+Package {
+    name: "keymap_check"
+    entry: "keymap_check.main"
+    deps: [Dep { name: "keys", caps: [] }]
+    ffi: Ffi {}
+}

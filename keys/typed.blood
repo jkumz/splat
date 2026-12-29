@@ -1,5 +1,5 @@
 /// The character that a key symbol types.
-namespace x11
+namespace keys
 
 const DEAD_FIRST: u32 = 0xFE50u32
 const DEAD_COUNT: u64 = 31u64

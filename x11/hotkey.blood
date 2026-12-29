@@ -4,6 +4,7 @@
 /// can change while we run, so they are looked up again when the server says so.
 namespace x11
 
+const LOCK: u32 = 2u32
 const OP_GRAB_KEY: u8 = 33u8
 const OP_UNGRAB_KEY: u8 = 34u8
 const OP_GET_KEY_MAP: u8 = 101u8

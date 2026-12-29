@@ -1,0 +1,30 @@
+/// Reads the keyboard layout from the server.
+namespace x11
+
+const XKB_GET_MAP: u8 = 8u8
+
+/// Reads the current layout. Without the keyboard extension every key gives nothing.
+pub fn Connection.load_keys(mut c: Connection, mut m: keys.KeyMap, major: u8)
+    needs { x11.Wire } fails { x11.Error } {
+    m.clear()
+    assert c.left == 0u64
+    if major == 0u8 { return }
+    assert major >= 128u8
+    c.start(major, XKB_GET_MAP, 28u64)
+    c.arg16(4u64, 0x100i64)
+    // Key types and symbols, all of them.
+    c.arg16(6u64, 3i64)
+    x11.Wire.send(c.out[0u64..28u64])?
+    c.reply(keys.MAP_SIZE_MAX)?
+    let types = c.head[15u64].to_u64()
+    let first = c.head[17u64].to_u64()
+    let count = c.head[20u64].to_u64()
+    // The fixed part is 40 bytes, 8 more than the head.
+    c.take(8u64)?
+    while c.left > 0u64 {
+        let step = std.num.min(c.left, 4_096u64)
+        c.take(step)?
+        m.append(c.in[0u64..step]) catch { keys.Error.Broken => fail x11.Error.Broken }
+    }
+    m.index(types, first, count) catch { keys.Error.Broken => fail x11.Error.Broken }
+}

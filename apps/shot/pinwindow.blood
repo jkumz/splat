@@ -257,7 +257,7 @@ pub fn Pins.turn_picture(mut p: Pins, i: u64, quarters: u64)
 pub fn Pins.load_keys(mut p: Pins) needs { x11.Wire } fails { x11.Error } {
     if !p.reload_keys { return }
     p.reload_keys = false
-    p.keys.load(mut p.link, p.keys_major)?
+    p.link.load_keys(mut p.keys, p.keys_major)?
     assert !p.reload_keys
 }
 

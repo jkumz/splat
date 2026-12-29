@@ -1,0 +1,327 @@
+/// The keys of a keymap: their symbols, and what follows from types and rules at the end.
+namespace keys
+
+/// What stands in the braces of a key.
+@derive(Copy)
+priv struct Given {
+    key: Key
+    /// The hash of the type each group names, or 0.
+    kinds: [u32; 4]
+}
+
+/// `key <AC01> { type= "ALPHABETIC", symbols[Group1]= [ a, A ] };`
+pub fn Reader.read_key(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    r.need(NAME)?
+    let code = r.code()
+    let symbols = r.symbols.len()
+    let rows = r.rows.len()
+    let given = Given { key: NO_KEY, kinds: [0u32; 4] }
+    given.key.first = rows.to_u16()
+    r.need(OPEN)?
+    let sign = r.words.next()?
+    for _ in 0u64..TEXT_MAX {
+        if sign == CLOSE { break }
+        sign = r.read_part(mut given, sign)?
+        if sign == COMMA { sign = r.words.next()? } else if sign != CLOSE { break }
+    }
+    if sign != CLOSE { fail keys.Error.Broken }
+    r.need(SEMICOLON)?
+    // Keys out of reach and keys without any symbol for us take no room.
+    let real = code ?? KEYS
+    let useful = given.key.has_virtual
+    for i in symbols..r.symbols.len() { if r.symbols[i] != SYMBOL_NONE { useful = true } }
+    if real == KEYS || !useful || given.key.groups == 0u8 {
+        r.symbols.truncate(symbols)
+        r.rows.truncate(rows)
+        return
+    }
+    if r.keys[real].groups > 0u8 { fail keys.Error.Broken }
+    for i in 0u64..given.key.groups.to_u64() {
+        r.rows[rows + i].kind = r.kind_of(given.kinds[i], r.rows[rows + i])?
+    }
+    given.key.name = r.keys[real].name
+    given.key.real = r.keys[real].real
+    r.keys[real] = given.key
+    assert r.rows.len() == rows + given.key.groups.to_u64()
+}
+
+/// Reads one part of a key and gives the sign after it.
+priv fn Reader.read_part(mut r: Reader, mut to: Given, sign: u8) -> u8
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    assert sign != CLOSE
+    if sign == OPEN_LIST {
+        r.read_levels(mut to.key)?
+        return r.words.next()?
+    }
+    if sign != WORD { fail keys.Error.Broken }
+    if r.words.is("symbols") {
+        if r.list_index()? != to.key.groups.to_u64() { fail keys.Error.Broken }
+        r.need(EQUALS)?
+        r.need(OPEN_LIST)?
+        r.read_levels(mut to.key)?
+    } else if r.words.is("type") { r.read_kind_name(mut to)? }
+    else if r.words.is("actions") {
+        to.key.has_actions = true
+        let _ = r.list_index()?
+        r.need(EQUALS)?
+        r.need(OPEN_LIST)?
+        let _ = r.skip(CLOSE_LIST, CLOSE_LIST)?
+    } else if r.words.is("repeat") {
+        r.need(EQUALS)?
+        r.need(WORD)?
+        to.key.repeat = .Some(r.words.is_yes())
+    } else if r.words.is("virtualmods") {
+        r.need(EQUALS)?
+        let (mask, end) = r.mask(COMMA, CLOSE)?
+        to.key.virtual = mask
+        to.key.has_virtual = true
+        return end
+    } else if r.words.is("groupsclamp") { to.key.wrap = Wrap.Clamp }
+    else if r.words.is("groupsredirect") {
+        r.need(EQUALS)?
+        r.need(WORD)?
+        to.key.wrap = Wrap.To(r.words.index("group", GROUPS_MAX)?.to_u8())
+    } else { return r.skip(COMMA, CLOSE)? }
+    r.words.next()?
+}
+
+/// `[Group1]` or `[1]`
+priv fn Reader.list_index(mut r: Reader) -> u64
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    r.need(OPEN_LIST)?
+    r.need(WORD)?
+    let index = r.words.index("group", GROUPS_MAX)?
+    r.need(CLOSE_LIST)?
+    assert index < GROUPS_MAX
+    index
+}
+
+/// `type= "X"` for all groups, or `type[Group1]= "X"`.
+priv fn Reader.read_kind_name(mut r: Reader, mut to: Given)
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    let sign = r.words.next()?
+    if sign == EQUALS {
+        r.need(TEXT)?
+        to.kinds = [r.words.hash(); 4]
+        return
+    }
+    if sign != OPEN_LIST { fail keys.Error.Broken }
+    r.need(WORD)?
+    let index = r.words.index("group", GROUPS_MAX)?
+    r.need(CLOSE_LIST)?
+    r.need(EQUALS)?
+    r.need(TEXT)?
+    to.kinds[index] = r.words.hash()
+    assert to.kinds[index] != 0u32
+}
+
+/// `a, A ]`, after the opening bracket. Makes the next group of the key.
+priv fn Reader.read_levels(mut r: Reader, mut key: Key)
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    let first = r.symbols.len()
+    if key.groups.to_u64() == GROUPS_MAX || r.rows.len() == ROWS_MAX { fail keys.Error.Broken }
+    for level in 0u64..LEVELS_MAX + 1u64 {
+        let sign = r.words.next()?
+        if sign == CLOSE_LIST && level == 0u64 { break }
+        // Several symbols at once: the first one counts.
+        let many = sign == OPEN
+        if many { sign = r.words.next()? }
+        if sign != WORD || level == LEVELS_MAX { fail keys.Error.Broken }
+        if r.symbols.len() == SYMBOLS_MAX { fail keys.Error.Broken }
+        r.symbols.push(r.words.symbol())
+        if many { let _ = r.skip(CLOSE, CLOSE)? }
+        sign = r.words.next()?
+        if sign == CLOSE_LIST { break }
+        if sign != COMMA { fail keys.Error.Broken }
+    }
+    let count = r.symbols.len() - first
+    assert count <= LEVELS_MAX
+    r.rows.push(Row { first: first.to_u16(), count: count.to_u8(), kind: 0u8 })
+    key.groups += 1u8
+}
+
+priv fn is_small(symbol: u32) -> bool {
+    let point = typed(symbol)
+    // Its capital is so new that the letter tables do not map to it.
+    if point == 0xDFu32 { return true }
+    let .Some(c) = std.text.Char.check(point) else { return false }
+    let capital: u32 = std.text.upper_char(c)
+    let small: u32 = std.text.lower_char(c)
+    point != 0u32 && capital != point && small == point
+}
+
+priv fn is_capital(symbol: u32) -> bool {
+    let point = typed(symbol)
+    let .Some(c) = std.text.Char.check(point) else { return false }
+    let capital: u32 = std.text.upper_char(c)
+    let small: u32 = std.text.lower_char(c)
+    point != 0u32 && small != point && capital == point
+}
+
+priv fn is_pad(symbol: u32) -> bool { symbol >= 0xFF80u32 && symbol <= 0xFFBDu32 }
+
+/// The type of a group that names none follows from its symbols.
+priv fn Reader.guess(r: Reader, row: Row) -> str fails { keys.Error } {
+    let s = [SYMBOL_NONE; 4]
+    let count = row.count.to_u64()
+    for i in 0u64..std.num.min(count, 4u64) { s[i] = r.symbols[row.first.to_u64() + i] }
+    assert count <= LEVELS_MAX
+    let pair = is_small(s[0u64]) && is_capital(s[1u64])
+    let pad = is_pad(s[0u64]) || is_pad(s[1u64])
+    if count <= 1u64 { return "ONE_LEVEL" }
+    if count == 2u64 {
+        return if pair { "ALPHABETIC" } else if pad { "KEYPAD" } else { "TWO_LEVEL" }
+    }
+    if count > 4u64 { fail keys.Error.Broken }
+    if !pair { return if pad { "FOUR_LEVEL_KEYPAD" } else { "FOUR_LEVEL" } }
+    if is_small(s[2u64]) && is_capital(s[3u64]) { return "FOUR_LEVEL_ALPHABETIC" }
+    "FOUR_LEVEL_SEMIALPHABETIC"
+}
+
+priv fn Reader.kind_of(r: Reader, given: u32, row: Row) -> u8 fails { keys.Error } {
+    let name = given
+    if name == 0u32 { name = hashed(std.bytes.of_str(r.guess(row)?).view_of()) }
+    for i in 0u64..r.kinds.len() { if r.kinds[i].name == name { return i.to_u8() } }
+    // A type that is not there counts as the first one.
+    if r.kinds.len() == 0u64 { fail keys.Error.Broken }
+    assert r.kinds.len() <= KINDS_MAX
+    0u8
+}
+
+/// What can only be known at the end: which real modifiers the virtual ones stand for.
+pub fn Reader.settle(mut r: Reader) {
+    assert r.keys.len() == KEYS
+    assert r.virtual_count <= VIRTUALS_MAX
+    for code in 0u64..KEYS {
+        if r.keys[code].groups == 0u8 { continue }
+        if !r.keys[code].has_actions { r.apply_rules(code) }
+        let key = r.keys[code]
+        for i in 0u64..r.virtual_count {
+            if (key.virtual >> (REAL_COUNT + i).to_u32() & 1u32) == 0u32 { continue }
+            r.virtual_real[i] = r.virtual_real[i] | key.real.to_u32()
+        }
+    }
+}
+
+/// The first rule that fits a symbol gives the key its virtual modifier, and says if it repeats.
+priv fn Reader.apply_rules(mut r: Reader, code: u64) {
+    let key = r.keys[code]
+    let virtual: u32 = 0u32
+    assert key.groups > 0u8
+    for group in 0u64..key.groups.to_u64() {
+        let row = r.rows[key.first.to_u64() + group]
+        for level in 0u64..row.count.to_u64() {
+            let first = group == 0u64 && level == 0u64
+            // Without real modifiers only the first level matters, for repeating.
+            if key.real == 0u8 && !first { break }
+            let symbol = r.symbols[row.first.to_u64() + level]
+            if symbol == SYMBOL_NONE { continue }
+            let found = r.rule_of(symbol, key.real.to_u32(), level)
+            // A key that no rule fits repeats.
+            let repeat = if found is .Some(rule) { rule.repeat } else { true }
+            if first && key.repeat is .None { key.repeat = .Some(repeat) }
+            let .Some(rule) = found else { continue }
+            if rule.virtual == NO_VIRTUAL || rule.level_one && !first { continue }
+            virtual |= 1u32 << (REAL_COUNT + rule.virtual.to_u64()).to_u32()
+        }
+    }
+    if !key.has_virtual { key.virtual = virtual }
+    r.keys[code] = key
+}
+
+priv fn Reader.rule_of(r: Reader, symbol: u32, real: u32, level: u64) -> Option<Rule> {
+    assert symbol != SYMBOL_NONE
+    assert real <= 255u32
+    for i in 0u64..r.rules.len() {
+        let rule = r.rules[i]
+        if rule.symbol != SYMBOL_NONE && rule.symbol != symbol { continue }
+        let held = if rule.level_one && level > 0u64 { 0u32 } else { real }
+        let both = rule.mask & held
+        let fits = match rule.match_ {
+            .NoneOf => both == 0u32,
+            .AnyOrNone => held == 0u32 || both != 0u32,
+            .AnyOf => both != 0u32,
+            .AllOf => both == rule.mask,
+            .Exactly => held == rule.mask,
+        }
+        if fits { return .Some(rule) }
+    }
+    .None
+}
+
+/// Replaces virtual modifiers by the real ones they stand for.
+priv fn Reader.resolve(r: Reader, mask: u32) -> u8 {
+    assert r.virtual_count <= VIRTUALS_MAX
+    let real = mask & 255u32
+    for i in 0u64..r.virtual_count {
+        if (mask >> (REAL_COUNT + i).to_u32() & 1u32) != 0u32 { real |= r.virtual_real[i] }
+    }
+    // An explicit value may name further virtual modifiers, which no event carries.
+    real = real & 255u32
+    assert real <= 255u32
+    real.to_u8()
+}
+
+/// Makes the tables as X11 sends them.
+pub fn Reader.write(r: Reader, mut to: KeyMap) fails { keys.Error } {
+    for i in 0u64..r.kinds.len() {
+        let kind = r.kinds[i]
+        let first = kind.first.to_u64()
+        let end = first + kind.count.to_u64()
+        // A mask, the number of entries, and that kept modifiers follow.
+        let head: [u8; 8] = [0u8; 8]
+        head[0u64] = r.resolve(kind.mask)
+        head[5u64] = kind.count.to_u8()
+        head[6u64] = 1u8
+        to.append(head)?
+        for k in first..end {
+            let e = r.entries[k]
+            // Virtual modifiers that stand for nothing can never be held.
+            let dead = e.mask != 0u32 && r.resolve(e.mask) == 0u8
+            let alive = if dead { 0u8 } else { 1u8 }
+            to.append([alive, r.resolve(e.mask), e.level, 0u8, 0u8, 0u8, 0u8, 0u8])?
+        }
+        for k in first..end { to.append([r.resolve(r.entries[k].keep), 0u8, 0u8, 0u8])? }
+    }
+    for code in 0u64..KEYS {
+        r.write_key(r.keys[code], mut to)?
+        if r.keys[code].repeat == .Some(true) { to.set_repeating(code.to_u8()) }
+    }
+    assert r.kinds.len() <= KINDS_MAX
+    to.index(r.kinds.len(), 0u64, KEYS)?
+}
+
+/// One key: the types of its groups, how to fold others into them, and all levels in full width.
+priv fn Reader.write_key(r: Reader, key: Key, mut to: KeyMap) fails { keys.Error } {
+    let head: [u8; 8] = [0u8; 8]
+    let groups = key.groups.to_u64()
+    let width: u64 = 0u64
+    assert groups <= GROUPS_MAX
+    for i in 0u64..groups {
+        let row = r.rows[key.first.to_u64() + i]
+        head[i] = row.kind
+        width = std.num.max(width, row.count.to_u64())
+    }
+    assert width <= LEVELS_MAX
+    let wrap = match key.wrap {
+        .Around => 0u8,
+        .Clamp => 64u8,
+        .To(group) => 128u8 | group << 4u8,
+    }
+    head[4u64] = key.groups | wrap
+    head[5u64] = width.to_u8()
+    head[6u64] = (groups * width & 255u64).to_u8()
+    head[7u64] = (groups * width >> 8u64).to_u8()
+    to.append(head)?
+    for i in 0u64..groups {
+        let row = r.rows[key.first.to_u64() + i]
+        for level in 0u64..width {
+            let used = level < row.count.to_u64()
+            let s = if used { r.symbols[row.first.to_u64() + level] } else { SYMBOL_NONE }
+            to.append([
+                (s & 255u32).to_u8(), (s >> 8u32 & 255u32).to_u8(), (s >> 16u32 & 255u32).to_u8(),
+                (s >> 24u32).to_u8(),
+            ])?
+        }
+    }
+}

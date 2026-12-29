@@ -1,0 +1,35 @@
+/// `keymap_check FILE...` writes a record for each file: a byte that says if it was read, then for
+/// every key code the repeat flag and the symbols for 256 modifier states in 4 groups.
+namespace keymap_check
+
+const STATES: u64 = 256u64
+
+pub fn main() needs { std.sys.Env, std.os.Libc, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno } {
+    let reader = keys.Reader.new()
+    let map = keys.KeyMap.new()
+    let row = std.Vec.filled<u8>(1u64 + 4u64 * 4u64 * STATES, 0u8)
+    provide { std.os.FdAtSys } {
+        for path in std.os.args() {
+            let file = std.os.open_bytes(path, std.os.O_RDONLY, 0u32)?
+            let good = true
+            reader.read(file.borrow().raw_fd(), mut map) catch {
+                keys.Error.Broken => { good = false }
+            }
+            std.os.close(move file)?
+            std.os.write_raw_all(1i32, [if good { 1u8 } else { 0u8 }])?
+            for code in 0u64..256u64 {
+                row[0u64] = if map.is_repeating(code.to_u8()) { 1u8 } else { 0u8 }
+                for i in 0u64..4u64 * STATES {
+                    let state = (i % STATES).to_u32() | (i / STATES).to_u32() << 13u32
+                    let symbol = map.symbol(code.to_u8(), state)
+                    for k in 0u64..4u64 {
+                        row[1u64 + i * 4u64 + k] =
+                            (symbol >> (8u64 * k).to_u32() & 255u32).to_u8()
+                    }
+                }
+                std.os.write_raw_all(1i32, row.view_of())?
+            }
+        }
+    }
+}

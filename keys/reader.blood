@@ -1,0 +1,477 @@
+/// Reads a keymap as Wayland describes it, and makes the tables that X11 sends for the same one.
+///
+/// Only libxkbcommon writes these texts in practice. The rules here are its rules, checked against
+/// it for every key of some thousand keymaps.
+namespace keys
+
+const VIRTUALS_MAX: u64 = 24u64
+const KINDS_MAX: u64 = 48u64
+const ENTRIES_MAX: u64 = 384u64
+const RULES_MAX: u64 = 192u64
+const ROWS_MAX: u64 = 1_024u64
+const SYMBOLS_MAX: u64 = 4_096u64
+const LEVELS_MAX: u64 = 64u64
+const GROUPS_MAX: u64 = 4u64
+const DEPTH_MAX: u64 = 8u64
+/// Masks hold the 8 real modifiers, then the virtual ones.
+const REAL_COUNT: u64 = 8u64
+const REAL: [str; 8] = [
+    "shift", "lock", "control", "mod1", "mod2", "mod3", "mod4", "mod5",
+]
+const NO_KIND: u8 = 255u8
+const NO_VIRTUAL: u8 = 255u8
+
+/// How many levels a key has, and which modifiers choose them.
+@derive(Copy)
+pub struct Kind { name: u32, mask: u32, first: u16, count: u16 }
+
+@derive(Copy)
+pub struct Entry { mask: u32, keep: u32, level: u8 }
+
+/// How a rule compares its modifiers with those of the key.
+@derive(Copy, Eq)
+pub enum Match { NoneOf, AnyOrNone, AnyOf, AllOf, Exactly }
+
+/// An `interpret`: gives keys with a certain symbol a virtual modifier, and says if they repeat.
+@derive(Copy)
+pub struct Rule {
+    /// `SYMBOL_NONE` means any.
+    symbol: u32
+    mask: u32
+    match_: Match
+    virtual: u8
+    /// The key's modifiers count only on the first level.
+    level_one: bool
+    repeat: bool
+}
+
+/// The symbols of one group of one key.
+@derive(Copy)
+pub struct Row { first: u16, count: u8, kind: u8 }
+
+@derive(Copy, Eq)
+pub enum Wrap { Around, Clamp, To(u8) }
+
+@derive(Copy)
+pub struct Key {
+    name: u32
+    first: u16
+    groups: u8
+    wrap: Wrap
+    real: u8
+    virtual: u32
+    /// Its actions are given, so the rules do not count.
+    has_actions: bool
+    has_virtual: bool
+    repeat: Option<bool>
+}
+
+const NO_KEY: Key = Key {
+    name: 0u32, first: 0u16, groups: 0u8, wrap: Wrap.Around, real: 0u8, virtual: 0u32,
+    has_actions: false, has_virtual: false, repeat: .None,
+}
+
+/// All memory for reading keymaps, taken once.
+pub struct Reader {
+    words: Words
+    keys: Vec<Key>
+    /// Where the last name was found. The next one is nearly always the next key.
+    last: u64
+    virtuals: [u32; 24]
+    virtual_real: [u32; 24]
+    virtual_count: u64
+    kinds: Vec<Kind>
+    entries: Vec<Entry>
+    rules: Vec<Rule>
+    rows: Vec<Row>
+    symbols: Vec<u32>
+}
+
+pub fn Reader.new() -> Reader {
+    assert ROWS_MAX >= KEYS * GROUPS_MAX
+    assert SYMBOLS_MAX <= 65_536u64
+    Reader {
+        words: Words.new(), keys: std.Vec.with_capacity<Key>(KEYS), last: 0u64,
+        virtuals: [0u32; 24], virtual_real: [0u32; 24], virtual_count: 0u64,
+        kinds: std.Vec.with_capacity<Kind>(KINDS_MAX),
+        entries: std.Vec.with_capacity<Entry>(ENTRIES_MAX),
+        rules: std.Vec.with_capacity<Rule>(RULES_MAX),
+        rows: std.Vec.with_capacity<Row>(ROWS_MAX),
+        symbols: std.Vec.with_capacity<u32>(SYMBOLS_MAX),
+    }
+}
+
+/// Reads the layout from a file. If it makes no sense, every key gives nothing.
+pub fn Reader.read(mut r: Reader, file: i32, mut to: KeyMap)
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    to.clear()
+    r.keys.clear()
+    for _ in 0u64..KEYS { r.keys.push(NO_KEY) }
+    r.last = 0u64
+    r.virtuals = [0u32; 24]
+    r.virtual_real = [0u32; 24]
+    r.virtual_count = 0u64
+    r.kinds.clear()
+    r.entries.clear()
+    r.rules.clear()
+    r.rows.clear()
+    r.symbols.clear()
+    r.words.open(file)
+    r.sections()?
+    r.settle()
+    r.write(mut to) catch {
+        keys.Error.Broken => {
+            to.clear()
+            fail keys.Error.Broken
+        }
+    }
+    assert r.keys.len() == KEYS
+}
+
+/// Demands a certain thing next.
+pub fn Reader.need(mut r: Reader, sign: u8) needs { std.os.FdAtSys } fails { keys.Error } {
+    assert sign != END
+    if r.words.next()? != sign { fail keys.Error.Broken }
+}
+
+/// Goes on to one of two signs outside of any brackets, and says which one it was.
+pub fn Reader.skip(mut r: Reader, a: u8, b: u8) -> u8
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    assert a > NAME
+    assert b > NAME
+    let depth: u64 = 0u64
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == END { break }
+        if depth == 0u64 && (sign == a || sign == b) { return sign }
+        if sign == OPEN || sign == OPEN_LIST || sign == OPEN_ROUND { depth += 1u64 }
+        if sign == CLOSE || sign == CLOSE_LIST || sign == CLOSE_ROUND {
+            if depth == 0u64 { break }
+            depth -= 1u64
+        }
+        if depth > DEPTH_MAX { break }
+    }
+    fail keys.Error.Broken
+}
+
+/// `{`, or a name and then `{`.
+priv fn Reader.open(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    let sign = r.words.next()?
+    if sign == TEXT { sign = r.words.next()? }
+    if sign != OPEN { fail keys.Error.Broken }
+    assert r.words.length <= WORD_MAX
+}
+
+/// Modifiers joined with `+`, or a number. Gives the mask and the sign after it, one of two.
+pub fn Reader.mask(mut r: Reader, a: u8, b: u8) -> (u32, u8)
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    assert a > NAME
+    assert b > NAME
+    let mask: u32 = 0u32
+    for _ in 0u64..TEXT_MAX {
+        r.need(WORD)?
+        mask |= r.modifier()?
+        let sign = r.words.next()?
+        if sign == a || sign == b { return (mask, sign) }
+        if sign != PLUS { break }
+    }
+    fail keys.Error.Broken
+}
+
+/// The mask of the modifier that the word names.
+priv fn Reader.modifier(r: Reader) -> u32 fails { keys.Error } {
+    assert r.words.length > 0u64
+    if is_digit(r.words.word[0u64]) { return r.words.number(0u64)? }
+    if r.words.is("none") { return 0u32 }
+    if r.words.is("all") { return 255u32 }
+    for i in 0u64..REAL_COUNT { if r.words.is(REAL[i]) { return 1u32 << i.to_u32() } }
+    let index = r.virtual()?
+    assert index < VIRTUALS_MAX
+    1u32 << (index + REAL_COUNT).to_u32()
+}
+
+/// The number of the virtual modifier that the word names.
+priv fn Reader.virtual(r: Reader) -> u64 fails { keys.Error } {
+    let name = r.words.hash()
+    assert r.virtual_count <= VIRTUALS_MAX
+    for i in 0u64..r.virtual_count { if r.virtuals[i] == name { return i } }
+    fail keys.Error.Broken
+}
+
+/// The four parts, always in this order.
+priv fn Reader.sections(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    r.need(WORD)?
+    if !r.words.is("xkb_keymap") { fail keys.Error.Broken }
+    r.open()?
+    r.begin("xkb_keycodes")?
+    r.key_names()?
+    r.begin("xkb_types")?
+    r.read_kinds()?
+    r.begin("xkb_compatibility")?
+    r.read_rules()?
+    r.begin("xkb_symbols")?
+    r.read_keys()?
+    r.need(CLOSE)?
+    assert r.kinds.len() <= KINDS_MAX
+    assert r.rules.len() <= RULES_MAX
+}
+
+priv fn Reader.begin(mut r: Reader, part: str) needs { std.os.FdAtSys } fails { keys.Error } {
+    r.need(WORD)?
+    if !r.words.is(part) { fail keys.Error.Broken }
+    assert r.words.length > 0u64
+    r.open()?
+}
+
+/// `<AE01> = 10;` and other lines that do not matter. The writer uses no alias later on.
+priv fn Reader.key_names(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE {
+            r.need(SEMICOLON)?
+            return
+        }
+        if sign == WORD {
+            let _ = r.skip(SEMICOLON, SEMICOLON)?
+            continue
+        }
+        if sign != NAME { break }
+        let name = r.words.hash()
+        r.need(EQUALS)?
+        r.need(WORD)?
+        let code = r.words.number(0u64)?.to_u64()
+        r.need(SEMICOLON)?
+        // X11 cannot reach higher ones either. Nothing on them is of use to us.
+        if code < KEYS { r.keys[code].name = name }
+    }
+    fail keys.Error.Broken
+}
+
+/// The code of the key that was just named.
+pub fn Reader.code(mut r: Reader) -> Option<u64> {
+    let name = r.words.hash()
+    assert r.keys.len() == KEYS
+    assert r.last < KEYS
+    for i in 0u64..KEYS {
+        let code = (r.last + i) % KEYS
+        if r.keys[code].name == name {
+            r.last = code
+            return .Some(code)
+        }
+    }
+    .None
+}
+
+/// `virtual_modifiers NumLock, Alt=0x8;` Newer writers give the values.
+priv fn Reader.read_virtuals(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    for _ in 0u64..TEXT_MAX {
+        r.need(WORD)?
+        let index = r.virtual() catch {
+            keys.Error.Broken => {
+                if r.virtual_count == VIRTUALS_MAX { fail keys.Error.Broken }
+                r.virtuals[r.virtual_count] = r.words.hash()
+                r.virtual_count += 1u64
+                r.virtual_count - 1u64
+            }
+        }
+        assert index < r.virtual_count
+        let sign = r.words.next()?
+        if sign == EQUALS {
+            let (mask, end) = r.mask(COMMA, SEMICOLON)?
+            r.virtual_real[index] = r.virtual_real[index] | mask
+            sign = end
+        }
+        if sign == SEMICOLON { return }
+        if sign != COMMA { break }
+    }
+    fail keys.Error.Broken
+}
+
+priv fn Reader.read_kinds(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE {
+            r.need(SEMICOLON)?
+            return
+        }
+        if sign != WORD { break }
+        if r.words.is("virtual_modifiers") { r.read_virtuals()? }
+        else if r.words.is("type") { r.read_kind()? }
+        else { let _ = r.skip(SEMICOLON, SEMICOLON)? }
+    }
+    assert r.kinds.len() <= KINDS_MAX
+    fail keys.Error.Broken
+}
+
+/// `type "TWO_LEVEL" { modifiers= Shift; map[Shift]= 2; preserve[Shift]= Shift; };`
+pub fn Reader.read_kind(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    if r.kinds.len() == KINDS_MAX { fail keys.Error.Broken }
+    r.need(TEXT)?
+    let kind = Kind {
+        name: r.words.hash(), mask: 0u32, first: r.entries.len().to_u16(), count: 0u16,
+    }
+    r.need(OPEN)?
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE { break }
+        if sign != WORD { fail keys.Error.Broken }
+        let map = r.words.is("map")
+        if map || r.words.is("preserve") {
+            r.need(OPEN_LIST)?
+            let (mask, _) = r.mask(CLOSE_LIST, CLOSE_LIST)?
+            r.need(EQUALS)?
+            let index = r.entry(kind, mask)?
+            if map {
+                r.need(WORD)?
+                r.entries[index].level = r.words.index("level", LEVELS_MAX)?.to_u8()
+                r.need(SEMICOLON)?
+            } else { r.entries[index].keep = r.mask(SEMICOLON, SEMICOLON)?.0 }
+        } else if r.words.is("modifiers") {
+            r.need(EQUALS)?
+            kind.mask = r.mask(SEMICOLON, SEMICOLON)?.0
+        } else { let _ = r.skip(SEMICOLON, SEMICOLON)? }
+        kind.count = (r.entries.len() - kind.first.to_u64()).to_u16()
+    }
+    assert r.entries.len() <= ENTRIES_MAX
+    r.need(SEMICOLON)?
+    r.kinds.push(kind)
+}
+
+/// Finds the entry of a type for these modifiers, or makes it.
+priv fn Reader.entry(mut r: Reader, kind: Kind, mask: u32) -> u64 fails { keys.Error } {
+    let first = kind.first.to_u64()
+    let end = r.entries.len()
+    assert first <= end
+    for i in first..end { if r.entries[i].mask == mask { return i } }
+    // The tables count the entries of a type in one byte.
+    if end == ENTRIES_MAX || end - first == 255u64 { fail keys.Error.Broken }
+    r.entries.push(Entry { mask: mask, keep: 0u32, level: 0u8 })
+    assert r.entries.len() == end + 1u64
+    end
+}
+
+priv fn Reader.read_rules(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE {
+            r.need(SEMICOLON)?
+            return
+        }
+        if sign != WORD { break }
+        if r.words.is("virtual_modifiers") { r.read_virtuals()? }
+        else if r.words.is("interpret") { r.read_rule()? }
+        else { let _ = r.skip(SEMICOLON, SEMICOLON)? }
+    }
+    assert r.rules.len() <= RULES_MAX
+    fail keys.Error.Broken
+}
+
+/// `interpret Num_Lock+AnyOf(all) { virtualModifier= NumLock; repeat= True; };`
+priv fn Reader.read_rule(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    let sign = r.words.next()?
+    // `interpret.repeat= False;` sets what is the start value here anyway.
+    if sign != WORD {
+        let _ = r.skip(SEMICOLON, SEMICOLON)?
+        return
+    }
+    if r.rules.len() == RULES_MAX { fail keys.Error.Broken }
+    let rule = Rule {
+        symbol: SYMBOL_NONE, mask: 255u32, match_: Match.AnyOrNone, virtual: NO_VIRTUAL,
+        level_one: false, repeat: false,
+    }
+    if !r.words.is("any") {
+        rule.symbol = r.words.symbol()
+        // An unknown symbol must not turn into any symbol. No key can have this one.
+        if rule.symbol == SYMBOL_NONE { rule.symbol = 0xFFFF_FFFFu32 }
+    }
+    sign = r.words.next()?
+    if sign == PLUS {
+        r.need(WORD)?
+        rule.match_ = r.words.match_word()?
+        r.need(OPEN_ROUND)?
+        rule.mask = r.mask(CLOSE_ROUND, CLOSE_ROUND)?.0
+        sign = r.words.next()?
+    }
+    if sign != OPEN { fail keys.Error.Broken }
+    r.read_rule_body(mut rule)?
+    r.need(SEMICOLON)?
+    r.rules.push(rule)
+    assert r.rules.len() <= RULES_MAX
+}
+
+priv fn Reader.read_rule_body(mut r: Reader, mut rule: Rule)
+    needs { std.os.FdAtSys } fails { keys.Error } {
+    assert rule.virtual == NO_VIRTUAL
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE { return }
+        if sign != WORD { break }
+        let virtual = r.words.is("virtualmodifier")
+        let level = r.words.is("usemodmapmods")
+        let repeat = r.words.is("repeat")
+        if !virtual && !level && !repeat {
+            let _ = r.skip(SEMICOLON, SEMICOLON)?
+            continue
+        }
+        r.need(EQUALS)?
+        r.need(WORD)?
+        if virtual { rule.virtual = r.virtual()?.to_u8() }
+        if level { rule.level_one = r.words.is("level1") || r.words.is("levelone") }
+        if repeat { rule.repeat = r.words.is_yes() }
+        r.need(SEMICOLON)?
+    }
+    assert r.rules.len() < RULES_MAX
+    fail keys.Error.Broken
+}
+
+pub fn Words.is_yes(w: Words) -> bool {
+    assert w.length > 0u64
+    w.is("true") || w.is("yes") || w.is("on")
+}
+
+pub fn Words.match_word(w: Words) -> Match fails { keys.Error } {
+    assert w.length > 0u64
+    if w.is("noneof") { return Match.NoneOf }
+    if w.is("anyofornone") { return Match.AnyOrNone }
+    if w.is("anyof") { return Match.AnyOf }
+    if w.is("allof") { return Match.AllOf }
+    if w.is("exactly") { return Match.Exactly }
+    fail keys.Error.Broken
+}
+
+/// Keys and their symbols, and which of them are real modifiers.
+priv fn Reader.read_keys(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE {
+            r.need(SEMICOLON)?
+            return
+        }
+        if sign != WORD { break }
+        if r.words.is("key") { r.read_key()? }
+        else if r.words.is("modifier_map") { r.read_modifier()? }
+        else { let _ = r.skip(SEMICOLON, SEMICOLON)? }
+    }
+    assert r.symbols.len() <= SYMBOLS_MAX
+    fail keys.Error.Broken
+}
+
+/// `modifier_map Shift { <LFSH>, <RTSH> };`
+priv fn Reader.read_modifier(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Error } {
+    let (mask, _) = r.mask(OPEN, OPEN)?
+    if mask > 255u32 { fail keys.Error.Broken }
+    for _ in 0u64..TEXT_MAX {
+        let sign = r.words.next()?
+        if sign == CLOSE {
+            r.need(SEMICOLON)?
+            return
+        }
+        if sign == COMMA { continue }
+        if sign != NAME { break }
+        if r.code() is .Some(code) {
+            r.keys[code].real = r.keys[code].real | mask.to_u8()
+            assert r.keys[code].name != 0u32
+        }
+    }
+    fail keys.Error.Broken
+}

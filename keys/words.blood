@@ -1,0 +1,236 @@
+/// Cuts the text of a keymap into words, reading the file in small pieces.
+namespace keys
+
+const CHUNK: u64 = 4_096u64
+const TEXT_MAX: u64 = 1_048_576u64
+const WORD_MAX: u64 = 64u64
+
+/// What `Words.next` found. Any other value is the sign itself, such as `{`.
+const END: u8 = 0u8
+const WORD: u8 = 1u8
+const TEXT: u8 = 2u8
+/// A key's name, written as `<AE01>`.
+const NAME: u8 = 3u8
+
+const COMMA: u8 = 44u8
+const SEMICOLON: u8 = 59u8
+const EQUALS: u8 = 61u8
+const PLUS: u8 = 43u8
+const OPEN: u8 = 123u8
+const CLOSE: u8 = 125u8
+const OPEN_LIST: u8 = 91u8
+const CLOSE_LIST: u8 = 93u8
+const OPEN_ROUND: u8 = 40u8
+const CLOSE_ROUND: u8 = 41u8
+
+pub struct Words {
+    priv file: i32
+    priv chunk: Vec<u8>
+    priv at: u64
+    priv size: u64
+    /// Where the next piece starts in the file.
+    priv total: u64
+    /// The word, name or string found last.
+    priv word: [u8; 64]
+    priv length: u64
+}
+
+pub fn Words.new() -> Words {
+    assert CHUNK <= TEXT_MAX
+    assert WORD_MAX == 64u64
+    Words {
+        file: -1i32, chunk: std.Vec.filled<u8>(CHUNK, 0u8), at: 0u64, size: 0u64, total: 0u64,
+        word: [0u8; 64], length: 0u64,
+    }
+}
+
+pub fn Words.open(mut w: Words, file: i32) {
+    assert file >= 0i32
+    w.file = file
+    w.at = 0u64
+    w.size = 0u64
+    w.total = 0u64
+    w.length = 0u64
+    assert w.chunk.len() == CHUNK
+}
+
+/// The next byte without taking it. `END` after the last one.
+pub fn Words.peek(mut w: Words) -> u8 needs { std.os.FdAtSys } fails { keys.Error } {
+    assert w.at <= w.size
+    if w.at < w.size { return w.chunk[w.at] }
+    if w.total > TEXT_MAX { fail keys.Error.Broken }
+    // Another program may cut the file short, which would end us if it were mapped.
+    let size = std.os.FdAtSys.pread(
+        w.file, mut w.chunk.slice_mut(0u64, CHUNK), w.total.to_i64(),
+    ) catch { std.os.Errno { .. } => fail keys.Error.Broken }
+    w.size = size.to_u64()
+    w.total += w.size
+    w.at = 0u64
+    assert w.size <= CHUNK
+    if w.size == 0u64 { END } else { w.chunk[0u64] }
+}
+
+pub fn Words.take(mut w: Words) {
+    // At the end there is nothing to take.
+    if w.at < w.size { w.at += 1u64 }
+    assert w.at <= w.size
+    assert w.size <= CHUNK
+}
+
+priv fn is_letter(c: u8) -> bool {
+    let low = c | 32u8
+    low >= 97u8 && low <= 122u8 || is_digit(c) || c == 95u8
+}
+
+pub fn is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+
+/// Finds the next word, name, string or sign.
+pub fn Words.next(mut w: Words) -> u8 needs { std.os.FdAtSys } fails { keys.Error } {
+    let c = w.peek()?
+    for _ in 0u64..TEXT_MAX {
+        let gap = c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+        if !gap { break }
+        w.take()
+        c = w.peek()?
+    }
+    if c == END { return END }
+    w.length = 0u64
+    if is_letter(c) {
+        while is_letter(c) {
+            if w.length == WORD_MAX { fail keys.Error.Broken }
+            w.word[w.length] = c
+            w.length += 1u64
+            w.take()
+            c = w.peek()?
+        }
+        assert w.length > 0u64
+        return WORD
+    }
+    w.take()
+    if c == 34u8 { return w.quoted()? }
+    if c == 60u8 { return w.name()? }
+    // Letters beyond ASCII and control bytes have no meaning outside of strings.
+    if c < 33u8 || c > 126u8 { fail keys.Error.Broken }
+    assert c > NAME
+    c
+}
+
+pub fn Words.name(mut w: Words) -> u8 needs { std.os.FdAtSys } fails { keys.Error } {
+    assert w.length == 0u64
+    for _ in 0u64..WORD_MAX + 1u64 {
+        let c = w.peek()?
+        if c == END || c == 10u8 { fail keys.Error.Broken }
+        w.take()
+        if c == 62u8 { return NAME }
+        if w.length == WORD_MAX { break }
+        w.word[w.length] = c
+        w.length += 1u64
+    }
+    fail keys.Error.Broken
+}
+
+/// Long strings are cut, because only the short names of types matter.
+pub fn Words.quoted(mut w: Words) -> u8 needs { std.os.FdAtSys } fails { keys.Error } {
+    assert w.length == 0u64
+    let skip = false
+    for _ in 0u64..TEXT_MAX {
+        let c = w.peek()?
+        if c == END { break }
+        w.take()
+        if skip { skip = false }
+        else if c == 92u8 { skip = true }
+        else if c == 34u8 { return TEXT }
+        if w.length < WORD_MAX {
+            w.word[w.length] = c
+            w.length += 1u64
+        }
+    }
+    fail keys.Error.Broken
+}
+
+/// FNV-1a, 32 bits. Names are only kept as this.
+@overflow(wrap)
+pub fn hashed(name: [u8]) -> u32 {
+    assert name.len <= WORD_MAX
+    let value = 0x811C_9DC5u32
+    for i in 0u64..name.len { value = (value ^ name[i].to_u32()) * 0x0100_0193u32 }
+    value
+}
+
+pub fn Words.hash(w: Words) -> u32 { hashed(w.word[0u64..w.length]) }
+
+priv fn low(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+/// Compares with a word in small letters. Capitals count as the same.
+pub fn Words.is(w: Words, word: str) -> bool {
+    assert word.len() > 0u64
+    assert w.length <= WORD_MAX
+    if w.length != word.len() { return false }
+    for i in 0u64..w.length { if low(w.word[i]) != word.byte(i) { return false } }
+    true
+}
+
+/// The number in the word, from `from` on: decimal, or with `0x` in front.
+pub fn Words.number(w: Words, from: u64) -> u32 fails { keys.Error } {
+    let hex = w.length > from + 2u64 && w.word[from] == 48u8 && low(w.word[from + 1u64]) == 120u8
+    if hex { return w.digits(from + 2u64, 16u64)? }
+    w.digits(from, 10u64)?
+}
+
+pub fn Words.digits(w: Words, from: u64, base: u64) -> u32 fails { keys.Error } {
+    assert base == 10u64 || base == 16u64
+    assert w.length <= WORD_MAX
+    if from >= w.length { fail keys.Error.Broken }
+    let value: u64 = 0u64
+    for i in from..w.length {
+        let c = low(w.word[i])
+        let digit = if is_digit(c) { c - 48u8 } else if c >= 97u8 { c - 87u8 } else { 255u8 }
+        if digit.to_u64() >= base { fail keys.Error.Broken }
+        value = value * base + digit.to_u64()
+        if value > 0xFFFF_FFFFu64 { fail keys.Error.Broken }
+    }
+    value.to_u32()
+}
+
+/// A number from 1 to `most`, alone or after a word such as `Group`. Gives it counted from 0.
+pub fn Words.index(w: Words, word: str, most: u64) -> u64 fails { keys.Error } {
+    assert most > 0u64
+    let from: u64 = 0u64
+    if w.length > word.len() && !is_digit(w.word[0u64]) {
+        for i in 0u64..word.len() {
+            if low(w.word[i]) != word.byte(i) { fail keys.Error.Broken }
+        }
+        from = word.len()
+    }
+    let value = w.number(from)?.to_u64()
+    if value < 1u64 || value > most { fail keys.Error.Broken }
+    value - 1u64
+}
+
+/// The symbol that the word names. `SYMBOL_NONE` if it is of no use to us.
+pub fn Words.symbol(w: Words) -> u32 {
+    assert w.length <= WORD_MAX
+    let name = w.hash()
+    let first: u64 = 0u64
+    let last = NAMES
+    while first < last {
+        let middle = (first + last) / 2u64
+        if NAMED[middle * 2u64] < name { first = middle + 1u64 } else { last = middle }
+    }
+    if first < NAMES && NAMED[first * 2u64] == name { return NAMED[first * 2u64 + 1u64] }
+    if w.length == 1u64 && is_digit(w.word[0u64]) { return w.word[0u64].to_u32() }
+    if w.length > 1u64 && w.length <= 9u64 && w.word[0u64] == 85u8 {
+        let point = w.digits(1u64, 16u64) catch { keys.Error.Broken => return SYMBOL_NONE }
+        return symbol_of_point(point)
+    }
+    if w.length <= 2u64 || w.word[0u64] != 48u8 { return SYMBOL_NONE }
+    let value = w.number(0u64) catch { keys.Error.Broken => return SYMBOL_NONE }
+    if value <= 0x1FFF_FFFFu32 { value } else { SYMBOL_NONE }
+}
+
+priv fn symbol_of_point(point: u32) -> u32 {
+    let control = point < 0x20u32 || point > 0x7Eu32 && point < 0xA0u32
+    if control || point > 0x10_FFFFu32 { return SYMBOL_NONE }
+    assert point >= 0x20u32
+    if point < 0x100u32 { point } else { 0x0100_0000u32 | point }
+}

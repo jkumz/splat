@@ -35,7 +35,7 @@ pub struct Pins {
     priv link: x11.Connection
     priv names: PinNames
     priv context: u32
-    priv keys: x11.KeyMap
+    priv keys: keys.KeyMap
     priv keys_major: u8
     priv painter: pin.Painter
     /// Which pin the painter has the key of, or PINS_MAX.
@@ -117,7 +117,7 @@ priv fn open_pins(address: x11.Address, smooth: bool, move tile: raster.Tile) ->
         largest = std.num.max(largest, (m.right - m.left) * (m.bottom - m.top))
     }
     let door = open_door(mut c)?
-    let keys = c.watch_keyboard()?
+    let board = c.watch_keyboard()?
     let context = c.make_context()?
     let menu = Menu.new(scale_of(c.text_dpi()?), move tile)
     let list: Vec<Pin> = Vec.with_capacity(PINS_MAX)
@@ -125,7 +125,7 @@ priv fn open_pins(address: x11.Address, smooth: bool, move tile: raster.Tile) ->
     assert list.len() == PINS_MAX
     Pins {
         link: move c, names: names, context: context,
-        keys: x11.KeyMap.new(), keys_major: if keys is .Some(k) { k.major } else { 0u8 },
+        keys: keys.KeyMap.new(), keys_major: if board is .Some(k) { k.major } else { 0u8 },
         painter: pin.Painter.new(), unlocked: PINS_MAX,
         block: std.Vec.filled<u8>(BLOCK_BYTES, 0u8), pins: move list,
         secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32, smooth: smooth,

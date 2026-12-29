@@ -1,5 +1,5 @@
-"""Writes x11/letters.blood: which character each old X11 key symbol stands for.
-Usage: keysyms.py keysymdef.h > x11/letters.blood
+"""Writes keys/letters.blood: which character each old X11 key symbol stands for.
+Usage: keysyms.py keysymdef.h > keys/letters.blood
 Symbols from 0x01000000 on hold the character themselves, and Latin-1 needs no table."""
 import re
 import sys
@@ -13,7 +13,7 @@ for line in open(sys.argv[1]):
             pairs.setdefault(symbol, point)
 assert all(p < 65536 for p in pairs.values())
 print("""/// Written by tools/keysyms.py. Do not edit.
-namespace x11
+namespace keys
 
 /// Key symbols in rising order, each followed by its character.""")
 print(f"const LETTERS: u64 = {len(pairs)}u64")
