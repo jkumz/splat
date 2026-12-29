@@ -1,0 +1,252 @@
+/// Ordinary windows of ours, which a window manager looks after: a pinned picture is one.
+///
+/// They get no background, so the display holds no picture for them unless a compositor runs.
+namespace x11
+
+const OP_CHANGE_ATTRIBUTES: u8 = 2u8
+const OP_DESTROY_WINDOW: u8 = 4u8
+const OP_CONFIGURE: u8 = 12u8
+const OP_TRANSLATE: u8 = 40u8
+const OP_SET_FOCUS: u8 = 42u8
+const OP_CHANGE_CONTEXT: u8 = 56u8
+const OP_FILL: u8 = 70u8
+
+/// The first of many names, so that a late event of a closed window is not taken for one of a
+/// new window.
+const NAME_PANES: u32 = 1_024u32
+const PANES: u32 = 65_536u32
+/// Keys, buttons, motion with the first button held, crossing, exposure, structure.
+const EVENTS_PANE: u32 = 0x2_813Du32
+/// What window managers listen to on the root window.
+const EVENTS_MANAGER: u32 = 0x18_0000u32
+
+/// What happens to a window of ours. Places of the pointer are desktop pixels.
+@derive(Copy)
+pub enum PaneEvent {
+    Press { window: u32, button: u8, x: i64, y: i64, time: u32 }
+    Release { window: u32, button: u8, x: i64, y: i64, time: u32 }
+    Motion { window: u32, x: i64, y: i64, state: u32 }
+    Key { window: u32, code: u8, state: u32 }
+    Exposed { window: u32, area: raster.Rect }
+    /// The size it has now.
+    Resized { window: u32, width: u64, height: u64 }
+    Mapped { window: u32 }
+    Gone { window: u32 }
+    /// The pointer came in or left.
+    Inside { window: u32, yes: bool }
+    /// A message in the first data word of WM_PROTOCOLS.
+    Asked { window: u32, protocol: u32 }
+    /// The keyboard layout changed.
+    Keyboard
+    Other
+}
+
+/// The name of the `serial`th window.
+pub fn Connection.pane_name(c: Connection, serial: u32) -> u32 {
+    assert c.resource != 0u32
+    assert NAME_PANES > NAME_OWN
+    c.resource + NAME_PANES + serial % PANES
+}
+
+/// Makes a window that is not shown yet. Its old pixels stay at the top left when it is resized.
+pub fn Connection.make_pane(mut c: Connection, window: u32, area: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert !area.is_empty()
+    c.start(OP_CREATE_WINDOW, 0u8, 40u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, c.root)
+    c.put_area(12u64, area)
+    c.arg16(22u64, 1i64)
+    c.arg32(28u64, 0x0810u32)
+    c.arg32(32u64, 1u32)
+    c.arg32(36u64, EVENTS_PANE)
+    x11.Wire.send(c.out[0u64..40u64])?
+}
+
+pub fn Connection.map_pane(mut c: Connection, window: u32) needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    c.start(OP_MAP_WINDOW, 0u8, 8u64)
+    c.arg32(4u64, window)
+    x11.Wire.send(c.out[0u64..8u64])?
+    assert c.left == 0u64
+}
+
+pub fn Connection.destroy_pane(mut c: Connection, window: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert window != c.own
+    c.start(OP_DESTROY_WINDOW, 0u8, 8u64)
+    c.arg32(4u64, window)
+    x11.Wire.send(c.out[0u64..8u64])?
+}
+
+/// Asks for a place and a size in one request, because two would show a jump.
+pub fn Connection.place_pane(mut c: Connection, window: u32, area: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert !area.is_empty()
+    c.start(OP_CONFIGURE, 0u8, 28u64)
+    c.arg32(4u64, window)
+    c.arg16(8u64, 15i64)
+    c.put_long_area(12u64, area)
+    x11.Wire.send(c.out[0u64..28u64])?
+}
+
+priv fn Connection.put_long_area(mut c: Connection, at: u64, area: raster.Rect) {
+    assert area.left.abs() < 65_536i64 && area.top.abs() < 65_536i64
+    assert area.right - area.left < 65_536i64 && area.bottom - area.top < 65_536i64
+    c.arg32(at, word_of(area.left))
+    c.arg32(at + 4u64, word_of(area.top))
+    c.arg32(at + 8u64, word_of(area.right - area.left))
+    c.arg32(at + 12u64, word_of(area.bottom - area.top))
+}
+
+/// A signed number as the protocol carries it.
+pub fn word_of(value: i64) -> u32 {
+    assert value >= -2_147_483_648i64
+    assert value <= 4_294_967_295i64
+    (value & 0xFFFF_FFFFi64).to_u32()
+}
+
+/// Where the window's own corner is on the desktop now, whatever frames surround it.
+pub fn Connection.corner_of(mut c: Connection, window: u32) -> (i64, i64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    c.start(OP_TRANSLATE, 0u8, 16u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, c.root)
+    x11.Wire.send(c.out[0u64..16u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    assert c.left == 0u64
+    (get_place(c.head, 12u64), get_place(c.head, 14u64))
+}
+
+/// Gives the keyboard to a window. `time` is that of the click that asked for it. If the window
+/// goes, the focus goes to its parent.
+pub fn Connection.focus_on(mut c: Connection, window: u32, time: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    c.start(OP_SET_FOCUS, 2u8, 12u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, time)
+    x11.Wire.send(c.out[0u64..12u64])?
+    assert c.left == 0u64
+}
+
+/// Sends a message about `window` to the window manager, which listens on the root window.
+pub fn Connection.tell_manager(mut c: Connection, window: u32, kind: u32, data: [u32; 5])
+    needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    assert kind != 0u32
+    c.start(OP_SEND_EVENT, 0u8, 44u64)
+    c.arg32(4u64, c.root)
+    c.arg32(8u64, EVENTS_MANAGER)
+    c.out[12u64] = 33u8
+    c.out[13u64] = 32u8
+    c.arg32(16u64, window)
+    c.arg32(20u64, kind)
+    for i in 0u64..5u64 { c.arg32(24u64 + i * 4u64, data[i]) }
+    x11.Wire.send(c.out[0u64..44u64])?
+}
+
+/// Sends the message in `head` back, which tells the window manager that we are alive.
+pub fn Connection.answer_ping(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
+    assert (c.head[0u64] & 127u8) == 33u8
+    assert c.root != 0u32
+    let kind = get32(c.head, 8u64)
+    let data: [u32; 5] = [0u32; 5]
+    for i in 0u64..5u64 { data[i] = get32(c.head, 12u64 + i * 4u64) }
+    c.tell_manager(c.root, kind, data)?
+}
+
+/// Says if a list of names on the root window contains `wanted`.
+pub fn Connection.root_lists(mut c: Connection, name: u32, wanted: u32) -> bool
+    needs { x11.Wire } fails { x11.Error } {
+    assert wanted != 0u32
+    let at: u64 = 0u64
+    // No window manager supports as many as 4,096 things.
+    for _ in 0u64..16u64 {
+        let p = c.get_property(c.root, name, at, 1_024u64, false)?
+        if p.bits != 32u8 { return false }
+        for i in 0u64..p.size / 4u64 {
+            if get32(c.in.view_of(), i * 4u64) == wanted { return true }
+        }
+        at += p.size
+        if p.more == 0u64 || p.size == 0u64 { return false }
+    }
+    assert at > 0u64
+    false
+}
+
+/// Makes what `fill` and `put_pixels` draw with.
+pub fn Connection.make_context(mut c: Connection) -> u32 needs { x11.Wire } fails { x11.Error } {
+    let context = c.resource + NAME_CONTEXT
+    assert c.root != 0u32
+    c.start(OP_CREATE_GC, 0u8, 20u64)
+    c.arg32(4u64, context)
+    c.arg32(8u64, c.root)
+    // Without this bit the server would report every copy.
+    c.arg32(12u64, 0x1_0000u32)
+    x11.Wire.send(c.out[0u64..20u64])?
+    assert context != c.root
+    context
+}
+
+pub fn Connection.fill(mut c: Connection, window: u32, context: u32, area: raster.Rect, colour: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    if area.is_empty() { return }
+    assert window != 0u32
+    assert colour <= 0xFF_FFFFu32
+    c.start(OP_CHANGE_CONTEXT, 0u8, 16u64)
+    c.arg32(4u64, context)
+    c.arg32(8u64, 4u32)
+    c.arg32(12u64, colour)
+    x11.Wire.send(c.out[0u64..16u64])?
+    c.start(OP_FILL, 0u8, 20u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, context)
+    c.put_area(12u64, area)
+    x11.Wire.send(c.out[0u64..20u64])?
+}
+
+/// What the event in `head` means. `protocols` is the name of WM_PROTOCOLS.
+pub fn Connection.pane_event(c: Connection, protocols: u32) -> PaneEvent {
+    let head = c.head
+    let kind = head[0u64] & 127u8
+    let window = get32(head, 12u64)
+    let x = get_place(head, 20u64)
+    let y = get_place(head, 22u64)
+    let time = get32(head, 4u64)
+    let state = get16(head, 28u64)
+    assert protocols != 0u32
+    assert kind != 1u8
+    match kind {
+        2u8 => PaneEvent.Key { window: window, code: head[1u64], state: state },
+        4u8 => PaneEvent.Press { window: window, button: head[1u64], x: x, y: y, time: time },
+        5u8 => PaneEvent.Release { window: window, button: head[1u64], x: x, y: y, time: time },
+        6u8 => PaneEvent.Motion { window: window, x: x, y: y, state: state },
+        7u8 | 8u8 => PaneEvent.Inside { window: window, yes: kind == 7u8 },
+        12u8 => {
+            let left = get16(head, 8u64).to_i64()
+            let top = get16(head, 10u64).to_i64()
+            PaneEvent.Exposed { window: get32(head, 4u64), area: raster.Rect {
+                left: left, top: top, right: left + get16(head, 12u64).to_i64(),
+                bottom: top + get16(head, 14u64).to_i64(),
+            } }
+        }
+        17u8 => PaneEvent.Gone { window: get32(head, 8u64) },
+        19u8 => PaneEvent.Mapped { window: get32(head, 8u64) },
+        22u8 => PaneEvent.Resized {
+            window: get32(head, 8u64), width: get16(head, 20u64).to_u64(),
+            height: get16(head, 22u64).to_u64(),
+        },
+        33u8 => if head[1u64] == 32u8 && get32(head, 8u64) == protocols {
+            PaneEvent.Asked { window: get32(head, 4u64), protocol: window }
+        } else { PaneEvent.Other },
+        // Pointer buttons (2) do not matter.
+        34u8 => if head[4u64] != 2u8 { PaneEvent.Keyboard } else { PaneEvent.Other },
+        _ => PaneEvent.Other,
+    }
+}

@@ -1,0 +1,271 @@
+/// The windows of the pins: how they are made, and what the user does with them.
+namespace shot
+
+const PIN_TITLE: str = "flameshot-pin"
+/// Opacity is a share of the largest 32-bit number.
+const OPAQUE: u32 = 0xFFFF_FFFFu32
+
+/// Shows a picture in a new window. Gives false if the display refused it.
+pub fn Pins.open_pin(mut p: Pins, i: u64, note: PinNote, file: i32, key: [u8]) -> bool
+    needs { x11.Wire, host.Sys } fails { x11.Error } {
+    assert p.pins[i].window == 0u32
+    assert note.size.is_allowed() && file >= 0i32
+    p.serial += 1u32
+    let window = p.link.pane_name(p.serial)
+    let one = Pin.none()
+    one.window = window
+    one.file = file
+    one.left = note.left
+    one.top = note.top
+    one.look = pin.Look { original: note.size, turns: 0u64, shown: note.size, smooth: true }
+    let frame = one.frame()
+    one.given = pin_size(frame)
+    one.damage = one.whole()
+    p.link.sync()?
+    let sequence = p.link.sequence
+    p.link.make_pane(window, frame)?
+    p.describe(window, frame)?
+    p.link.map_pane(window)?
+    p.link.sync()?
+    // Requests without a reply fail late. Any error since `sequence` means no window.
+    let since = (p.link.late.sequence + 0x1_0000u32 - sequence) & 0xFFFFu32
+    if p.link.late.code != 0u8 && since > 0u32 && since < 64u32 {
+        p.link.late.code = 0u8
+        p.link.destroy_pane(window)?
+        return false
+    }
+    p.secrets.copy_from_slice(i * store.KEY_SIZE, key, 0u64, store.KEY_SIZE)
+    p.pins[i] = one
+    if p.unlocked == i { p.unlocked = PINS_MAX }
+    true
+}
+
+/// Tells the window manager what this window is: a small dialog without a frame that stays on
+/// top, at the place it asks for.
+priv fn Pins.describe(mut p: Pins, window: u32, frame: raster.Rect)
+    needs { x11.Wire, host.Sys } fails { x11.Error } {
+    let bytes: [u8; 72] = [0u8; 72]
+    assert !frame.is_empty()
+    p.link.set_property(
+        window, x11.ATOM_NAME, x11.ATOM_STRING, 8u8, std.bytes.of_str(PIN_TITLE).view_of(),
+    )?
+    p.link.set_property(
+        window, x11.ATOM_CLASS, x11.ATOM_STRING, 8u8, b"shot\0flameshot-pin\0",
+    )?
+    // WM_NORMAL_HINTS: the user's place and size, the size, and static gravity.
+    x11.put32(mut bytes, 0u64, 0x20Bu32)
+    x11.put32(mut bytes, 4u64, x11.word_of(frame.left))
+    x11.put32(mut bytes, 8u64, x11.word_of(frame.top))
+    x11.put32(mut bytes, 12u64, x11.word_of(frame.right - frame.left))
+    x11.put32(mut bytes, 16u64, x11.word_of(frame.bottom - frame.top))
+    x11.put32(mut bytes, 68u64, 10u32)
+    p.link.set_property(window, x11.ATOM_SIZE_HINTS, x11.ATOM_SIZE_KIND, 32u8, bytes)?
+    p.set_input_hint(window, false)?
+    let kind = p.link.atom("_NET_WM_WINDOW_TYPE")?
+    p.set_words(window, kind, x11.ATOM_ATOM, [p.link.atom("_NET_WM_WINDOW_TYPE_DIALOG")?])?
+    p.set_words(window, p.names.state, x11.ATOM_ATOM, [p.link.atom("_NET_WM_STATE_ABOVE")?])?
+    let motif = p.link.atom("_MOTIF_WM_HINTS")?
+    p.set_words(window, motif, motif, [2u32, 0u32, 0u32, 0u32, 0u32])?
+    p.set_words(window, p.names.protocols, x11.ATOM_ATOM, [p.names.delete, p.names.ping])?
+    // A window manager may only offer to end a program that hangs if it knows which one it is.
+    let pid = p.link.atom("_NET_WM_PID")?
+    p.set_words(window, pid, x11.ATOM_CARDINAL, [host.own_pid()])?
+}
+
+priv fn Pins.set_words(mut p: Pins, window: u32, name: u32, kind: u32, words: [u32])
+    needs { x11.Wire } fails { x11.Error } {
+    let bytes: [u8; 32] = [0u8; 32]
+    assert words.len > 0u64
+    assert words.len <= 8u64
+    for i in 0u64..words.len { x11.put32(mut bytes, i * 4u64, words[i]) }
+    p.link.set_property(window, name, kind, 32u8, bytes[0u64..words.len * 4u64])?
+}
+
+/// Whether the window manager may give this window the keyboard. A new window must not take it
+/// from the program that the user is typing in.
+pub fn Pins.set_input_hint(mut p: Pins, window: u32, may: bool)
+    needs { x11.Wire } fails { x11.Error } {
+    let words: [u32; 9] = [0u32; 9]
+    let bytes: [u8; 36] = [0u8; 36]
+    assert window != 0u32
+    words[0u64] = 1u32
+    words[1u64] = if may { 1u32 } else { 0u32 }
+    for i in 0u64..9u64 { x11.put32(mut bytes, i * 4u64, words[i]) }
+    p.link.set_property(window, x11.ATOM_HINTS, x11.ATOM_HINTS, 32u8, bytes)?
+}
+
+/// Opacity in tenths. Without a compositor it has no effect.
+priv fn Pins.set_opacity(mut p: Pins, window: u32, tenths: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert tenths >= 1u32
+    assert tenths <= 10u32
+    let share = if tenths == 10u32 { OPAQUE } else { OPAQUE / 10u32 * tenths }
+    p.set_words(window, p.names.opacity, x11.ATOM_CARDINAL, [share])?
+}
+
+priv fn Pins.find(p: Pins, window: u32) -> Option<u64> {
+    if window == 0u32 { return .None }
+    for i in 0u64..PINS_MAX { if p.pins[i].window == window { return .Some(i) } }
+    assert p.pins.len() == PINS_MAX
+    .None
+}
+
+/// Handles all events that wait. What they lead to is done afterwards, once for all of them.
+pub fn Pins.hear_display(mut p: Pins)
+    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    for _ in 0u64..4_096u64 {
+        if !p.link.read_event(0u64)? { break }
+        if (p.link.head[0u64] & 127u8) == 0u8 { continue }
+        p.handle(p.link.pane_event(p.names.protocols)) catch {
+            // The window went while we asked about it. Its end is reported as well.
+            x11.Error.Refused { .. } => {}
+            _ => ?
+        }
+    }
+    assert p.link.left == 0u64
+}
+
+priv fn Pins.handle(mut p: Pins, event: x11.PaneEvent)
+    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    let now = now_ms()
+    match event {
+        .Press { window, button, x, y, time } => if p.find(window) is .Some(i) {
+            p.press(i, button, x, y, time)?
+        },
+        // The place in a release is not used: when a window manager holds a click back to see it
+        // first, it is where the pointer went afterwards.
+        .Release { window, button, .. } => if p.find(window) is .Some(i) {
+            if button == 1u8 { p.pins[i].dragged = false }
+        },
+        .Motion { window, x, y, state } => if p.find(window) is .Some(i) {
+            // Without the button the release was lost.
+            if (state & 0x100u32) != 0u32 { p.drag(i, x, y) }
+            else { p.pins[i].dragged = false }
+        },
+        .Key { window, code, state } => if p.find(window) is .Some(i) {
+            p.key(i, code, state)?
+        },
+        .Exposed { window, area } => if p.find(window) is .Some(i) { p.pins[i].spoil(area) },
+        .Resized { window, width, height } => if p.find(window) is .Some(i) {
+            p.resized(i, pin.Size { width: width, height: height }, now)
+        },
+        .Mapped { window } => if p.find(window) is .Some(i) {
+            if p.pins[i].tries == 0u64 { p.pins[i].wait_quiet(now, true) }
+            p.pins[i].focus_at = now + FOCUS_MS
+        },
+        .Gone { window } => if p.find(window) is .Some(i) { p.forget(i) },
+        .Inside { window, yes } => if p.find(window) is .Some(i) {
+            if p.pins[i].inside != yes { p.set_inside(i, yes)? }
+        },
+        .Asked { window, protocol } => {
+            if protocol == p.names.ping { p.link.answer_ping()? }
+            if protocol == p.names.delete {
+                if p.find(window) is .Some(i) { p.close(i)? }
+            }
+        }
+        .Keyboard => { p.reload_keys = true }
+        .Other => {}
+    }
+    assert p.link.left == 0u64
+}
+
+priv fn Pins.press(mut p: Pins, i: u64, button: u8, x: i64, y: i64, time: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    assert p.pins[i].window != 0u32
+    if button == 4u8 || button == 5u8 {
+        let turn = if button == 4u8 { 1i64 } else { -1i64 }
+        // Far more than any picture can grow, and small enough to count in.
+        p.pins[i].wheel = std.num.max(-1_000i64, std.num.min(1_000i64, p.pins[i].wheel + turn))
+        p.pins[i].wheel_x = x
+        p.pins[i].wheel_y = y
+        return
+    }
+    if button > 3u8 { return }
+    p.link.focus_on(p.pins[i].window, time)?
+    if button != 1u8 { return }
+    p.find_place(i)?
+    p.pins[i].stop_settling()
+    p.pins[i].dragged = true
+    p.pins[i].hold_x = x - p.pins[i].left
+    p.pins[i].hold_y = y - p.pins[i].top
+    assert !p.pins[i].moved
+}
+
+/// We move the window ourselves. A window manager asked to do it can miss the release of a quick
+/// click, and then keeps the pointer.
+priv fn Pins.drag(mut p: Pins, i: u64, x: i64, y: i64) {
+    let one = p.pins[i]
+    assert one.window != 0u32
+    if !one.dragged { return }
+    let left = x - one.hold_x
+    let top = y - one.hold_y
+    if left != one.left || top != one.top {
+        p.pins[i].left = left
+        p.pins[i].top = top
+        p.pins[i].moved = true
+    }
+    assert p.pins[i].left == left
+}
+
+priv fn Pins.resized(mut p: Pins, i: u64, size: pin.Size, now: u64) {
+    assert p.pins[i].window != 0u32
+    if size.width == 0u64 || size.height == 0u64 { return }
+    if p.pins[i].settle_at != NEVER { p.pins[i].wait_quiet(now, false) }
+    if p.pins[i].given == size { return }
+    let before = p.pins[i].given
+    p.pins[i].given = size
+    p.pins[i].paint_at = 0u64
+    // What is new is reported as exposed, but the line at the old edge has to go.
+    let whole = p.pins[i].whole()
+    p.pins[i].damage = whole
+    assert before != size
+}
+
+/// The line around the picture is darker while the pointer is on it.
+priv fn Pins.set_inside(mut p: Pins, i: u64, yes: bool)
+    needs { x11.Wire } fails { x11.Error } {
+    p.pins[i].inside = yes
+    let one = p.pins[i]
+    assert one.inside == yes
+    assert one.window != 0u32
+    // While it is painted anyway the line comes with it.
+    if one.damage.is_empty() { p.paint_line(one, one.whole())? }
+}
+
+/// Turns the picture clockwise, `quarters` times by a quarter.
+pub fn Pins.turn_picture(mut p: Pins, i: u64, quarters: u64)
+    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    assert p.pins[i].window != 0u32
+    p.find_place(i)?
+    p.pins[i].turn(quarters)
+    p.resize(i, now_ms())?
+    assert p.pins[i].look.turns < 4u64
+}
+
+priv fn Pins.key(mut p: Pins, i: u64, code: u8, state: u32)
+    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    if p.reload_keys {
+        p.reload_keys = false
+        p.keys.load(mut p.link, p.keys_major)?
+    }
+    let window = p.pins[i].window
+    assert window != 0u32
+    let symbol = p.keys.symbol(code, state)
+    let control = (state & 4u32) != 0u32
+    // Shortcuts are found by the letter of the first layout, whatever is active.
+    let letter = p.keys.symbol_in(code, 0u32, 0u64)
+    if symbol == KEY_ESCAPE || control && letter == 0x71u32 {
+        p.close(i)?
+        return
+    }
+    if letter == 0x72u32 || letter == 0x6Cu32 {
+        p.turn_picture(i, if letter == 0x72u32 { 1u64 } else { 3u64 })?
+        return
+    }
+    if control { return }
+    // The digits above the letters, and those of the number pad.
+    let digit = if symbol >= 0x30u32 && symbol <= 0x39u32 { symbol - 0x30u32 }
+        else if symbol >= 0xFFB0u32 && symbol <= 0xFFB9u32 { symbol - 0xFFB0u32 }
+        else { return }
+    p.set_opacity(window, if digit == 0u32 { 10u32 } else { digit })?
+}

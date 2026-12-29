@@ -19,6 +19,13 @@ const EVENTS_OTHER: u32 = 0x42_0000u32
 pub const ATOM_ATOM: u32 = 4u32
 pub const ATOM_INTEGER: u32 = 19u32
 pub const ATOM_STRING: u32 = 31u32
+pub const ATOM_CARDINAL: u32 = 6u32
+/// WM_HINTS, WM_NORMAL_HINTS and its type, WM_NAME, WM_CLASS.
+pub const ATOM_HINTS: u32 = 35u32
+pub const ATOM_SIZE_HINTS: u32 = 40u32
+pub const ATOM_SIZE_KIND: u32 = 41u32
+pub const ATOM_NAME: u32 = 39u32
+pub const ATOM_CLASS: u32 = 67u32
 /// The most one property change here may carry.
 pub const PROPERTY_SIZE_MAX: u64 = 65_536u64
 

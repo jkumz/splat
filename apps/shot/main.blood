@@ -16,6 +16,7 @@ pub enum Failure {
     NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled, Open
     /// Where the picture was saved instead, or nothing.
     NotCopied { path: str }
+    NotPinned { path: str, full: bool }
 }
 
 pub struct Plan { pub area: raster.Rect, pub monitors: [raster.Rect; 16], pub count: u64 }
@@ -274,14 +275,18 @@ priv fn draw(o: Options) -> str
     if verdict == Verdict.Cancel { fail Failure.Cancelled }
     if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
     let copying = verdict == Verdict.Copy || o.copy
-    let other = o.raw || o.geometry || copying
+    let pinning = o.pin
+    let other = o.raw || o.geometry || copying || pinning
     let saving = verdict == Verdict.Save || o.path.len() > 0u64 || !other
     let path = if saving { save_edited(s, o)? } else { "" }
     assert saving == (path.len() > 0u64)
-    if copying && !copy_edited(s) {
-        // The drawing must not be lost, whatever is wrong with the clipboard.
+    let copied = !copying || copy_edited(s)
+    let pinned = if pinning { pin_edited(s) } else { Pinned.Yes }
+    if !copied || pinned != Pinned.Yes {
+        // The drawing must not be lost, whatever is wrong with the clipboard and the pins.
         if !saving { path = save_edited(s, o)? }
-        fail Failure.NotCopied { path: path }
+        if !copied { fail Failure.NotCopied { path: path } }
+        fail Failure.NotPinned { path: path, full: pinned == Pinned.Full }
     }
     if !o.geometry { return path }
     if saving { "${s.geometry()}\n${path}" } else { s.geometry() }
@@ -332,13 +337,16 @@ priv fn shoot(o: Options) -> str
     assert !plan.area.is_empty()
     x11.keep_alive(WRITE_SECONDS)
     if o.raw { write_picture(plan, picture.borrow(), 1i32)? }
-    let saving = o.path.len() > 0u64 || !o.raw && !o.copy
+    let saving = o.path.len() > 0u64 || !o.raw && !o.copy && !o.pin
     let path = if saving { save(plan, picture.borrow(), o)? } else { "" }
-    if o.copy && !copy_picture(plan, picture.borrow()) {
-        fail Failure.NotCopied { path: path }
-    }
     assert saving == (path.len() > 0u64)
-    path
+    let copied = !o.copy || copy_picture(plan, picture.borrow())
+    let pinned = if o.pin { pin_picture(plan, picture.borrow()) } else { Pinned.Yes }
+    if copied && pinned == Pinned.Yes { return path }
+    // One picture must be left, whatever is wrong with the clipboard and the pins.
+    if !saving && !o.raw { path = save(plan, picture.borrow(), o)? }
+    if !copied { fail Failure.NotCopied { path: path } }
+    fail Failure.NotPinned { path: path, full: pinned == Pinned.Full }
 }
 
 /// Takes the picture and explains any failure in the user's words. Gives the exit status, and
@@ -363,6 +371,7 @@ priv fn attempt(o: Options) -> (u8, str)
             if path.len() == 0u64 { return failed("the picture could not be copied") }
             return failed("the picture could not be copied, it is in ${path}")
         }
+        Failure.NotPinned { path, full } => return failed(unpinned(path, full)),
         store.Error.NoSpace => return failed("no space left for annotations"),
         store.Error.Disk | store.Error.Corrupt =>
             return failed("the annotations could not be read back"),
@@ -382,6 +391,16 @@ priv fn attempt(o: Options) -> (u8, str)
         std.sys.IoError { .. } => return failed("the local time is not known"),
     }
     (0u8, path)
+}
+
+/// Why there is no pin, and where the picture is instead.
+priv fn unpinned(path: str, full: bool) -> str {
+    let why = if full {
+        "${PINS_MAX} pictures are pinned already, close one first"
+    } else { "the picture could not be pinned" }
+    assert why.len() > 0u64
+    assert PINS_MAX > 1u64
+    if path.len() == 0u64 { why } else { "${why}. It is in ${path}" }
 }
 
 /// The usual reasons in words.
@@ -462,6 +481,7 @@ pub fn main() -> u8
     }
     provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
         if o.hold { return hold() }
+        if o.pins { return show_pins() }
         read_settings(mut o)
         if o.stay { return stay(o) }
         provide { typeset.Hb } { run(o) }

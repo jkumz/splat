@@ -13,7 +13,7 @@ const PIXELATE: u32 = 1u32 << 9u32
 /// Fills in what the command line left open. Values that make no sense are ignored, as stock
 /// falls back to its defaults for them.
 pub fn read_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
-    assert !o.hold
+    assert !o.hold && !o.pins
     let home = std.sys.Env.var("HOME") ?? ""
     let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${home}/.config"
     let path = "${config}/flameshot/flameshot.ini"

@@ -1,0 +1,213 @@
+/// One pinned picture: its window, where it is, how large it is shown, and what must be painted.
+namespace shot
+
+/// The line around the picture.
+const BORDER: i64 = 2i64
+/// A step of the wheel is this many hundredths of the original size.
+const STEP: i64 = 3i64
+const LONGEST_MIN: u64 = 100u64
+/// Window managers move and resize what appears. We look after they were quiet for this long, and
+/// ask for our own place at most this many times.
+const SETTLE_MS: u64 = 80u64
+const SETTLE_MAX_MS: u64 = 400u64
+const SETTLE_TRIES: u64 = 3u64
+/// Until the window may take the focus. Some window managers give it to every new window.
+const FOCUS_MS: u64 = 300u64
+/// How long a new size may take. A window manager may refuse it without a word.
+const RESIZE_MS: u64 = 50u64
+
+/// One direction of a zoom that keeps a place: `at` on the desktop, `share` of the picture, and
+/// the edge that came out. The next step uses the same share, or many small steps would drift.
+@derive(Copy)
+pub struct Anchor { pub at: i64, pub edge: i64, pub share: i64 }
+
+const SHARES: i64 = 65_536i64
+
+@derive(Copy)
+pub struct Pin {
+    /// 0 when this place is free.
+    pub window: u32
+    pub file: i32
+    pub look: pin.Look
+    pub steps: i64
+    /// Where the picture's corner is on the desktop, or shall be.
+    pub left: i64
+    pub top: i64
+    /// The size the window has, with its border.
+    pub given: pin.Size
+    /// What must be painted, in pixels of the window.
+    pub damage: raster.Rect
+    /// Added to every place we ask for, because the window manager takes it off again.
+    pub shift_x: i64
+    pub shift_y: i64
+    pub tries: u64
+    pub settle_at: u64
+    pub settle_end: u64
+    pub focus_at: u64
+    /// Painting waits for the new size until then.
+    pub paint_at: u64
+    /// Turns of the wheel to do, and where the pointer was.
+    pub wheel: i64
+    pub wheel_x: i64
+    pub wheel_y: i64
+    /// The place in the picture that the last zoom kept, in 1/65536 of its size, and where it
+    /// was on the desktop.
+    pub anchor: [Anchor; 2]
+    /// The picture follows the pointer, which holds it at this distance from its corner.
+    pub dragged: bool
+    pub hold_x: i64
+    pub hold_y: i64
+    pub moved: bool
+    pub inside: bool
+}
+
+const NO_AREA: raster.Rect = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+
+pub fn Pin.none() -> Pin {
+    let nothing = pin.Size { width: 1u64, height: 1u64 }
+    assert BORDER > 0i64
+    assert NO_AREA.is_empty()
+    Pin {
+        window: 0u32, file: -1i32,
+        look: pin.Look { original: nothing, turns: 0u64, shown: nothing, smooth: true },
+        steps: 0i64, left: 0i64, top: 0i64, given: nothing, damage: NO_AREA,
+        shift_x: 0i64, shift_y: 0i64, tries: 0u64, settle_at: NEVER, settle_end: NEVER,
+        focus_at: NEVER, paint_at: 0u64, wheel: 0i64, wheel_x: 0i64, wheel_y: 0i64,
+        anchor: [Anchor { at: -100_000i64, edge: 0i64, share: 0i64 }; 2],
+        dragged: false, hold_x: 0i64, hold_y: 0i64, moved: false, inside: false,
+    }
+}
+
+/// The window with its border, on the desktop.
+pub fn Pin.frame(p: Pin) -> raster.Rect {
+    assert p.look.shown.width > 0u64
+    assert p.look.shown.height > 0u64
+    let left = p.left - BORDER
+    let top = p.top - BORDER
+    raster.Rect {
+        left: left, top: top,
+        right: left + p.look.shown.width.to_i64() + 2i64 * BORDER,
+        bottom: top + p.look.shown.height.to_i64() + 2i64 * BORDER,
+    }
+}
+
+/// The picture in pixels of the window.
+pub fn Pin.picture(p: Pin) -> raster.Rect {
+    assert p.window != 0u32
+    assert p.look.shown.width <= pin.SIDE_MAX
+    raster.Rect {
+        left: BORDER, top: BORDER, right: BORDER + p.look.shown.width.to_i64(),
+        bottom: BORDER + p.look.shown.height.to_i64(),
+    }
+}
+
+pub fn Pin.whole(p: Pin) -> raster.Rect {
+    assert p.given.width > 0u64
+    assert p.given.height > 0u64
+    raster.Rect {
+        left: 0i64, top: 0i64, right: p.given.width.to_i64(), bottom: p.given.height.to_i64(),
+    }
+}
+
+pub fn Pin.spoil(mut p: Pin, area: raster.Rect) {
+    assert p.window != 0u32
+    let part = area.meet(p.whole())
+    if !part.is_empty() { p.damage = p.damage.join(part) }
+}
+
+/// The size after `steps` of the wheel, before turning.
+priv fn sized(original: pin.Size, steps: i64) -> pin.Size {
+    let part = 100i64 + STEP * steps
+    assert part > 0i64
+    assert original.is_allowed()
+    pin.Size {
+        width: std.num.max((original.width * part.to_u64() + 50u64) / 100u64, 1u64),
+        height: std.num.max((original.height * part.to_u64() + 50u64) / 100u64, 1u64),
+    }
+}
+
+/// Small pictures may keep their own size, but nothing gets smaller than LONGEST_MIN.
+priv fn fits(original: pin.Size, steps: i64, area_max: u64) -> bool {
+    assert area_max > 0u64
+    if steps == 0i64 { return true }
+    if 100i64 + STEP * steps <= 0i64 { return false }
+    let s = sized(original, steps)
+    let longest = std.num.max(s.width, s.height)
+    assert longest > 0u64
+    if steps < 0i64 && longest < LONGEST_MIN { return false }
+    let side_max = pin.SIDE_MAX - 2u64 * BORDER.to_u64()
+    if steps > 0i64 && (longest > side_max || s.width * s.height > area_max) { return false }
+    true
+}
+
+/// Zooms by the waiting turns of the wheel, as far as the limits allow, so that the pixel under
+/// the pointer stays there. Says if the size changed.
+pub fn Pin.zoom(mut p: Pin, area_max: u64) -> bool {
+    let wanted = p.steps + p.wheel
+    let back = if p.wheel > 0i64 { -1i64 } else { 1i64 }
+    assert p.wheel.abs() <= 1_000i64
+    // Ends at the latest where we are, which fits.
+    for _ in 0u64..1_000u64 {
+        if wanted == p.steps || fits(p.look.original, wanted, area_max) { break }
+        wanted += back
+    }
+    p.wheel = 0i64
+    if wanted == p.steps { return false }
+    let old = p.look.shown
+    p.steps = wanted
+    p.look.shown = sized(p.look.original, wanted).turned(p.look.turns)
+    let new = p.look.shown
+    p.left = p.anchor[0u64].keep(p.wheel_x, p.left, old.width, new.width)
+    p.top = p.anchor[1u64].keep(p.wheel_y, p.top, old.height, new.height)
+    assert new != old || p.steps != 0i64
+    new != old
+}
+
+/// Turns by a quarter, clockwise `quarters` times. The corner at the top left stays.
+pub fn Pin.turn(mut p: Pin, quarters: u64) {
+    assert quarters > 0u64
+    assert quarters < 4u64
+    p.look.turns = (p.look.turns + quarters) % 4u64
+    p.look.shown = sized(p.look.original, p.steps).turned(p.look.turns)
+}
+
+/// Where an edge goes when `old` pixels become `new` and the point `at` stays.
+priv fn Anchor.keep(mut a: Anchor, at: i64, edge: i64, old: u64, new: u64) -> i64 {
+    assert old > 0u64 && new > 0u64
+    if at != a.at || edge != a.edge {
+        let inside = std.num.max(0i64, std.num.min(at - edge, old.to_i64()))
+        a.share = inside * SHARES / old.to_i64()
+        a.at = at
+    }
+    let left_of_it = (a.share * new.to_i64() + SHARES / 2i64) / SHARES
+    let before = std.num.max(0i64, edge - at)
+    let after = std.num.max(0i64, at - edge - old.to_i64())
+    a.edge = at - left_of_it + before - after
+    assert a.share >= 0i64 && a.share <= SHARES
+    a.edge
+}
+
+/// The next time something must be done without an event.
+pub fn Pin.deadline(p: Pin) -> u64 {
+    if p.window == 0u32 { return NEVER }
+    assert p.settle_at <= p.settle_end
+    let next = std.num.min(p.settle_at, p.focus_at)
+    if p.wheel != 0i64 || !p.damage.is_empty() { next = std.num.min(next, p.paint_at) }
+    next
+}
+
+/// Something changed that the window manager may still be working on.
+pub fn Pin.wait_quiet(mut p: Pin, now: u64, first: bool) {
+    assert p.window != 0u32
+    if first { p.settle_end = now + SETTLE_MAX_MS }
+    p.settle_at = std.num.min(now + SETTLE_MS, p.settle_end)
+    assert p.settle_at <= p.settle_end
+}
+
+pub fn Pin.stop_settling(mut p: Pin) {
+    p.settle_at = NEVER
+    p.settle_end = NEVER
+    p.tries = SETTLE_TRIES
+    assert p.window != 0u32
+    assert p.settle_at == NEVER
+}

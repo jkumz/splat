@@ -23,6 +23,11 @@ pub shareable extern service Sys {
     fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut both: [i32]) -> i32
         fails { std.os.Errno } = "socketpair";
     fn fstatfs(fd: i32, @ptr mut about: [u64]) -> i32 fails { std.os.Errno } = "fstatfs";
+    fn fallocate(fd: i32, mode: i32, from: i64, size: i64) -> i32 fails { std.os.Errno }
+        = "fallocate";
+    fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
+    fn getpid() -> i32 = "getpid";
+    fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
     fn accept4(fd: i32, address: u64, size: u64, flags: i32) -> i32 fails { std.os.Errno }
         = "accept4";
@@ -59,6 +64,8 @@ const ADDRESS_SIZE: u64 = 110u64
 /// Files that one packet may bring before we refuse it. The kernel may deliver more than asked.
 const FILES_MAX: u64 = 8u64
 const NO_FILE: i32 = -1i32
+/// The error for a used up quota.
+const QUOTA: i32 = 122i32
 
 /// Room for the kernel to write lists of parts and files. Taken once, because the kernel gets
 /// its address.
@@ -139,6 +146,41 @@ pub fn is_in_memory(fd: i32) -> bool needs { host.Sys } {
     let _ = host.Sys.fstatfs(fd, mut about) catch { _ => return false }
     assert about.len * 8u64 >= 120u64
     about[0u64] == 0x0102_1994u64 || about[0u64] == 0x8584_58F6u64
+}
+
+/// Claims the space for a file. Gives false if the disk has too little left. File systems that
+/// cannot claim space count as having enough.
+pub fn claim(fd: i32, size: u64) -> bool needs { host.Sys } {
+    assert fd >= 0i32
+    assert size > 0u64
+    let _ = host.Sys.fallocate(fd, 0i32, 0i64, size.to_i64()) catch {
+        std.os.Errno { code } => return code != std.os.ENOSPC && code != QUOTA
+    }
+    true
+}
+
+/// After this the other side can no longer send to us. What it sent before can still be read.
+pub fn stop_listening(fd: i32) needs { host.Sys } {
+    assert fd >= 0i32
+    assert fd < 1_048_576i32
+    let _ = host.Sys.shutdown(fd, 0i32) catch { _ => 0i32 }
+}
+
+/// The number of this process.
+pub fn own_pid() -> u32 needs { host.Sys } {
+    let pid = host.Sys.getpid()
+    assert pid > 0i32
+    assert pid < 0x4000_0000i32
+    pid.to_u32()
+}
+
+/// Keeps other programs of the same user from reading our memory and files through /proc, and
+/// the system from writing them to a core file. /proc/self/environ is closed to us as well.
+pub fn hide() needs { host.Sys } {
+    let done = host.Sys.prctl(4i32, 0u64, 0u64, 0u64, 0u64)
+    let now = host.Sys.prctl(3i32, 0u64, 0u64, 0u64, 0u64)
+    assert done == 0i32
+    assert now == 0i32
 }
 
 /// Bounds how long reading and writing may block.

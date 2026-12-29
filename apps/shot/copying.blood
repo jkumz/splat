@@ -24,7 +24,9 @@ layer SealedSink(to: std.sync.Shared<std.sync.Mutex<clip.Writer>>): png.Sink
 
 /// A new nameless file on a real disk if there is one. In memory the picture would cost its
 /// full size.
-pub fn open_private() -> std.os.Fd
+///
+/// If `size` is known, its space is claimed first, so that a full disk is not found out halfway.
+pub fn open_private(size: u64) -> std.os.Fd
     needs { host.Sys, std.os.Libc, std.sys.Env, std.sys.Random } fails { std.os.Errno } {
     let home = std.sys.Env.var("HOME") ?? ""
     let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "${home}/.cache"
@@ -33,12 +35,16 @@ pub fn open_private() -> std.os.Fd
     for i in 0u64..2u64 {
         if !places[i].starts_with("/") || places[i].len() > 1_024u64 { continue }
         let file = store.open_scratch(places[i]) catch { _ => continue }
-        if !host.is_in_memory(file.borrow().raw_fd()) { return move file }
+        let fd = file.borrow().raw_fd()
+        if !host.is_in_memory(fd) && (size == 0u64 || host.claim(fd, size)) { return move file }
         try { std.os.close(move file)? } catch { _ => () }
     }
     assert last.len() > 0u64
     let file = store.open_scratch(last)?
-    assert file.borrow().raw_fd() >= 0i32
+    if size > 0u64 && !host.claim(file.borrow().raw_fd(), size) {
+        try { std.os.close(move file)? } catch { _ => () }
+        fail std.os.Errno { code: std.os.ENOSPC }
+    }
     file
 }
 
@@ -78,7 +84,7 @@ priv fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip
     needs { std.os.Libc, std.sys.Env, std.sys.Random, host.Sys } fails { std.os.Errno } {
     let key = std.sys.Random.bytes(store.KEY_SIZE)?
     assert key.len() == store.KEY_SIZE
-    let file = open_private()?
+    let file = open_private(0u64)?
     let writer = std.sync.Shared.new_mutex<clip.Writer>(clip.Writer.new(key.view_of()))
     assert file.borrow().raw_fd() >= 0i32
     (move file, key, move writer)
@@ -112,13 +118,20 @@ priv fn finish_copy(
 pub fn find_resident() -> i32
     needs { std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Fs, host.Sys }
     fails { Failure, x11.Error, std.os.Errno } {
+    find_door("_SHOT_RESIDENT")?
+}
+
+/// Connects to the program of ours that owns a selection. Its window tells where to knock.
+pub fn find_door(selection: str) -> i32
+    needs { std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Fs, host.Sys }
+    fails { Failure, x11.Error, std.os.Errno } {
     let (address, socket) = connect()?
     defer { try { std.os.close(move socket)? } catch { _ => () } }
     let name = ""
     let c = x11.Connection.new()
     provide { x11.Wire.Socket(socket.borrow().raw_fd()) } {
         login(mut c, address)?
-        let atom = c.atom("_SHOT_RESIDENT")?
+        let atom = c.atom(selection)?
         let window = c.owner(atom)?
         if window == 0u32 { fail Failure.NoServer }
         let p = c.get_property(window, atom, 0u64, 128u64, false)?

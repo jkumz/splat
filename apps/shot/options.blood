@@ -4,9 +4,10 @@ namespace shot
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
 usage: shot        [--hotkey KEY] [--no-tray] [--no-notifications]
-       shot gui    [-c] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
+       shot gui    [-c] [--pin] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
+                   [--font FAMILY]
        shot full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
-       shot screen [-n NUMBER] [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
+       shot screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
   (no command)     stay in the background and start gui with a hotkey
   --hotkey KEY     such as Print (the default), Ctrl+Shift+S, F9, or none
@@ -17,6 +18,7 @@ usage: shot        [--hotkey KEY] [--no-tray] [--no-notifications]
   screen           one monitor, by default the one under the pointer
   -n, --number N   which monitor, counted from 0
   -c, --clipboard  copy the picture
+  --pin            keep the picture on the screen, on top (gui, screen)
   -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output
   -d, --delay MS   wait this many milliseconds first
@@ -49,6 +51,10 @@ pub struct Options {
     pub copy: bool
     /// Keep a picture on the clipboard. Only this program starts itself this way.
     pub hold: bool
+    /// Show the pinned pictures. Only this program starts itself this way.
+    pub pins: bool
+    /// Pin the picture.
+    pub pin: bool
     /// Stay in the background.
     pub stay: bool
     pub hotkey: Option<x11.Chord>
@@ -137,6 +143,7 @@ priv fn Options.set_switch(mut o: Options, name: str) -> bool {
         "-g" | "--print-geometry" => { o.geometry = true }
         "-s" | "--accept-on-select" => { o.hasty = true }
         "-h" | "--help" => { o.help = true }
+        "--pin" => { o.pin = true }
         "--tell" => { o.tell = true }
         _ => return false,
     }
@@ -149,7 +156,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         gui: false, geometry: false, hasty: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
         help: false, font: "", copy: false,
-        hold: false, stay: false, hotkey: .None,
+        hold: false, pins: false, pin: false, stay: false, hotkey: .None,
         tray: true, notices: true, tell: false,
         folder: "", sizes: [0u32; 12], colour: .None,
     }
@@ -162,9 +169,9 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "full" => { o.whole = true }
         "screen" => { o.whole = false }
         "gui" => { o.gui = true }
-        "hold" => {
-            if args.len() != 1u64 { fail Usage.Bad("hold takes no options") }
-            o.hold = true
+        "hold" | "pins" => {
+            if args.len() != 1u64 { fail Usage.Bad("${args[0u64]} takes no options") }
+            if args[0u64] == "hold" { o.hold = true } else { o.pins = true }
         }
         "-h" | "--help" | "help" => { o.help = true }
         _ => fail Usage.Bad("unknown command '${args[0u64]}', expected gui, full or screen")
@@ -192,6 +199,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         fail Usage.Bad("--font works with gui and takes a short family name")
     }
     if !o.gui && (o.geometry || o.hasty) { fail Usage.Bad("-g and -s only work with gui") }
+    if o.whole && o.pin { fail Usage.Bad("--pin works with gui and screen") }
     if o.raw && o.path.len() > 0u64 { fail Usage.Bad("use either -r or -p, not both") }
     assert i >= args.len()
     assert o.delay_ms <= DELAY_MAX

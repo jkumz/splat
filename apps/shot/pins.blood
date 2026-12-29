@@ -1,0 +1,434 @@
+/// The program that shows all pinned pictures of a display. The first pin starts it and it ends
+/// with the last one. It works the same with and without the program in the background.
+///
+/// No picture is kept in memory. Every repaint reads the encrypted file, a strip at a time, so
+/// that a large picture does not keep the others waiting.
+namespace shot
+
+const PINS_MAX: u64 = 32u64
+/// Where the first pin comes from.
+const FIRST_SOCKET: i32 = 3i32
+const PIN_LINE: u32 = 0x74_0096u32
+const PIN_LINE_INSIDE: u32 = 0x27_0032u32
+/// Stands for pixels that could not be read back.
+const PIN_BROKEN: u32 = 0x80_8080u32
+const BLOCK_BYTES: u64 = pin.BLOCK * pin.BLOCK_ROWS * 4u64
+const KEY_ESCAPE: u32 = 0xFF1Bu32
+
+/// The server's numbers for the names we use.
+@derive(Copy)
+struct PinNames {
+    protocols: u32
+    delete: u32
+    ping: u32
+    supported: u32
+    move_resize: u32
+    opacity: u32
+    state: u32
+    wide: u32
+    high: u32
+}
+
+pub struct Pins {
+    priv link: x11.Connection
+    priv names: PinNames
+    priv context: u32
+    priv keys: x11.KeyMap
+    priv keys_major: u8
+    priv painter: pin.Painter
+    /// Which pin the painter has the key of, or PINS_MAX.
+    priv unlocked: u64
+    priv block: Vec<u8>
+    priv pins: Vec<Pin>
+    /// The keys of their files, one after the other.
+    priv secrets: Vec<u8>
+    priv serial: u32
+    priv area_max: u64
+    /// The window manager takes `_NET_MOVERESIZE_WINDOW`.
+    priv by_message: bool
+    priv mail: host.Mail
+    priv door: i32
+    priv guest: i32
+    priv guest_since: u64
+    priv reload_keys: bool
+}
+
+pub fn show_pins() -> u8
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
+        host.Sys, x11.Kernel } {
+    let failed = false
+    show_until_closed() catch { _ => { failed = true } }
+    assert EXIT_FAILED != 0u8
+    if failed { EXIT_FAILED } else { 0u8 }
+}
+
+priv fn show_until_closed()
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
+        host.Sys, x11.Kernel }
+    fails { Failure, x11.Error, std.os.Errno } {
+    host.limit(FIRST_SOCKET, HOLDER_MS)?
+    let (address, socket) = connect()?
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    let link = socket.borrow().raw_fd()
+    provide { x11.Wire.Socket(link) } {
+        let p = open_pins(address)?
+        host.hide()
+        let _ = std.mem.trim_heap()
+        // The first pin waits already. After it `guest` serves those that knock.
+        p.guest = FIRST_SOCKET
+        p.guest_since = now_ms()
+        p.hear_guest(true)?
+        while p.count() > 0u64 || p.guest >= 0i32 { p.turn(link)? }
+        // Whoever knocks now finds nobody, and starts its own program.
+        if p.door >= 0i32 { host.close(p.door) }
+        p.door = NO_ONE
+    }
+}
+
+priv fn open_pins(address: x11.Address) -> Pins
+    needs { x11.Wire, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys }
+    fails { x11.Error, std.os.Errno } {
+    let c = x11.Connection.new()
+    login(mut c, address)?
+    c.make_own()?
+    let names = PinNames {
+        protocols: c.atom("WM_PROTOCOLS")?, delete: c.atom("WM_DELETE_WINDOW")?,
+        ping: c.atom("_NET_WM_PING")?, supported: c.atom("_NET_SUPPORTED")?,
+        move_resize: c.atom("_NET_MOVERESIZE_WINDOW")?,
+        opacity: c.atom("_NET_WM_WINDOW_OPACITY")?, state: c.atom("_NET_WM_STATE")?,
+        wide: c.atom("_NET_WM_STATE_MAXIMIZED_HORZ")?,
+        high: c.atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
+    }
+    let monitors: [raster.Rect; 16] = [NO_AREA; 16]
+    let count = c.monitors(mut monitors)?
+    let largest: i64 = 1i64
+    for i in 0u64..count {
+        let m = monitors[i]
+        largest = std.num.max(largest, (m.right - m.left) * (m.bottom - m.top))
+    }
+    let door = open_door(mut c)?
+    let keys = c.watch_keyboard()?
+    let context = c.make_context()?
+    let list: Vec<Pin> = Vec.with_capacity(PINS_MAX)
+    for _ in 0u64..PINS_MAX { list.push(Pin.none()) }
+    assert list.len() == PINS_MAX
+    Pins {
+        link: move c, names: names, context: context,
+        keys: x11.KeyMap.new(), keys_major: if keys is .Some(k) { k.major } else { 0u8 },
+        painter: pin.Painter.new(), unlocked: PINS_MAX,
+        block: std.Vec.filled<u8>(BLOCK_BYTES, 0u8), pins: move list,
+        secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32,
+        area_max: 2u64 * largest.to_u64(), by_message: false, mail: host.Mail.new(),
+        door: door, guest: NO_ONE, guest_since: 0u64, reload_keys: true,
+    }
+}
+
+/// Lets later captures find us. If another program already shows pins here, ours stay without a
+/// door, and later ones go there.
+priv fn open_door(mut c: x11.Connection) -> i32
+    needs { x11.Wire, std.os.Libc, std.sys.Random, host.Sys } fails { x11.Error, std.os.Errno } {
+    let name = new_name()?
+    let door = host.listen_at(name)?
+    let atom = c.atom("_SHOT_PINS")?
+    assert door >= 0i32
+    c.set_property(c.own, atom, x11.ATOM_STRING, 8u8, std.bytes.of_str(name).view_of())?
+    if c.lock_selection(atom)? { return door }
+    host.close(door)
+    NO_ONE
+}
+
+pub fn Pins.count(p: Pins) -> u64 {
+    let count: u64 = 0u64
+    for i in 0u64..PINS_MAX { if p.pins[i].window != 0u32 { count += 1u64 } }
+    assert count <= PINS_MAX
+    count
+}
+
+/// One round: wait for anything, handle everything that waits, then paint one strip.
+pub fn Pins.turn(mut p: Pins, link: i32)
+    needs { x11.Wire, host.Sys, std.os.Libc, std.os.FdAtSys, std.sys.Clock }
+    fails { x11.Error } {
+    let batch = std.os.poll_batch(link, std.os.POLLIN)
+    let door = if p.guest >= 0i32 { p.guest } else { p.door }
+    batch.items[1u64] = std.os.PollFd { fd: door, events: std.os.POLLIN, revents: 0i16 }
+    let wait = if p.link.has_event() { 0u64 } else { p.patience(now_ms()) }
+    assert wait <= WAIT_MAX_MS
+    let _ = std.os.Libc.poll(
+        mut batch, std.ffi.CNfds.from_u64(2u64), wait.to_i32(),
+    ) catch { std.os.Errno { .. } => 0i32 }
+    if batch.items[0u64].revents != 0i16 || p.link.has_event() { p.hear_display()? }
+    if batch.items[1u64].revents != 0i16 {
+        if p.guest >= 0i32 { p.hear_guest(false)? } else {
+            if host.accept_from(p.door, user()) is .Some(guest) {
+                p.guest = guest
+                p.guest_since = now_ms()
+            }
+        }
+    }
+    let now = now_ms()
+    if p.guest >= 0i32 && now >= p.guest_since + GUEST_MS {
+        host.close(p.guest)
+        p.guest = NO_ONE
+    }
+    for i in 0u64..PINS_MAX { if p.pins[i].window != 0u32 { p.keep_up(i, now)? } }
+    assert p.link.left == 0u64
+}
+
+pub fn Pins.patience(p: Pins, now: u64) -> u64 {
+    let next = now + WAIT_MAX_MS
+    if p.guest >= 0i32 { next = std.num.min(next, p.guest_since + GUEST_MS) }
+    for i in 0u64..PINS_MAX { next = std.num.min(next, p.pins[i].deadline()) }
+    assert next <= now + WAIT_MAX_MS
+    if next > now { next - now } else { 0u64 }
+}
+
+/// Does what a pin waits for. A pin whose window is gone may refuse anything, which is no harm.
+pub fn Pins.keep_up(mut p: Pins, i: u64, now: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert i < PINS_MAX
+    p.do_waiting(i, now) catch {
+        x11.Error.Refused { .. } => p.forget(i),
+        _ => ?
+    }
+    assert p.link.left == 0u64
+}
+
+pub fn Pins.do_waiting(mut p: Pins, i: u64, now: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    assert p.pins[i].window != 0u32
+    if now >= p.pins[i].focus_at {
+        p.pins[i].focus_at = NEVER
+        p.set_input_hint(p.pins[i].window, true)?
+    }
+    if now >= p.pins[i].settle_at { p.settle(i, now)? }
+    if p.pins[i].moved {
+        p.pins[i].moved = false
+        p.ask(i)?
+    }
+    if now < p.pins[i].paint_at { return }
+    if !p.pins[i].damage.is_empty() {
+        p.paint_strip(i)?
+        return
+    }
+    // Only now, so that every size that was started also appears.
+    if p.pins[i].wheel != 0i64 { p.zoom(i, now)? }
+}
+
+pub fn Pins.zoom(mut p: Pins, i: u64, now: u64) needs { x11.Wire } fails { x11.Error } {
+    assert p.pins[i].wheel != 0i64
+    p.find_place(i)?
+    let limit = std.num.max(
+        p.area_max, p.pins[i].look.original.width * p.pins[i].look.original.height,
+    )
+    if p.pins[i].zoom(limit) { p.resize(i, now)? }
+    assert p.pins[i].wheel == 0i64
+}
+
+/// The picture has another size now. The window follows, and then everything is painted again.
+pub fn Pins.resize(mut p: Pins, i: u64, now: u64) needs { x11.Wire } fails { x11.Error } {
+    p.pins[i].stop_settling()
+    p.ask(i)?
+    p.pins[i].paint_at = now + RESIZE_MS
+    let whole = p.pins[i].whole()
+    p.pins[i].spoil(whole)
+    assert !p.pins[i].damage.is_empty()
+}
+
+/// Reads where the window manager has put the picture.
+pub fn Pins.find_place(mut p: Pins, i: u64) needs { x11.Wire } fails { x11.Error } {
+    let (x, y) = p.link.corner_of(p.pins[i].window)?
+    assert x >= -32_768i64 && y >= -32_768i64
+    p.pins[i].left = x + BORDER
+    p.pins[i].top = y + BORDER
+    p.by_message = p.link.root_lists(p.names.supported, p.names.move_resize)?
+}
+
+/// Asks for the place and size that the pin shall have.
+pub fn Pins.ask(mut p: Pins, i: u64) needs { x11.Wire } fails { x11.Error } {
+    let area = p.pins[i].frame()
+    area.left += p.pins[i].shift_x
+    area.right += p.pins[i].shift_x
+    area.top += p.pins[i].shift_y
+    area.bottom += p.pins[i].shift_y
+    assert !area.is_empty()
+    let window = p.pins[i].window
+    assert window != 0u32
+    if !p.by_message {
+        p.link.place_pane(window, area)?
+        return
+    }
+    // Static gravity, all four numbers, from an ordinary program.
+    let data: [u32; 5] = [
+        0x1F0Au32, x11.word_of(area.left), x11.word_of(area.top),
+        x11.word_of(area.right - area.left), x11.word_of(area.bottom - area.top),
+    ]
+    p.link.tell_manager(window, p.names.move_resize, data)?
+}
+
+/// Compares the place after the window manager is done, and asks again if it is wrong.
+pub fn Pins.settle(mut p: Pins, i: u64, now: u64) needs { x11.Wire } fails { x11.Error } {
+    let one = p.pins[i]
+    assert one.window != 0u32
+    assert one.tries <= SETTLE_TRIES
+    p.find_place(i)?
+    let off_x = p.pins[i].left - one.left
+    let off_y = p.pins[i].top - one.top
+    let frame = one.frame()
+    let right_size = one.given.width.to_i64() == frame.right - frame.left
+        && one.given.height.to_i64() == frame.bottom - frame.top
+    if off_x == 0i64 && off_y == 0i64 && right_size || one.tries == SETTLE_TRIES {
+        p.pins[i].stop_settling()
+        return
+    }
+    p.pins[i].left = one.left
+    p.pins[i].top = one.top
+    if one.tries > 0u64 && off_x.abs() <= 64i64 && off_y.abs() <= 64i64 {
+        p.pins[i].shift_x -= off_x
+        p.pins[i].shift_y -= off_y
+    }
+    p.pins[i].tries += 1u64
+    // KWin takes a picture as large as the monitor for a maximised window, and then keeps it.
+    if one.tries == 0u64 {
+        let data: [u32; 5] = [0u32, p.names.wide, p.names.high, 1u32, 0u32]
+        p.link.tell_manager(one.window, p.names.state, data)?
+    }
+    p.ask(i)?
+    p.pins[i].wait_quiet(now, true)
+}
+
+/// Paints the topmost strip of what is damaged.
+pub fn Pins.paint_strip(mut p: Pins, i: u64)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    let one = p.pins[i]
+    let damage = one.damage.meet(one.whole())
+    if damage.is_empty() {
+        p.pins[i].damage = NO_AREA
+        return
+    }
+    let picture = one.picture()
+    let rows = pin.BLOCK_ROWS.to_i64()
+    // Strips begin on whole tiles, which are then read only once.
+    let past = std.num.max(damage.top - picture.top, 0i64)
+    let end = std.num.min(picture.top + (past / rows + 1i64) * rows, damage.bottom)
+    let strip = raster.Rect {
+        left: damage.left, top: damage.top, right: damage.right, bottom: end,
+    }
+    assert !strip.is_empty()
+    p.paint_line(one, strip)?
+    let part = strip.meet(picture)
+    if !part.is_empty() { p.paint_blocks(i, part)? }
+    p.pins[i].damage.top = end
+    if end >= damage.bottom { p.pins[i].damage = NO_AREA }
+}
+
+/// The line around the picture, and whatever more the window manager gave us.
+pub fn Pins.paint_line(mut p: Pins, one: Pin, strip: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    let picture = one.picture()
+    let whole = one.whole()
+    assert whole.left == 0i64
+    assert strip.meet(whole) == strip
+    let sides: [raster.Rect; 4] = [
+        raster.Rect { left: 0i64, top: 0i64, right: whole.right, bottom: picture.top },
+        raster.Rect { left: 0i64, top: picture.bottom, right: whole.right, bottom: whole.bottom },
+        raster.Rect {
+            left: 0i64, top: picture.top, right: picture.left, bottom: picture.bottom,
+        },
+        raster.Rect {
+            left: picture.right, top: picture.top, right: whole.right, bottom: picture.bottom,
+        },
+    ]
+    let colour = if one.inside { PIN_LINE_INSIDE } else { PIN_LINE }
+    for side in sides { p.link.fill(one.window, p.context, side.meet(strip), colour)? }
+}
+
+/// Paints a part of the picture that is at most one block high.
+pub fn Pins.paint_blocks(mut p: Pins, i: u64, part: raster.Rect)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
+    let one = p.pins[i]
+    let wide = pin.BLOCK.to_i64()
+    let picture = one.picture()
+    assert part.bottom - part.top <= pin.BLOCK_ROWS.to_i64()
+    assert part.meet(picture) == part
+    if p.unlocked != i {
+        p.painter.unlock(p.secrets[i * store.KEY_SIZE..(i + 1u64) * store.KEY_SIZE])
+        p.unlocked = i
+    }
+    let left = part.left
+    while left < part.right {
+        let edge = picture.left + ((left - picture.left) / wide + 1i64) * wide
+        let area = raster.Rect {
+            left: left, top: part.top, right: std.num.min(edge, part.right), bottom: part.bottom,
+        }
+        let from = raster.Rect {
+            left: area.left - BORDER, top: area.top - BORDER,
+            right: area.right - BORDER, bottom: area.bottom - BORDER,
+        }
+        let row = (area.right - area.left).to_u64() * 4u64
+        let size = row * (area.bottom - area.top).to_u64()
+        let good = true
+        provide { store.Disk.File(one.file) } {
+            p.painter.paint(one.look, from, mut p.block.slice_mut(0u64, size), row) catch {
+                _ => { good = false }
+            }
+        }
+        // Never end for one broken file: other pins live here too.
+        if good {
+            p.link.put_pixels(one.window, p.context, area, p.block[0u64..size])?
+        } else {
+            p.link.fill(one.window, p.context, area, PIN_BROKEN)?
+        }
+        left = area.right
+    }
+}
+
+/// Closes a pin. Its window goes, and so do the key and the file.
+pub fn Pins.close(mut p: Pins, i: u64) needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    let window = p.pins[i].window
+    assert window != 0u32
+    p.forget(i)
+    p.link.destroy_pane(window)?
+}
+
+/// The window is gone already.
+pub fn Pins.forget(mut p: Pins, i: u64) needs { std.os.Libc } {
+    assert p.pins[i].window != 0u32
+    host.close(p.pins[i].file)
+    let key = p.secrets.slice_mut(i * store.KEY_SIZE, (i + 1u64) * store.KEY_SIZE)
+    std.mem.volatile_zero(mut key)
+    p.pins[i] = Pin.none()
+    if p.unlocked == i { p.unlocked = PINS_MAX }
+    assert p.pins[i].file < 0i32
+}
+
+/// A capture sends its picture. Exactly one window stays if it hears yes, and none otherwise.
+pub fn Pins.hear_guest(mut p: Pins, wait: bool)
+    needs { x11.Wire, host.Sys, std.os.Libc, std.sys.Clock } fails { x11.Error } {
+    let guest = p.guest
+    assert guest >= 0i32
+    p.guest = NO_ONE
+    defer { host.close(guest) }
+    let key: [u8; 32] = [0u8; 32]
+    let parcel = p.mail.receive(guest, wait) catch { _ => return }
+    let note = read_pin(mut p.mail, parcel, mut key)
+    let answer = PINNED_NO
+    let place = PINS_MAX
+    if note is .Some(n) {
+        place = p.find_free()
+        if place == PINS_MAX { answer = PINNED_FULL } else {
+            if p.open_pin(place, n, parcel.file, key)? { answer = PINNED_YES }
+        }
+    }
+    std.mem.volatile_zero(mut key)
+    if answer != PINNED_YES && parcel.file >= 0i32 { host.close(parcel.file) }
+    p.mail.bytes[0u64] = answer
+    let heard = true
+    p.mail.send(guest, 1u64, -1i32) catch { _ => { heard = false } }
+    if !heard && answer == PINNED_YES { p.close(place)? }
+}
+
+pub fn Pins.find_free(p: Pins) -> u64 {
+    for i in 0u64..PINS_MAX { if p.pins[i].window == 0u32 { return i } }
+    assert p.count() == PINS_MAX
+    PINS_MAX
+}

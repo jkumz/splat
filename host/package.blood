@@ -5,6 +5,6 @@ Package {
         "socket", "socketpair", "bind", "listen", "connect", "accept4", "getsockopt",
         "setsockopt", "sendmsg", "recvmsg", "memcpy", "signalfd", "sigprocmask", "posix_spawn",
         "posix_spawnattr_*", "posix_spawn_file_actions_*", "waitpid", "kill", "fstatfs",
-        "send", "recv",
+        "send", "recv", "fallocate", "shutdown", "prctl", "getpid",
     ] }
 }

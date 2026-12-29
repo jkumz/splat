@@ -127,7 +127,7 @@ pub fn take_picture(
 }
 
 /// An ordinary file of the expected size. Reading a pipe or a device could block for ever.
-priv fn is_regular(file: i32, size: u64) -> bool needs { std.os.Libc } {
+pub fn is_regular(file: i32, size: u64) -> bool needs { std.os.Libc } {
     assert file >= 0i32
     assert size > 0u64
     let about = std.sys.zero_stat()

@@ -1,0 +1,232 @@
+/// Pinning a picture: the capture puts its pixels into an encrypted file, and the program that
+/// shows all pins of the display (`shot pins`) takes it over. The first pin starts that program.
+///
+/// Packet: "SPIN", version, left, top, width, height (4 bytes each), key (32). The answer is one
+/// byte.
+namespace shot
+
+const PIN_PACKET: u64 = 56u64
+const PIN_VERSION: u32 = 1u32
+const PINNED_YES: u8 = 89u8
+const PINNED_NO: u8 = 78u8
+/// There are as many pins as there may be.
+const PINNED_FULL: u8 = 70u8
+/// Places are sent with this added, so that they are never negative.
+const PLACE_SHIFT: i64 = 65_536i64
+
+@derive(Copy, Eq)
+pub enum Pinned { Yes, No, Full }
+
+@derive(Copy)
+pub struct PinNote { pub left: i64, pub top: i64, pub size: pin.Size }
+
+/// One tile on its way into the file.
+struct Sheet { sealer: store.Sealer, page: Vec<u8> }
+
+priv fn Sheet.new(key: [u8]) -> Sheet {
+    assert key.len == store.KEY_SIZE
+    assert pin.TILE * pin.TILE * 4u64 == store.PAGE_SIZE
+    Sheet { sealer: store.Sealer.new(key), page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8) }
+}
+
+/// The part of the tile that `area` covers in the desktop's row `y`.
+priv fn Sheet.row(area: raster.Rect, y: i64) -> (u64, u64) {
+    let at = (y - area.top).to_u64() * pin.TILE * 4u64
+    let size = (area.right - area.left).to_u64() * 4u64
+    assert at + size <= store.PAGE_SIZE
+    assert size > 0u64
+    (at, at + size)
+}
+
+/// Seals the selected part of the edited picture.
+priv fn seal_edited(s: Selector, key: [u8]) needs { store.Disk } fails { store.Error } {
+    let from = s.result()
+    let size = pin_size(from)
+    let sheet = Sheet.new(key)
+    for tile in 0u64..size.tiles() {
+        let area = size.tile_area(tile)
+        std.slice.fill(mut sheet.page.slice_mut(0u64, store.PAGE_SIZE), 0u8)
+        for y in area.top..area.bottom {
+            let (at, end) = Sheet.row(area, y)
+            let row = sheet.page.slice_mut(at, end)
+            s.editor.canvas.read_span(
+                s.picture.view_of(), (from.left + area.left).to_u64(), (from.top + y).to_u64(),
+                mut row,
+            )
+            // Red and blue change places, which is the same in both directions.
+            x11.to_rgba(mut row)
+        }
+        sheet.sealer.write(tile, sheet.page.view_of())?
+    }
+    assert size.is_allowed()
+}
+
+/// Seals a picture without annotations. It lies on one monitor, so nothing has to be blacked out.
+priv fn seal_picture(plan: Plan, picture: std.os.BorrowedFd, key: [u8])
+    needs { store.Disk, std.os.Libc } fails { store.Error, std.os.Errno } {
+    let size = pin_size(plan.area)
+    let sheet = Sheet.new(key)
+    for tile in 0u64..size.tiles() {
+        let area = size.tile_area(tile)
+        std.slice.fill(mut sheet.page.slice_mut(0u64, store.PAGE_SIZE), 0u8)
+        for y in area.top..area.bottom {
+            let (at, end) = Sheet.row(area, y)
+            let from = (y.to_u64() * size.width + area.left.to_u64()) * 4u64
+            let done: u64 = 0u64
+            while done < end - at {
+                let step = picture.pread(
+                    mut sheet.page.slice_mut(at + done, end), from + done,
+                )?
+                if step == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+                done += step
+            }
+        }
+        sheet.sealer.write(tile, sheet.page.view_of())?
+    }
+    assert size.is_allowed()
+}
+
+pub fn pin_size(area: raster.Rect) -> pin.Size {
+    assert !area.is_empty()
+    assert area.right - area.left <= 65_536i64
+    pin.Size {
+        width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
+    }
+}
+
+/// Pins the edited picture where it was on the desktop.
+pub fn pin_edited(s: Selector) -> Pinned
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn, x11.Kernel } {
+    let area = s.result()
+    if !pin_size(area).is_allowed() { return Pinned.No }
+    let (file, key) = begin_pin(pin_size(area)) catch { _ => return Pinned.No }
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let good = true
+    provide { store.Disk.File(fd) } {
+        seal_edited(s, key.view_of()) catch { _ => { good = false } }
+    }
+    if good { hand_over(area, fd, key.view_of()) } else { Pinned.No }
+}
+
+/// The same for a picture without annotations.
+pub fn pin_picture(plan: Plan, picture: std.os.BorrowedFd) -> Pinned
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn, x11.Kernel } {
+    if !pin_size(plan.area).is_allowed() { return Pinned.No }
+    let (file, key) = begin_pin(pin_size(plan.area)) catch { _ => return Pinned.No }
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let good = true
+    provide { store.Disk.File(fd) } {
+        seal_picture(plan, picture, key.view_of()) catch { _ => { good = false } }
+    }
+    if good { hand_over(plan.area, fd, key.view_of()) } else { Pinned.No }
+}
+
+priv fn begin_pin(size: pin.Size) -> (std.os.Fd, Vec<u8>)
+    needs { std.os.Libc, std.sys.Env, std.sys.Random, host.Sys } fails { std.os.Errno } {
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    assert key.len() == store.KEY_SIZE
+    let file = open_private(size.stored())?
+    assert file.borrow().raw_fd() >= 0i32
+    (move file, key)
+}
+
+/// Finds the program that shows the pins, or starts it.
+priv fn hand_over(area: raster.Rect, file: i32, key: [u8]) -> Pinned
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, host.Sys, host.Spawn, x11.Kernel } {
+    assert file >= 0i32
+    assert key.len == store.KEY_SIZE
+    let mail = host.Mail.new()
+    let there = find_door("_SHOT_PINS") catch { _ => -1i32 }
+    if there >= 0i32 {
+        let answer = send_pin(mut mail, there, area, file, key)
+        host.close(there)
+        if answer != Pinned.No { return answer }
+    }
+    start_pins(mut mail, area, file, key) catch { _ => Pinned.No }
+}
+
+/// Sends the packet and waits for the answer.
+///
+/// An answer can come just when we give up. Then there would be two windows, or one that nobody
+/// knows about. So we stop listening first, and then look once more: the other side drops its
+/// window if its answer finds nobody listening.
+priv fn send_pin(mut m: host.Mail, socket: i32, area: raster.Rect, file: i32, key: [u8]) -> Pinned
+    needs { host.Sys, std.os.Libc } {
+    let head = m.bytes.slice_mut(0u64, PIN_PACKET)
+    let magic = b"SPIN"
+    for i in 0u64..4u64 { head[i] = magic[i] }
+    x11.put32(mut head, 4u64, PIN_VERSION)
+    x11.put32(mut head, 8u64, (area.left + PLACE_SHIFT).to_u32())
+    x11.put32(mut head, 12u64, (area.top + PLACE_SHIFT).to_u32())
+    x11.put32(mut head, 16u64, (area.right - area.left).to_u32())
+    x11.put32(mut head, 20u64, (area.bottom - area.top).to_u32())
+    let copied = std.slice.copy_bytes(mut head[24u64..PIN_PACKET], key)
+    assert copied == store.KEY_SIZE
+    m.send(socket, PIN_PACKET, file) catch { _ => return Pinned.No }
+    wipe_key(mut m)
+    let answer = m.receive(socket, true) catch {
+        _ => {
+            host.stop_listening(socket)
+            m.receive(socket, false) catch { _ => return Pinned.No }
+        }
+    }
+    if answer.file >= 0i32 { host.close(answer.file) }
+    if answer.size != 1u64 { return Pinned.No }
+    match m.bytes[0u64] {
+        PINNED_YES => Pinned.Yes,
+        PINNED_FULL => Pinned.Full,
+        _ => Pinned.No,
+    }
+}
+
+priv fn start_pins(mut m: host.Mail, area: raster.Rect, file: i32, key: [u8]) -> Pinned
+    needs { std.os.Libc, std.sys.Fs, host.Sys, host.Spawn } fails { std.os.Errno } {
+    let (ours, theirs) = host.pair(HOLDER_MS)?
+    defer { host.close(ours) }
+    let words: [str; 1] = ["pins"]
+    let program = host.Program.new(words, environment())
+    program.detach(theirs)
+    let child = program.start() catch {
+        std.os.Errno { code } => {
+            host.close(theirs)
+            fail std.os.Errno { code: code }
+        }
+    }
+    assert child > 1i32
+    host.close(theirs)
+    send_pin(mut m, ours, area, file, key)
+}
+
+/// Checks a packet, about which everything may be wrong, and takes the key out of it.
+pub fn read_pin(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Option<PinNote>
+    needs { std.os.Libc } {
+    assert key.len == store.KEY_SIZE
+    if parcel.size != PIN_PACKET || parcel.file < 0i32 { return .None }
+    let head = m.bytes[0u64..PIN_PACKET]
+    if !std.bytes.eq(head[0u64..4u64], b"SPIN") || x11.get32(head, 4u64) != PIN_VERSION {
+        return .None
+    }
+    let left = x11.get32(head, 8u64).to_i64() - PLACE_SHIFT
+    let top = x11.get32(head, 12u64).to_i64() - PLACE_SHIFT
+    let size = pin.Size {
+        width: x11.get32(head, 16u64).to_u64(), height: x11.get32(head, 20u64).to_u64(),
+    }
+    let copied = std.slice.copy_bytes(mut key, head[24u64..PIN_PACKET])
+    assert copied == store.KEY_SIZE
+    wipe_key(mut m)
+    // Coordinates of windows have 16 bits, and a margin is needed around them.
+    if left.abs() > 32_000i64 || top.abs() > 32_000i64 || !size.is_allowed() { return .None }
+    if !clip.is_regular(parcel.file, size.stored()) { return .None }
+    .Some(PinNote { left: left, top: top, size: size })
+}
+
+priv fn wipe_key(mut m: host.Mail) {
+    let key = m.bytes.slice_mut(24u64, PIN_PACKET)
+    assert key.len == store.KEY_SIZE
+    std.mem.volatile_zero(mut key)
+    assert m.bytes[24u64] == 0u8
+}
