@@ -82,7 +82,7 @@ for n in range(rounds):
         flat_w, flat_h = max(1, round(w * zoom / 100)), max(1, round(h * zoom / 100))
         smooth = bool(k != 7)
         shown = (flat_w, flat_h) if turns % 2 == 0 else (flat_h, flat_w)
-        block = [(128, 64), (64, 128), (37, 29), (90, 91)][int(chance.integers(0, 4))]
+        block = [(128, 32), (32, 128), (37, 29), (64, 63)][int(chance.integers(0, 4))]
         jobs.append((turns, *shown, smooth, *block))
         e, allowed = expected(a, flat_w, flat_h, smooth)
         wanted.append((np.rot90(e, -turns), allowed))
@@ -96,13 +96,13 @@ for n in range(rounds):
 # 150 weights for each pixel: rounding them must not darken a white picture.
 a = np.full((150, 15000, 4), 255, "u1")
 a[..., 3] = 0
-assert (run(a, [(0, 100, 1, True, 128, 64)])[0][0] == 255).all(), "white became darker"
+assert (run(a, [(0, 100, 1, True, 128, 32)])[0][0] == 255).all(), "white became darker"
 print(f"{rounds} pictures, {8 * rounds} views, at most {worst:.2f} levels off")
 
 for w, h in ((1920, 1080), (3840, 2160)):
     a = picture(w, h, "lines")
-    jobs = [(0, w, h, 1, 128, 64), (1, h, w, 1, 128, 64), (0, w * 97 // 100, h * 97 // 100, 1, 128, 64),
-            (0, w // 2, h // 2, 1, 128, 64)]
+    jobs = [(0, w, h, 1, 128, 32), (1, h, w, 1, 128, 32), (0, w * 97 // 100, h * 97 // 100, 1, 128, 32),
+            (0, w // 2, h // 2, 1, 128, 32)]
     print(w, h, [int(l.split()[0][3:]) / 1000 for l in run(a, jobs)[1].splitlines()], "ms: plain, "
           "turned, 97%, 50%")
 print("ok")

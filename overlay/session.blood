@@ -8,19 +8,20 @@ namespace overlay
 @derive(Copy, Eq)
 pub enum Button {
     Pencil, Line, Arrow, Outline, Box, Ellipse, Marker, Text, Counter, Pixelate, Invert, Undo,
-    Redo, Copy, Save, Exit, Accept
+    Redo, Copy, Save, Exit, Pin, Accept
 }
 
-const ALL: [Button; 17] = [
+const ALL: [Button; 18] = [
     Button.Pencil, Button.Line, Button.Arrow, Button.Outline, Button.Box, Button.Ellipse,
     Button.Marker, Button.Text, Button.Counter, Button.Pixelate, Button.Invert, Button.Undo,
-    Button.Redo, Button.Copy, Button.Save, Button.Exit, Button.Accept,
+    Button.Redo, Button.Copy, Button.Save, Button.Exit, Button.Pin,
+    Button.Accept,
 ]
 pub const TOOLS: u64 = 11u64
 
 pub fn Button.icon(b: Button) -> u64 {
-    assert ALL.len() == 17u64
-    for i in 0u64..17u64 { if ALL[i] == b { return i } }
+    assert ALL.len() == 18u64
+    for i in 0u64..18u64 { if ALL[i] == b { return i } }
     assert false
 }
 
@@ -48,6 +49,7 @@ pub enum Step {
     Accept
     Save
     Copy
+    Pin
     Cancel
     /// Edits, for the program to pass on to the `Editor`.
     Begin
@@ -207,9 +209,9 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
         press_ms: 0u64, sizes: SIZES, wanted_size: 1u32, label_until: 0u64,
         bubble_until: 0u64, now_ms: 0u64,
     }
-    for i in 0u64..17u64 {
+    for i in 0u64..18u64 {
         let b = ALL[i]
-        let own_output = b == Button.Save || b == Button.Copy
+        let own_output = b == Button.Save || b == Button.Copy || b == Button.Pin
         if own_output && s.can_accept || b == Button.Accept && !s.can_accept { continue }
         s.buttons[s.button_count] = b
         s.button_count += 1u64
@@ -614,6 +616,7 @@ priv fn Session.push(mut s: Session, b: Button) -> Step {
         .Undo => Step.Undo,
         .Redo => Step.Redo,
         .Save => if s.can_accept { Step.Stay } else { Step.Save },
+        .Pin => if s.can_accept { Step.Stay } else { Step.Pin },
         .Copy => if s.can_accept { Step.Stay } else { Step.Copy },
         .Accept => if s.can_accept { Step.Accept } else { Step.Stay },
         .Exit => Step.Cancel,

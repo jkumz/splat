@@ -13,7 +13,7 @@ const PIXELATE: u32 = 1u32 << 9u32
 /// Fills in what the command line left open. Values that make no sense are ignored, as stock
 /// falls back to its defaults for them.
 pub fn read_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
-    assert !o.hold && !o.pins
+    assert !o.hold
     let home = std.sys.Env.var("HOME") ?? ""
     let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${home}/.config"
     let path = "${config}/flameshot/flameshot.ini"
@@ -28,6 +28,7 @@ pub fn read_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Lib
     }
     if ini.find(b, "showDesktopNotification") == .Some("false") { o.notices = false }
     if ini.find(b, "disabledTrayIcon") == .Some("true") { o.tray = false }
+    if ini.find(b, "antialiasingPinZoom") == .Some("false") { o.smooth = false }
     if ini.find(b, "drawColor") is .Some(name) { o.colour = colour_of(name) }
     set_sizes(mut o, THICKNESS, ini.find(b, "drawThickness"))
     set_sizes(mut o, RECTANGLE, ini.find(b, "drawRectangleSize"))

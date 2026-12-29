@@ -1,6 +1,6 @@
 """Pinned pictures, driven by another X11 client. Usage: pins_test.py SHOT PIN_CHECK FOLDER [WM]. FOLDER is on
 a real disk. Set XCLIP to the program of that name. WM is the window manager that runs, none by default. Set ONLY to run some tests."""
-import ctypes, io, os, random, re, signal, struct, subprocess, sys, time
+import ctypes, io, os, random, re, resource, signal, struct, subprocess, sys, time
 import numpy as np
 from PIL import Image
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
@@ -47,7 +47,8 @@ def tree(w=None):
     return out
 
 def pins():
-    return [w for w in tree() if prop(w, 39) == b"flameshot-pin"]
+    # A window that gets its frame while we look can be seen twice.
+    return list(dict.fromkeys(w for w in tree() if prop(w, 39) == b"flameshot-pin"))
 
 def place(w):
     """Corner on the desktop and size."""
@@ -105,7 +106,7 @@ def noise_window():
 
 def pin(x, y, w, h, *more):
     before = set(pins())
-    p = subprocess.run([shot, "screen", "--pin", "--region", f"{w}x{h}+{x}+{y}", *more],
+    p = subprocess.run([shot, "screen", "-n", "0", "--pin", "--region", f"{w}x{h}+{x}+{y}", *more],
                        capture_output=True, text=True, timeout=20)
     assert p.returncode == 0, p.stderr
     new = set(pins()) - before
@@ -213,6 +214,9 @@ def test_close():
     for w in (a, b):  # Elsewhere, so that we see the pins and not what is below them.
         x, y = place(w)[:2]
         c.drag((x + 30, y + 30), (x + 40, y + 100), (x + 50, y + 180))
+        # A window manager holds the press back to raise the window. What follows within that
+        # millisecond is merged by the server, which no hand can do.
+        time.sleep(0.2)
     shows(a, look_a, (X + 40, Y + 170))
     shows(b, look_b, (X + 220, Y + 170))
     assert len(processes()) == 1, "one program for all pins"
@@ -223,7 +227,7 @@ def test_close():
     assert len(processes()) == 1
     end_all()
 
-def drawn(a, turns, steps):
+def drawn(a, turns, steps, smooth=1):
     """What the pin must show, from the program that was compared with Pillow."""
     h, w = a.shape[:2]
     raw = np.zeros((h, w, 4), "u1")
@@ -232,8 +236,8 @@ def drawn(a, turns, steps):
     W, H = (max(1, (s * (100 + 3 * steps) + 50) // 100) for s in (w, h))
     if turns % 2:
         W, H = H, W
-    subprocess.run([check, f"{folder}/in.raw", str(w), str(h), folder, str(turns), str(W), str(H), "1",
-                    "128", "64", f"{folder}/out.raw"], check=True, capture_output=True)
+    subprocess.run([check, f"{folder}/in.raw", str(w), str(h), folder, str(turns), str(W), str(H), str(smooth),
+                    "128", "32", f"{folder}/out.raw"], check=True, capture_output=True)
     return np.fromfile(f"{folder}/out.raw", "u1").reshape(H, W, 4)[..., :3]
 
 def test_zoom():
@@ -334,7 +338,7 @@ def test_limit():
     """The 33rd is refused in words, and its picture is in a file."""
     for n in range(32):
         pin(X + 10 * n, Y + 5 * n, 20, 20)
-    p = subprocess.run([shot, "screen", "--pin", "--region", f"50x50+{X}+{Y}"], capture_output=True,
+    p = subprocess.run([shot, "screen", "-n", "0", "--pin", "--region", f"50x50+{X}+{Y}"], capture_output=True,
                        text=True, timeout=20)
     assert p.returncode == 1 and "32 pictures are pinned already" in p.stderr, p.stderr
     path = re.search(r"It is in (.*\.png)", p.stderr).group(1)
@@ -550,6 +554,117 @@ def test_pack_fails():
         time.sleep(0.2)
     assert pins() == [win]
     end_all()
+
+def test_private():
+    """The file of a pin shows nothing of the picture, and nobody else can open the program."""
+    x, y = X + 10, Y + 10
+    wanted = part(x, y, 300, 200)
+    pin(x, y, 300, 200)
+    pid, = processes()
+    names = [n for n in os.listdir(f"/proc/{pid}/fd") if "scratch" in os.readlink(f"/proc/{pid}/fd/{n}")]
+    data = open(f"/proc/{pid}/fd/{names[0]}", "rb").read()
+    rgb = wanted.reshape(-1, 3)
+    for k in range(0, len(rgb) - 1, 997):
+        for order in ((0, 1, 2), (2, 1, 0)):
+            one = bytes(rgb[k][list(order)])
+            for last in (b"\0", b"\xff"):
+                assert (one + last) * 2 not in data, "readable pixels on the disk"
+    assert len(set(data[:16384])) == 256 and len(data) == 20 * (len(data) // 20)
+    assert os.stat(f"/proc/{pid}/fd/{names[0]}").st_nlink == 0, "the file has a name"
+    end_all()
+
+def test_killed():
+    """After a crash the next pin starts a new program."""
+    pin(X + 10, Y + 10, 100, 100)
+    for p in processes():
+        os.kill(p, signal.SIGKILL)
+    until(lambda: not processes() and not pins())
+    win = pin(X + 10, Y + 10, 100, 100)
+    assert pins() == [win]
+    end_all()
+
+def test_full():
+    """No room for the picture: no window, and the smaller PNG is saved."""
+    before = saved()
+    def small():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (300_000, 300_000))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    p = subprocess.run([shot, "screen", "-n", "0", "--pin", "--region", f"300x200+{X}+{Y}"], preexec_fn=small,
+                       restore_signals=False, capture_output=True, text=True, timeout=20)
+    name, = saved() - before
+    assert p.returncode == 1 and "could not be pinned. It is in" in p.stderr and name in p.stderr, p.stderr
+    assert Image.open(f"{pictures}/{name}").size == (300, 200)
+    assert not pins() and not processes()
+
+def test_rough():
+    """The setting for zoom without smoothing."""
+    path = os.environ["XDG_CONFIG_HOME"] + "/flameshot/flameshot.ini"
+    old = open(path).read()
+    open(path, "w").write(old + "antialiasingPinZoom=false\n")
+    x, y = X + 50, Y + 40
+    wanted = part(x, y, 230, 170)
+    win = pin(x, y, 230, 170)
+    open(path, "w").write(old)
+    time.sleep(0.5)
+    c.move(x + 20, y + 20)
+    c.click(4)
+    c.click(4)
+    c.sync()
+    shows(win, drawn(wanted, 0, 2, 0))
+    end_all()
+
+def drawing(*args):
+    """The selector, opened over the whole screen, with an area selected and settled."""
+    p = subprocess.Popen([shot, "gui", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    until(lambda: p.poll() is not None or not free(), what="the selector does not open")
+    time.sleep(0.3)
+    c.drag((X + 200, Y + 150), (X + 300, Y + 200), (X + 420, Y + 270))
+    time.sleep(0.4)
+    return p
+
+def test_button():
+    """The Pin button pins what was drawn. If the options say what to do, Enter does it."""
+    wanted = part(X + 200, Y + 150, 221, 121)
+    for args in ((), ("-c",)):
+        p = drawing(*args)
+        if args:
+            c.key(ENTER)
+        else:
+            c.move(X + 175, Y + 251)  # The last of the ring around the selection.
+            c.click()
+            c.sync()
+        out, err = p.communicate(timeout=10)
+        assert p.returncode == 0 and out == b"", (args, p.returncode, err)
+        if args:
+            assert (decoded(pasted()) == wanted).all() and not pins()
+        else:
+            win, = pins()
+            shows(win, wanted, (X + 200, Y + 150))
+        end_all()
+
+def test_gui():
+    """`gui --pin` with each other way out."""
+    wanted = part(X + 200, Y + 150, 221, 121)
+    path = os.path.abspath(f"{folder}/one.png")
+    for args in ((), ("-c",), ("-r",), ("-g",), ("-p", path), ("-c", "-g", "-p", path)):
+        if os.path.exists(path):
+            os.unlink(path)
+        p = drawing("--pin", *args)
+        c.key(ENTER)
+        out, err = p.communicate(timeout=10)
+        assert p.returncode == 0, (args, err)
+        win, = pins()
+        shows(win, wanted, (X + 200, Y + 150))
+        lines = [] if "-r" in args else out.decode().splitlines()
+        assert lines == (["221x121+%d+%d" % (X + 200, Y + 150)] if "-g" in args else []) \
+            + ([path] if "-p" in args else []), (args, lines)
+        if "-r" in args:
+            assert (decoded(out) == wanted).all()
+        if "-p" in args:
+            assert (decoded(open(path, "rb").read()) == wanted).all()
+        if "-c" in args:
+            assert (decoded(pasted()) == wanted).all()
+        end_all()
 
 pictures = os.path.abspath(f"{folder}/pictures")
 os.makedirs(pictures, exist_ok=True)

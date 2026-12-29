@@ -1,0 +1,71 @@
+"""Memory of the program that shows pins, and of the display. Usage: pins_memory.py SHOT FOLDER
+[PINS]. Needs a running X server that nobody else uses, best a fresh one."""
+import os, socket, subprocess, sys, time
+sys.argv = [sys.argv[0], sys.argv[1], "none", sys.argv[2], "none"] + sys.argv[3:]
+os.environ["ONLY"] = "nothing"
+here = os.path.dirname(os.path.abspath(__file__))
+exec(open(f"{here}/pins_test.py").read())
+count = int(sys.argv[5]) if len(sys.argv) > 5 else 1000
+
+def private(pid):
+    text = open(f"/proc/{pid}/smaps_rollup").read()
+    return sum(int(text.split(k + ":")[1].split()[0]) for k in ("Private_Dirty", "Private_Clean")), \
+        int(text.split("Private_Dirty:")[1].split()[0]), int(text.split("Rss:")[1].split()[0])
+
+def mapped(pid):
+    return sum(int(l.split()[1]) for l in open(f"/proc/{pid}/smaps") if l.startswith("Size:"))
+
+def server():
+    peer = c.socket.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    return struct.unpack("3i", peer)[0]
+
+x = server()
+c.sync()
+before = private(x)[1]
+whole = f"{c.width}x{c.height}+0+0"
+first = pin(0, 0, c.width, c.height)
+pid, = processes()
+time.sleep(1)
+print("one pin of the whole screen", whole, private(pid), "KiB private, private dirty, RSS")
+print("the display holds", private(x)[1] - before, "KiB more; picture", c.width * c.height * 4 // 1024)
+small = pin(X + 10, Y + 10, 300, 200)
+time.sleep(0.4)
+def use(win):
+    x, y, w, h = place(win)
+    c.move(x + w // 2, y + h // 2)
+    c.click()
+    c.key("r")
+    c.click(4)
+    c.click(3)
+    c.sync()
+    until(menu)
+    c.key(ESCAPE)
+    until(lambda: not menu())
+    c.click(5)
+    c.key("l")
+    c.sync()
+use(small)
+time.sleep(0.2)
+start, size = private(pid), mapped(pid)
+print("after zoom, turn and menu", start, "mapped", size)
+begin = time.time()
+for n in range(count):
+    p = subprocess.run([shot, "screen", "--pin", "--region", f"40x30+{X + 60}+{Y + 60}"])
+    assert p.returncode == 0
+    if n % 50 == 0:
+        win = [w for w in pins() if w not in (first, small)][0]
+        use(win)
+    # The newest is on top, and Escape needs the focus.
+    c.move(X + 80, Y + 75)
+    c.click()
+    c.key(ESCAPE)
+    if n % 50 == 0 or n == count - 1:
+        until(lambda: len(pins()) == 2)
+        assert processes() == [pid]
+end = private(pid)
+print(f"after {count} more pins", end, "mapped", mapped(pid), f"{time.time() - begin:.0f} s")
+assert mapped(pid) == size, "it took more memory"
+assert end[1] - start[1] <= 16 and end[1] <= 512, "more than allowed"
+print("the display holds", private(x)[1] - before, "KiB more")
+end_all()
+print("ok")

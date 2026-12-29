@@ -275,7 +275,7 @@ priv fn draw(o: Options) -> str
     if verdict == Verdict.Cancel { fail Failure.Cancelled }
     if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
     let copying = verdict == Verdict.Copy || o.copy
-    let pinning = o.pin
+    let pinning = verdict == Verdict.Pin || o.pin
     let other = o.raw || o.geometry || copying || pinning
     let saving = verdict == Verdict.Save || o.path.len() > 0u64 || !other
     let path = if saving { save_edited(s, o)? } else { "" }
@@ -481,8 +481,8 @@ pub fn main() -> u8
     }
     provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
         if o.hold { return hold() }
-        if o.pins { return show_pins() }
         read_settings(mut o)
+        if o.pins { return show_pins(o.smooth) }
         if o.pack { return pack(o) }
         if o.stay { return stay(o) }
         provide { typeset.Hb } { run(o) }

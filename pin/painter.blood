@@ -7,7 +7,7 @@ namespace pin
 
 const SUMS: u64 = BLOCK * BLOCK_ROWS * 3u64
 /// The largest part shown in one go is BLOCK pixels by this many, or turned.
-pub const BLOCK_ROWS: u64 = 64u64
+pub const BLOCK_ROWS: u64 = 32u64
 
 pub struct Painter {
     priv sealer: store.Sealer

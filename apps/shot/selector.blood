@@ -55,7 +55,7 @@ pub struct Selector {
 
 /// What the user decided.
 @derive(Copy, Eq)
-pub enum Verdict { Open, Cancel, Accept, Save, Copy }
+pub enum Verdict { Open, Cancel, Accept, Save, Copy, Pin }
 
 /// Moves the desktop out of the shared file, from its end, giving the file's memory back on the
 /// way. So the picture is never in memory twice.
@@ -112,7 +112,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
         raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
         pins: false, pack: false, pin: false, stay: false, hotkey: .None, tray: false,
         notices: false, tell: false, folder: "",
-        sizes: [0u32; 12], colour: .None,
+        sizes: [0u32; 12], colour: .None, smooth: true,
     }
     let (plan, file) = take(mut link, everything)?
     defer { try { std.os.close(move file)? } catch { _ => () } }
@@ -131,7 +131,8 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let (x, y) = link.pointer()?
     let area = monitor_at(screen, overlay.Place { x: x, y: y })
     let scale = scale_of(dpi)
-    let output = o.raw || o.geometry || o.path.len() > 0u64
+    // The command line says already what shall happen, so one button finishes.
+    let output = o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin
     let session = overlay.Session.new(scale, area, output, o.hasty)
     session.prefer(o.sizes, o.colour)
     if o.crop is .Some(r) {
@@ -324,6 +325,7 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
     match step {
         .Accept => return Verdict.Accept,
         .Save => return Verdict.Save,
+        .Pin => return Verdict.Pin,
         .Copy => return Verdict.Copy,
         .Cancel => return Verdict.Cancel,
         .Begin => {

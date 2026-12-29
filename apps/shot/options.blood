@@ -69,6 +69,8 @@ pub struct Options {
     pub folder: str
     pub sizes: [u32; 12]
     pub colour: Option<raster.Colour>
+    /// Zoomed pins are smooth.
+    pub smooth: bool
 }
 
 /// Why the command line was refused, in words for the user.
@@ -160,7 +162,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         help: false, font: "", copy: false,
         hold: false, pins: false, pack: false, pin: false, stay: false, hotkey: .None,
         tray: true, notices: true, tell: false,
-        folder: "", sizes: [0u32; 12], colour: .None,
+        folder: "", sizes: [0u32; 12], colour: .None, smooth: true,
     }
     if args.len() == 0u64 || args[0u64].starts_with("--") && args[0u64] != "--help" {
         parse_resident(args, mut o)?

@@ -45,6 +45,8 @@ pub struct Pins {
     /// The keys of their files, one after the other.
     priv secrets: Vec<u8>
     priv serial: u32
+    /// How zoomed pictures look, from the settings.
+    priv smooth: bool
     priv area_max: u64
     /// The window manager takes `_NET_MOVERESIZE_WINDOW`.
     priv by_message: bool
@@ -57,25 +59,29 @@ pub struct Pins {
     priv packers: Packers
 }
 
-pub fn show_pins() -> u8
+pub fn show_pins(smooth: bool) -> u8
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
         host.Sys, host.Spawn, x11.Kernel } {
     let failed = false
-    show_until_closed() catch { _ => { failed = true } }
+    show_until_closed(smooth) catch { _ => { failed = true } }
     assert EXIT_FAILED != 0u8
     if failed { EXIT_FAILED } else { 0u8 }
 }
 
-priv fn show_until_closed()
+priv fn show_until_closed(smooth: bool)
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
         host.Sys, host.Spawn, x11.Kernel }
     fails { Failure, x11.Error, std.os.Errno } {
+    // Only untouched memory costs nothing, and memory that was used before is cleared by writing
+    // to it. So what start-up used goes back first, and the largest piece comes next.
+    let _ = std.mem.trim_heap()
+    let tile = raster.Tile.new()
     host.limit(FIRST_SOCKET, HOLDER_MS)?
     let (address, socket) = connect()?
     defer { try { std.os.close(move socket)? } catch { _ => () } }
     let link = socket.borrow().raw_fd()
     provide { x11.Wire.Socket(link) } {
-        let p = open_pins(address)?
+        let p = open_pins(address, smooth, move tile)?
         host.hide()
         let _ = std.mem.trim_heap()
         // The first pin waits already. After it `guest` serves those that knock.
@@ -89,7 +95,7 @@ priv fn show_until_closed()
     }
 }
 
-priv fn open_pins(address: x11.Address) -> Pins
+priv fn open_pins(address: x11.Address, smooth: bool, move tile: raster.Tile) -> Pins
     needs { x11.Wire, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
         host.Spawn } fails { x11.Error, std.os.Errno } {
     let c = x11.Connection.new()
@@ -113,7 +119,7 @@ priv fn open_pins(address: x11.Address) -> Pins
     let door = open_door(mut c)?
     let keys = c.watch_keyboard()?
     let context = c.make_context()?
-    let menu = Menu.new(scale_of(c.text_dpi()?))
+    let menu = Menu.new(scale_of(c.text_dpi()?), move tile)
     let list: Vec<Pin> = Vec.with_capacity(PINS_MAX)
     for _ in 0u64..PINS_MAX { list.push(Pin.none()) }
     assert list.len() == PINS_MAX
@@ -122,7 +128,7 @@ priv fn open_pins(address: x11.Address) -> Pins
         keys: x11.KeyMap.new(), keys_major: if keys is .Some(k) { k.major } else { 0u8 },
         painter: pin.Painter.new(), unlocked: PINS_MAX,
         block: std.Vec.filled<u8>(BLOCK_BYTES, 0u8), pins: move list,
-        secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32,
+        secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32, smooth: smooth,
         area_max: 2u64 * largest.to_u64(), by_message: false, mail: host.Mail.new(),
         door: door, guest: NO_ONE, guest_since: 0u64, reload_keys: true,
         menu: move menu, packers: Packers.new()?,
@@ -318,7 +324,7 @@ pub fn Pins.paint_strip(mut p: Pins, i: u64)
     }
     let picture = one.picture()
     let rows = pin.BLOCK_ROWS.to_i64()
-    // Strips begin on whole tiles, which are then read only once.
+    // Strips lie the same way on the tiles every time, so that no tile is read for a few rows.
     let past = std.num.max(damage.top - picture.top, 0i64)
     let end = std.num.min(picture.top + (past / rows + 1i64) * rows, damage.bottom)
     let strip = raster.Rect {

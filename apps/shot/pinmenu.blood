@@ -18,6 +18,8 @@ const TEXT_LEFT: i64 = 16i64
 const TEXT_SIZE: i64 = 13i64
 /// The screen cannot be locked while a menu is open, so it must not stay for ever.
 const MENU_IDLE_MS: u64 = 60_000u64
+/// The menu is painted this many rows at a time. The rasteriser keeps 2 kB for each row.
+const MENU_STRIP: i64 = 16i64
 /// The release of the click that opens the menu chooses nothing.
 const CLICK_MS: u64 = 300u64
 const CLICK_REACH: i64 = 4i64
@@ -48,7 +50,7 @@ pub struct Menu {
     tile: raster.Tile
 }
 
-pub fn Menu.new(scale: f64) -> Menu {
+pub fn Menu.new(scale: f64, move tile: raster.Tile) -> Menu {
     assert ENTRIES.len == ENTRY_NONE
     assert scale >= 1.0
     let width: i64 = 0i64
@@ -60,7 +62,7 @@ pub fn Menu.new(scale: f64) -> Menu {
     let m = Menu {
         owner: 0u32, area: NO_AREA, hover: ENTRY_NONE, dirty: false, press_x: 0i64,
         press_y: 0i64, opened: 0u64, ends: NEVER, scale: scale,
-        size: pin.Size { width: 1u64, height: 1u64 }, tile: raster.Tile.new(),
+        size: pin.Size { width: 1u64, height: 1u64 }, tile: move tile,
     }
     let height = m.entry_box(ENTRY_NONE - 1u64).bottom + overlay.scaled(PAD, scale)
     m.size = pin.Size {
@@ -279,7 +281,7 @@ priv fn Pins.paint_menu(mut p: Pins) needs { x11.Wire } fails { x11.Error } {
     let width = p.menu.size.width.to_i64()
     let height = p.menu.size.height.to_i64()
     let wide = pin.BLOCK.to_i64()
-    let high = pin.BLOCK_ROWS.to_i64()
+    let high = MENU_STRIP
     assert width > 0i64 && height > 0i64
     p.menu.dirty = false
     for row in 0i64..(height + high - 1i64) / high {

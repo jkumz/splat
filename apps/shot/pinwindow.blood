@@ -17,7 +17,7 @@ pub fn Pins.open_pin(mut p: Pins, i: u64, note: PinNote, file: i32, key: [u8]) -
     one.file = file
     one.left = note.left
     one.top = note.top
-    one.look = pin.Look { original: note.size, turns: 0u64, shown: note.size, smooth: true }
+    one.look = pin.Look { original: note.size, turns: 0u64, shown: note.size, smooth: p.smooth }
     let frame = one.frame()
     one.given = pin_size(frame)
     one.damage = one.whole()

@@ -12,7 +12,8 @@ from fontTools.ttLib import TTFont
 source, fonts = sys.argv[1:3]
 ICONS = ["pencil", "line", "arrow-bottom-left", "square-outline", "square", "circle-outline",
          "marker", "format-text", "circlecount-outline", "pixelate", "invert", "undo-variant",
-         "redo-variant", "content-copy", "content-save", "close", "accept"]
+         "redo-variant", "content-copy", "content-save", "close", "pin",
+         "accept"]
 data, index, widths = bytearray(), [], []
 
 def point(p):
