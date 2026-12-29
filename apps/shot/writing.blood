@@ -20,6 +20,8 @@ pub struct Writer {
     /// What the picture shows.
     priv size: u32
     priv colour: raster.Colour
+    /// Pieces of memory taken for finding the fonts, once.
+    taken: u64
 }
 
 pub fn Writer.new(move family: str) -> Writer {
@@ -29,6 +31,7 @@ pub fn Writer.new(move family: str) -> Writer {
         open: false, stale: false, touched: false, pending: 0u32, mark: 0u32,
         size: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
+        taken: 0u64,
     }
     assert !w.open
     w
@@ -89,6 +92,8 @@ priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
     assert !s.writer.open
     assert s.session.typing
     if !s.writer.typesetter.is_ready() {
+        let before = std.perf.heap_allocs()
+        defer { s.writer.taken += std.perf.heap_allocs() - before }
         try { s.writer.typesetter.start()? } catch {
             _ => {
                 s.session.refuse_text()

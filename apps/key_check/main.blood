@@ -1,0 +1,38 @@
+/// `key_check DISPLAY_NUMBER` prints `code state symbol character` for each key. The server must
+/// not ask for a cookie.
+namespace key_check
+
+/// Shift, Caps Lock, Num Lock and AltGr, in every combination and for four layout groups.
+const BITS: [u32; 4] = [1u32, 2u32, 16u32, 128u32]
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, x11.Error } {
+    let args = std.os.args()
+    if args.len() != 1u64 { fail std.Malformed { at: 0u64 } }
+    let socket = std.os.unix_connect("/tmp/.X11-unix/X${args[0u64]}")?
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    let c = x11.Connection.new()
+    let keys = x11.KeyMap.new()
+    let none: [u8; 0] = []
+    provide { std.os.FdAtSys, x11.Kernel } {
+        provide { x11.Wire.Socket(socket.borrow().raw_fd()) } {
+            c.login(none, 0u64)?
+            let .Some(xkb) = c.extension("XKEYBOARD")? else { fail std.Malformed { at: 1u64 } }
+            c.start(xkb.major, 0u8, 8u64)
+            c.arg16(4u64, 1i64)
+            x11.Wire.send(c.out[0u64..8u64])?
+            c.reply(64u64)?
+            c.skip(c.left)?
+            keys.load(mut c, xkb.major)?
+        }
+    }
+    for code in 8u64..256u64 {
+        for mix in 0u64..64u64 {
+            let state = (mix >> 4u64).to_u32() << 13u32
+            for i in 0u64..4u64 { if ((mix >> i) & 1u64) != 0u64 { state |= BITS[i] } }
+            let symbol = keys.symbol(code.to_u8(), state)
+            if symbol == 0u32 { continue }
+            std.sys.Stdio.write_out("${code} ${state} ${symbol} ${x11.typed(symbol)}\n")?
+        }
+    }
+}

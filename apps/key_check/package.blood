@@ -1,0 +1,9 @@
+/// Test program: prints what every key gives with many modifiers, for comparing with libxkbcommon.
+Package {
+    name: "key_check"
+    entry: "key_check.main"
+    deps: [
+        Dep { name: "x11", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

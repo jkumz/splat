@@ -46,6 +46,10 @@ pub struct Selector {
     priv covered: bool
     priv started_ns: u64
     priv active_ms: u64
+    /// Pieces of memory taken when the first picture was complete, and since then outside of
+    /// the start of the text tool. There must be none.
+    priv taken_first: u64
+    pub taken_later: u64
 }
 
 /// What the user decided.
@@ -144,6 +148,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
         writer: Writer.new(o.font.clone()), strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8),
         tile: raster.Tile.new(), shown: look,
         held: true, covered: false, started_ns: std.perf.now_ns(), active_ms: 0u64,
+        taken_first: 0u64, taken_later: 0u64,
     }
 }
 
@@ -174,6 +179,7 @@ pub fn Selector.run(mut s: Selector) -> Verdict
         overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
         s.shown = s.session.look
         if done { s.paint()? }
+        if done && s.taken_first == 0u64 { s.taken_first = std.perf.heap_allocs() }
         s.screen.point(mut s.link, cursor_of(s.session))?
         if !s.held && !s.covered { s.held = s.screen.grab(mut s.link)? }
         let most = if s.held { WAIT_MS } else { REGRAB_MS }
@@ -183,6 +189,7 @@ pub fn Selector.run(mut s: Selector) -> Verdict
     }
     while !s.editor.work(s.picture.view_of(), mut s.damage)? { x11.keep_alive(ALIVE_SECONDS) }
     assert !s.editor.is_behind()
+    s.taken_later = std.perf.heap_allocs() - s.taken_first - s.writer.taken
     verdict
 }
 

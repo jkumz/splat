@@ -146,12 +146,15 @@ pub fn KeyMap.symbol_in(m: KeyMap, code: u8, state: u32, group_wanted: u64) -> u
     if lock_left { upper(symbol) } else { symbol }
 }
 
-/// Capital form of the Latin letters. Layouts handle Caps Lock for other scripts themselves.
+/// The capital form of a letter's symbol. Other symbols stay as they are.
 priv fn upper(symbol: u32) -> u32 {
     assert symbol != 0xFFFF_FFFFu32
-    let latin = symbol >= 97u32 && symbol <= 122u32
-    let accented = symbol >= 0xE0u32 && symbol <= 0xFEu32 && symbol != 0xF7u32
-    let result = if latin || accented { symbol - 32u32 } else { symbol }
-    assert result <= symbol
-    result
+    let point = typed(symbol)
+    if point == 0u32 { return symbol }
+    let .Some(small) = std.text.Char.check(point) else { return symbol }
+    let capital: u32 = std.text.upper_char(small)
+    if capital == point { return symbol }
+    assert capital >= 32u32
+    // Latin-1 letters are their own symbols, and shortcuts look for those.
+    if capital <= 0xFFu32 { capital } else { 0x0100_0000u32 + capital }
 }

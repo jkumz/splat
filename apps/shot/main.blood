@@ -240,7 +240,7 @@ priv fn select(o: Options) -> (Selector, Verdict)
 
 /// The whole interactive run. Gives what to print.
 priv fn draw(o: Options) -> str
-    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
@@ -248,6 +248,9 @@ priv fn draw(o: Options) -> str
     assert o.gui
     let (s, verdict) = select(o)?
     assert verdict != Verdict.Open
+    if std.sys.Env.var("SHOT_STATS") is .Some(_) {
+        std.sys.Stdio.eprintln("allocations=${s.taken_later}")
+    }
     if verdict == Verdict.Cancel { fail Failure.Cancelled }
     if o.raw {
         write_edited(s, 1i32)?
@@ -295,7 +298,7 @@ priv fn look(o: Options) -> (Plan, std.os.Fd)
 }
 
 priv fn shoot(o: Options) -> str
-    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
