@@ -91,7 +91,7 @@ pub fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut
         if step == 0u64 { fail std.os.Errno { code: std.os.EIO } }
         done += step
     }
-    x11.to_rgba(mut from)
+    raster.to_rgba(mut from)
     for i in 0u64..size { to[i] = if i % 4u64 == 3u64 { 255u8 } else { 0u8 } }
     for i in 0u64..plan.count {
         let r = plan.monitors[i].meet(plan.area)

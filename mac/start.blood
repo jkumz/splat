@@ -100,6 +100,29 @@ pub fn own_path() -> str needs { Start } fails { Error } {
     std.bytes.to_str(text[0u64..end]) catch { _ => fail Error.Memory }
 }
 
+const SHELL_PATH: str = "/bin/sh"
+
+/// Turns this program into a shell that runs `script`. Comes back only if that is impossible.
+pub fn become_shell(script: str) needs { System, Start } {
+    assert script.len() > 0u64
+    assert script.len() < PROGRAM_PATH_MAX - 16u64
+    let text = std.Vec.filled<u8>(PROGRAM_PATH_MAX, 0u8)
+    let words = std.Vec.filled<u64>(4u64, 0u64)
+    for i in 0u64..SHELL_PATH.len() { text[i] = SHELL_PATH.byte(i) }
+    text[8u64] = 45u8
+    text[9u64] = 99u8
+    for i in 0u64..script.len() { text[11u64 + i] = script.byte(i) }
+    let none = std.ffi.CSize.from_u64(0u64)
+    let base = Start.address(mut text.slice_mut(0u64, PROGRAM_PATH_MAX), 0i32, none)
+    words[0u64] = base
+    words[1u64] = base + 8u64
+    words[2u64] = base + 11u64
+    let failed = Start.replace(base, System.fill(mut words, 0i32, none))
+    assert failed == -1i32
+    // Naming the texts here keeps them in place while the system reads them.
+    assert text.len() > 0u64 && words.len() == 4u64
+}
+
 /// Prepares starting this program with one word.
 pub fn Starter.new(command: str) -> Starter needs { System, Start } fails { Error } {
     assert command.len() > 0u64

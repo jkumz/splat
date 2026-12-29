@@ -29,8 +29,9 @@ priv fn escaped(text: str) -> str {
     out
 }
 
-/// What the file says: start this program with these words in the user's own session, once.
-/// Pins stay when the program ends.
+/// What the file says: keep this program running with these words in the user's own session. The
+/// system ends it when the user allows it to see the screen, and it must come back then. If the
+/// hotkey is taken, the next try is 30 seconds later. Pins stay when the program ends.
 pub fn login_text(words: [str]) -> str {
     assert words.len > 0u64
     assert words.len <= 8u64
@@ -46,6 +47,10 @@ pub fn login_text(words: [str]) -> str {
 ${list}  </array>
   <key>RunAtLoad</key>
   <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>AbandonProcessGroup</key>
@@ -61,6 +66,17 @@ priv fn login_path(home: str) -> str {
     assert home.len() > 0u64
     assert LOGIN_NAME.len() > 0u64
     "${home}/Library/LaunchAgents/${LOGIN_NAME}.plist"
+}
+
+/// Says if the file is there.
+pub fn starts_at_login(home: str) -> bool needs { std.os.Libc } {
+    assert LOGIN_NAME.len() > 0u64
+    if home.len() == 0u64 { return false }
+    let file = std.os.open_bytes(login_path(home), std.os.O_RDONLY, 0u32) catch {
+        _ => return false
+    }
+    try { std.os.close(move file)? } catch { _ => () }
+    true
 }
 
 /// Writes the file in one step, so that a half written one is never read. Gives its path.

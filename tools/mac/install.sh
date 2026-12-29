@@ -67,8 +67,14 @@ launchctl bootstrap "$me" "$agent" 2> /dev/null || { sleep 2; launchctl bootstra
     fail "macOS did not start it"
 sleep 2
 pid=$(launchctl print "$me/$name" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p')
-[ -n "$pid" ] || fail "it ended at once. Most likely another program has the hotkey $key"
+if [ -z "$pid" ]; then
+    echo "install.sh: Shot ended at once. It says:" >&2
+    "$app/Contents/MacOS/shot" --hotkey "$key" & sleep 2; kill $! 2> /dev/null
+    echo "Programs that may have the hotkey:" >&2
+    pgrep -lif 'shot|cleanshot|raycast' >&2
+    exit 1
+fi
 echo
 echo "Shot runs and waits for $key."
 echo "At the first press macOS asks for Screen Recording: switch on Shot in System Settings, then"
-echo "press the hotkey again."
+echo "press the hotkey again. macOS may offer to quit and reopen Shot, which is fine."

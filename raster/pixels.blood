@@ -1,5 +1,5 @@
 /// Pixel order.
-namespace x11
+namespace raster
 
 /// Turns the server's blue, green, red, unused into red, green, blue, opaque, in place.
 pub fn to_rgba(mut row: [u8]) {

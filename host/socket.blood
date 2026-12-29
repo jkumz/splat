@@ -5,15 +5,15 @@ namespace host
 @derive(Copy)
 @repr(C)
 pub struct Header {
-    priv name: u64
-    priv name_size: u32
-    priv pad_a: u32
-    priv parts: u64
-    priv parts_count: u64
-    priv control: u64
-    priv control_size: u64
-    priv flags: i32
-    priv pad_b: i32
+    name: u64
+    name_size: u32
+    pad_a: u32
+    parts: u64
+    parts_count: u64
+    control: u64
+    control_size: u64
+    flags: i32
+    pad_b: i32
 }
 
 pub shareable extern service Sys {
@@ -27,6 +27,11 @@ pub shareable extern service Sys {
         = "fallocate";
     fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
     fn getpid() -> i32 = "getpid";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno }
+        = "memfd_create";
+    fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, from: i64) -> u64
+        = "mmap";
+    fn munmap(at: u64, size: u64) -> i32 fails { std.os.Errno } = "munmap";
     fn dup3(from: i32, to: i32, flags: i32) -> i32 fails { std.os.Errno } = "dup3";
     fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
@@ -45,6 +50,8 @@ pub shareable extern service Sys {
         fails { std.os.Errno } = "recv";
     /// With size 0 it only gives the address of `to`.
     fn address(@ptr mut to: [u8], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
+    /// Copies from an address of a mapping of ours.
+    fn copy_out(@ptr mut to: [u8], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
     fn address64(@ptr mut to: [u64], @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
 }
 
@@ -60,7 +67,7 @@ const OPTION_PEER: i32 = 17i32
 const OPTION_RECEIVE_TIMEOUT: i32 = 20i32
 const OPTION_SEND_TIMEOUT: i32 = 21i32
 /// The kernel's `sun_path` has 108 bytes. An abstract name starts with a zero.
-pub const NAME_SIZE_MAX: u64 = 100u64
+pub const NAME_SIZE_MAX: u64 = 107u64
 const ADDRESS_SIZE: u64 = 110u64
 /// Files that one packet may bring before we refuse it. The kernel may deliver more than asked.
 const FILES_MAX: u64 = 8u64
@@ -257,7 +264,7 @@ pub fn close(fd: i32) needs { std.os.Libc } {
     try { std.os.close(std.os.from_raw(fd))? } catch { _ => () }
 }
 
-priv fn none() -> std.ffi.CSize { std.ffi.CSize.from_u64(0u64) }
+fn none() -> std.ffi.CSize { std.ffi.CSize.from_u64(0u64) }
 
 /// Fills in what a send or receive of `size` bytes needs to point to.
 priv fn Mail.header(mut m: Mail, size: u64, control_size: u64) -> Header needs { host.Sys } {

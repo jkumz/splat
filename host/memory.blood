@@ -1,0 +1,64 @@
+/// Files that exist only in memory, and reading them in place.
+namespace host
+
+const MAKE_CLOSED: u32 = 1u32
+const MAKE_SEALABLE: u32 = 2u32
+const ADD_SEALS: i32 = 1_033i32
+const SEAL_SHRINK: i32 = 2i32
+const SEAL_GROW: i32 = 4i32
+const SEAL_FUTURE_WRITE: i32 = 16i32
+const READ_ONLY: i32 = 1i32
+const SHARED: i32 = 1i32
+const MAP_FAILED: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const MEMORY_SIZE_MAX: u64 = 1u64 << 34u64
+
+/// Makes a file of a fixed size that nobody can cut short, so whoever maps it is safe. Its space
+/// is claimed at once: running out of memory is an error here and not a crash later.
+pub fn shared_file(size: u64) -> std.os.Fd
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    assert size > 0u64
+    assert size <= MEMORY_SIZE_MAX
+    let file = std.os.from_raw(
+        host.Sys.memfd_create(c"picture", MAKE_CLOSED | MAKE_SEALABLE)?,
+    )
+    errdefer { try { std.os.close(move file)? } catch { _ => () } }
+    std.os.ftruncate(mut file, size)?
+    let fd = file.borrow().raw_fd()
+    if !claim(fd, size) { fail std.os.Errno { code: std.os.ENOSPC } }
+    let _ = std.os.Libc.fcntl(fd, ADD_SEALS, SEAL_SHRINK)?
+    file
+}
+
+/// From now on nobody can map the file for writing any more. Who has it mapped keeps it. Kernels
+/// before 5.1 cannot do this, and then the picture is only as safe as the desktop is.
+pub fn freeze(fd: i32) needs { std.os.Libc } {
+    assert fd >= 0i32
+    assert fd < 1_048_576i32
+    let _ = std.os.Libc.fcntl(fd, ADD_SEALS, SEAL_GROW | SEAL_FUTURE_WRITE) catch { _ => 0i32 }
+}
+
+/// A file that can be read in place, without a copy of ours.
+@derive(Copy)
+pub struct Mapping { priv address: u64, pub size: u64 }
+
+/// The file must be sealed against shrinking.
+pub fn map(fd: i32, size: u64) -> Mapping needs { host.Sys } fails { std.os.Errno } {
+    assert fd >= 0i32
+    assert size > 0u64 && size <= MEMORY_SIZE_MAX
+    let address = host.Sys.mmap(0u64, size, READ_ONLY, SHARED, fd, 0i64)
+    if address == MAP_FAILED { fail std.os.Errno { code: std.os.ENOMEM } }
+    assert address != 0u64
+    Mapping { address: address, size: size }
+}
+
+pub fn Mapping.read(m: Mapping, at: u64, mut to: [u8]) needs { host.Sys } {
+    assert m.address != 0u64
+    assert at <= m.size && to.len <= m.size - at
+    let _ = host.Sys.copy_out(mut to, m.address + at, std.ffi.CSize.from_u64(to.len))
+}
+
+pub fn Mapping.end(m: Mapping) needs { host.Sys } {
+    assert m.address != 0u64
+    assert m.size > 0u64
+    let _ = host.Sys.munmap(m.address, m.size) catch { _ => 0i32 }
+}

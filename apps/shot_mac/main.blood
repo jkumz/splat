@@ -146,6 +146,21 @@ priv fn choose_displays(o: Options, mut numbers: [u32; 16]) -> (u64, u64)
     (one, one + 1u64)
 }
 
+/// Has macOS start the waiting program as its login file says: with the user's own hotkey, and
+/// again whenever it ends.
+const START_AGAIN: str = "me=gui/$$(/usr/bin/id -u); /bin/launchctl kickstart $$me/shot.hotkey ||
+exec /bin/launchctl bootstrap $$me \"$$HOME/Library/LaunchAgents/shot.hotkey.plist\""
+
+/// Says if somebody opened Shot.app itself, as macOS does after a change of its permissions.
+/// Such a start knows nothing of the hotkey and would only take its place.
+priv fn is_opened() -> bool needs { mac.Start, std.os.Libc, std.sys.Env } {
+    if std.os.args().len() > 0u64 { return false }
+    let program = mac.own_path() catch { _ => return false }
+    assert program.len() > 0u64
+    assert APP_PART.len() > 0u64
+    program.contains(APP_PART) && files.starts_at_login(std.sys.Env.var("HOME") ?? "")
+}
+
 /// Waits for the hotkey for ever. Comes back only when that is impossible.
 priv fn stay(key: mac.Chord) -> u8
     needs { mac.System, mac.Shots, mac.Keys, mac.Start, std.sys.Env, std.sys.Stdio } {
@@ -214,6 +229,10 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Ran
             mac.Keys, mac.Panes, mac.Menus, files.Folders, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }
+            if is_opened() {
+                mac.become_shell(START_AGAIN)
+                return stop("cannot start a shell")
+            }
             if o.hotkey is .Some(key) { return stay(key) }
             if o.pack { return if pack(o) { 0u8 } else { 1u8 } }
             if o.pins {

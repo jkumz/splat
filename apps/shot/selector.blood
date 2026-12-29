@@ -346,7 +346,7 @@ priv fn Front.paint(mut s: Front)
         let size = x11.picture_size(part.area)
         s.inner.render(part.area, mut s.strip.slice_mut(0u64, size))?
         // The same swap of red and blue works both ways.
-        x11.to_rgba(mut s.strip.slice_mut(0u64, size))
+        raster.to_rgba(mut s.strip.slice_mut(0u64, size))
         s.screen.show(mut s.link, part.monitor, part.area, s.strip[0u64..size])?
     }
 }

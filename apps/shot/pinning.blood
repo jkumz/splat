@@ -54,7 +54,7 @@ priv fn seal_edited(s: select.Selector, key: [u8])
                 (from.left + area.left).to_u64(), (from.top + y).to_u64(), mut row,
             )
             // Red and blue change places, which is the same in both directions.
-            x11.to_rgba(mut row)
+            raster.to_rgba(mut row)
         }
         sheet.sealer.write(tile, sheet.page.view_of())?
     }

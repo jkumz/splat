@@ -207,7 +207,10 @@ priv fn choose(run: Run, rest: [str]) needs {
     assert rest.len() <= NAMES_MAX
     match run.mode {
         "idle" => stay(run, "start"),
-        "of" => if rest.len() == 1u64 { other(run, rest[0u64]) },
+        "of" => {
+            if rest.len() == 0u64 { std.sys.Stdio.eprintln("mac_check: no such process runs") }
+            for i in 0u64..rest.len() { other(run, rest[i]) }
+        }
         "load" => if rest.len() > 0u64 { load(run, rest)? },
         "hotkey" => hotkey(run, false)?,
         "hotkey-plain" => hotkey(run, true)?,

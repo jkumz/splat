@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     assert code == 0 and "tccutil reset ScreenCapture local.shot" in calls, (said, calls)
     (state / "taken").touch()
     code, said, _ = run("install.sh")
-    assert code == 1 and "another program has the hotkey" in said, said
+    assert code == 1 and "Shot ended at once" in said, said
     (state / "taken").unlink()
     code, said, _ = run("uninstall.sh")
     assert code == 0 and not app.exists() and not agent.exists() and not (state / "runs").exists(), said

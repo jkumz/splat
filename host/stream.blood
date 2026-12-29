@@ -1,0 +1,147 @@
+/// A byte stream that also carries open files. Files may come before the message they belong to,
+/// so they wait in a queue until a message asks for one.
+namespace host
+
+/// The most files that one read can bring: what libwayland sends at once.
+const BATCH_MAX: u64 = 28u64
+const WAITING_MAX: u64 = 56u64
+/// `struct cmsghdr` and the files.
+const CONTROL_SIZE: u64 = 16u64 + BATCH_MAX * 4u64
+/// Words 0 and 1 name the bytes, the rest is control data.
+const FILES_AT: u64 = 2u64
+const WORDS: u64 = FILES_AT + CONTROL_SIZE / 8u64
+const RIGHTS: u64 = 0x1_0000_0001u64
+/// Files were cut off.
+const CUT: i32 = 8i32
+
+pub struct Stream {
+    fd: i32
+    /// The kernel gets the address of this block, so it is made once and never moves.
+    words: Vec<u64>
+    waiting: [i32; 56]
+    first: u64
+    count: u64
+}
+
+@derive(Copy, Eq)
+pub enum Got { Nothing, End, Bytes(u64) }
+
+pub fn Stream.new(fd: i32) -> Stream {
+    assert fd >= 0i32
+    assert WORDS == 18u64
+    Stream {
+        fd: fd, words: std.Vec.filled<u64>(WORDS, 0u64), waiting: [0i32; 56], first: 0u64,
+        count: 0u64,
+    }
+}
+
+pub fn Stream.waiting(s: Stream) -> u64 { s.count }
+
+/// The next file. The caller must close it.
+pub fn Stream.take_file(mut s: Stream) -> Option<i32> {
+    assert s.count <= WAITING_MAX
+    if s.count == 0u64 { return .None }
+    let file = s.waiting[s.first]
+    s.first = (s.first + 1u64) % WAITING_MAX
+    s.count -= 1u64
+    assert file >= 0i32
+    .Some(file)
+}
+
+fn Stream.header(mut s: Stream, bytes: u64, size: u64, control_size: u64) -> Header
+    needs { host.Sys } {
+    assert bytes != 0u64 && size > 0u64
+    assert control_size <= CONTROL_SIZE
+    let zero: [u8; 1] = [0u8]
+    let words = host.Sys.address64(mut s.words.slice_mut(0u64, WORDS), zero, none())
+    s.words[0u64] = bytes
+    s.words[1u64] = size
+    Header {
+        name: 0u64, name_size: 0u32, pad_a: 0u32, parts: words, parts_count: 1u64,
+        control: words + FILES_AT * 8u64, control_size: control_size, flags: 0i32, pad_b: 0i32,
+    }
+}
+
+/// Reads what is there into `to`, and queues the files that came along. Bytes and files that do
+/// not fit are an error: `EMFILE`.
+pub fn Stream.read(mut s: Stream, mut to: [u8]) -> Got
+    needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    assert to.len > 0u64
+    if WAITING_MAX - s.count < BATCH_MAX { fail std.os.Errno { code: std.os.EMFILE } }
+    for i in FILES_AT..WORDS { s.words[i] = 0u64 }
+    let zero: [u8; 1] = [0u8]
+    let bytes = host.Sys.address(mut to, zero, none())
+    let header = s.header(bytes, to.len, CONTROL_SIZE)
+    // 0x40 does not wait, 0x4000_0000 closes the files in programs we start.
+    let size = host.Sys.recvmsg(s.fd, mut header, 0x4000_0040i32) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => {
+            return Got.Nothing
+        }
+        _ => ?
+    }
+    s.queue_files()
+    if (header.flags & CUT) != 0i32 { fail std.os.Errno { code: std.os.EMFILE } }
+    assert size >= 0i64 && size.to_u64() <= to.len
+    if size == 0i64 { Got.End } else { Got.Bytes(size.to_u64()) }
+}
+
+fn Stream.queue_files(mut s: Stream) {
+    let size = s.words[FILES_AT]
+    if s.words[FILES_AT + 1u64] != RIGHTS || size < 20u64 { return }
+    assert size <= CONTROL_SIZE
+    let count = (size - 16u64) / 4u64
+    assert s.count + count <= WAITING_MAX
+    for i in 0u64..count {
+        let word = s.words[FILES_AT + 2u64 + i / 2u64]
+        let file = ((word >> (32u64 * (i % 2u64))) & 0xFFFF_FFFFu64).to_i32()
+        s.waiting[(s.first + s.count) % WAITING_MAX] = file
+        s.count += 1u64
+    }
+}
+
+/// Sends what fits without waiting, and says how much that was. A file that is not negative goes
+/// with the first byte: once anything was sent, it must not be sent again.
+pub fn Stream.write(mut s: Stream, bytes: [u8], file: i32) -> u64
+    needs { host.Sys } fails { std.os.Errno } {
+    assert bytes.len > 0u64
+    if file < 0i32 { return give(s.fd, bytes)? }
+    // `memcpy` of nothing gives an address only for bytes that we may change.
+    let block: [u8; 64] = [0u8; 64]
+    let zero: [u8; 1] = [0u8]
+    assert bytes.len <= 64u64
+    for i in 0u64..bytes.len { block[i] = bytes[i] }
+    let at = host.Sys.address(mut block, zero, none())
+    let header = s.header(at, bytes.len, 24u64)
+    s.words[FILES_AT] = 20u64
+    s.words[FILES_AT + 1u64] = RIGHTS
+    s.words[FILES_AT + 2u64] = file.to_u64()
+    let sent = host.Sys.sendmsg(s.fd, header, 0x4040i32) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => return 0u64,
+        _ => ?
+    }
+    // Naming the block after the call keeps it in place while the kernel reads it.
+    assert block.len == 64u64 && block[0u64] == bytes[0u64]
+    assert sent > 0i64
+    sent.to_u64()
+}
+
+/// Waits until the stream can be read, or also until it can be written. Gives false after `ms`.
+pub fn Stream.wait(s: Stream, writing: bool, ms: u64) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    assert ms <= 3_600_000u64
+    assert s.fd >= 0i32
+    let events = if writing { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN }
+    let batch = std.os.poll_batch(s.fd, events)
+    let ready = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), ms.to_i32()) catch {
+        std.os.Errno { code } if code == std.os.EINTR => return false,
+        _ => ?
+    }
+    ready > 0i32
+}
+
+/// Closes the files that no message asked for.
+pub fn Stream.drop_files(mut s: Stream) needs { std.os.Libc } {
+    assert s.count <= WAITING_MAX
+    while s.take_file() is .Some(file) { close(file) }
+    assert s.count == 0u64
+}
