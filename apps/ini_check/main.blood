@@ -1,13 +1,20 @@
-/// `ini_check KEY FILE...`: for each file one line with the value's bytes in hex, or "none".
+/// `ini_check [PART/]KEY FILE...`: for each file one line with the value's bytes in hex, or "none".
 namespace ini_check
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() < 2u64 { return }
+    let key = args[0u64].clone()
+    let part = ""
+    for i in 0u64..args[0u64].len() {
+        if args[0u64].byte(i) != 47u8 { continue }
+        part = args[0u64][0u64..i].clone()
+        key = args[0u64][i + 1u64..args[0u64].len()].clone()
+    }
     for i in 1u64..args.len() {
         let data = std.sys.Fs.read_regular_bounded(args[i], ini.FILE_MAX)?
         let line = "none"
-        if ini.find(data.view_of(), args[0u64]) is .Some(text) {
+        if ini.find_in(data.view_of(), part, key) is .Some(text) {
             line = "="
             for k in 0u64..text.len() { line.push(" ${text.byte(k)}") }
         }

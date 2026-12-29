@@ -20,6 +20,11 @@ pub shareable extern service Menus {
     @objc("setKeyEquivalentModifierMask:") fn set_held(item: Object, flags: u64)
     @objc("separatorItem") fn line(c: Object) -> Object
     @objc("addItem:") fn add(menu: Object, item: Object)
+    @objc("setMenu:") fn set_menu(of: Object, menu: Object)
+    @objc("setImage:") fn set_image(button: Object, image: Object)
+    @objc("setToolTip:") fn set_tip(button: Object, text: Object)
+    @objc("imageWithSystemSymbolName:accessibilityDescription:")
+    fn symbol(c: Object, name: Object, about: Object) -> Option<Object>
     @objc("popUpMenuPositioningItem:atLocation:inView:")
     fn open(menu: Object, item: u64, move at: Point, view: u64) -> bool
 }
@@ -64,12 +69,20 @@ pub fn Menu.new() -> Menu needs { Shots, Kit, Layers, Menus } fails { Error } {
 /// `first` plus the place of the entry.
 pub fn Menu.open(m: Menu, entries: [Entry], first: u64, move at: Point)
     needs { Shots, Kit, Hands, Menus } fails { Error } {
+    let menu = m.build(entries, first)?
+    assert menu.raw != 0u64
+    let _ = Menus.open(menu, 0u64, move at, 0u64)
+    Kit.drop(menu)
+}
+
+/// The menu itself, which the caller drops.
+priv fn Menu.build(m: Menu, entries: [Entry], first: u64) -> Object
+    needs { Shots, Kit, Hands, Menus } fails { Error } {
     assert entries.len > 0u64 && entries.len <= ENTRIES_MAX
     assert first > 0u64
     let texts = class(c"NSString")?
     let kind = class(c"NSMenuItem")?
     let menu = Kit.init(Kit.alloc(class(c"NSMenu")?))
-    defer Kit.drop(menu)
     for i in 0u64..entries.len {
         let e = entries[i]
         let title = Kit.text(texts, e.title)
@@ -84,5 +97,25 @@ pub fn Menu.open(m: Menu, entries: [Entry], first: u64, move at: Point)
         Menus.add(menu, item)
         Kit.drop(item)
     }
-    let _ = Menus.open(menu, 0u64, move at, 0u64)
+    menu
+}
+
+/// An icon in the menu bar with a menu, for as long as the program runs. A choice arrives as with
+/// `Menu.open`. macOS may ask the user first, or hide the icon when the bar is full.
+pub fn Menu.stand_in_bar(m: Menu, a: App, entries: [Entry], first: u64)
+    needs { Shots, Kit, Hands, Menus } fails { Error } {
+    let bar = Kit.status_bar(class(c"NSStatusBar")?)
+    let item = Kit.keep(Kit.status_item(bar, SQUARE))
+    assert item.raw != 0u64
+    let button = Kit.button(item)
+    let texts = class(c"NSString")?
+    let name = Kit.text(texts, c"Shot")
+    // One of the system's own drawings, so it follows light and dark by itself.
+    let drawn = Menus.symbol(class(c"NSImage")?, Kit.text(texts, c"camera.viewfinder"), name)
+    if drawn is .Some(image) { Menus.set_image(button, image) } else { Kit.set_title(button, name) }
+    Menus.set_tip(button, name)
+    let menu = m.build(entries, first)?
+    Menus.set_menu(item, menu)
+    Kit.drop(menu)
+    assert a.app.raw != 0u64
 }

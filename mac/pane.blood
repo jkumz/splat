@@ -201,9 +201,11 @@ pub struct Glass {
     priv done: Object
     priv failed: Object
     priv events: Object
+    /// How enlarged pixels look, or nothing for the usual.
+    priv enlarged: Option<Object>
 }
 
-pub fn Glass.new() -> Glass needs { System, Shots, Kit, Layers } fails { Error } {
+pub fn Glass.new(smooth: bool) -> Glass needs { System, Shots, Kit, Layers } fails { Error } {
     let graphics = open_framework("CoreGraphics")?
     let make = symbol(graphics, c"CGColorCreateGenericRGB")?
     // The same lines as on Linux.
@@ -217,6 +219,8 @@ pub fn Glass.new() -> Glass needs { System, Shots, Kit, Layers } fails { Error }
         turn_name: Kit.keep(Kit.text(class(c"NSString")?, c"transform.rotation.z")),
         plain: plain, done: done, failed: failed,
         events: class(c"NSEvent")?,
+        enlarged: if smooth { .None }
+            else { .Some(Kit.keep(Kit.text(class(c"NSString")?, c"nearest"))) },
     }
 }
 
@@ -265,6 +269,7 @@ pub fn Glass.open(g: Glass, s: Surface, at: Spot) -> Pane needs { Kit, Layers, P
     let picture = Kit.init(Kit.alloc(g.layer))
     Layers.set_background(root, g.plain)
     Kit.set_contents(picture, .Some(s.object))
+    if g.enlarged is .Some(how) { Layers.set_enlarging(picture, how) }
     Layers.set_soft_edges(picture, 0u32)
     Layers.add(root, picture)
     let view = Kit.view_of(window)

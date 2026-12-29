@@ -1,0 +1,26 @@
+/// `settings_check` prints the settings, one in each line. `settings_check new` makes the file if
+/// there is none and prints its path.
+namespace settings_check
+
+pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, files.Error } {
+    let args = std.os.args()
+    if args.len() > 0u64 && args[0u64] == "new" {
+        provide { std.Unsafe } {
+            provide { files.Folders } { std.sys.Stdio.write_out("${settings.prepare()?}\n")? }
+        }
+        return
+    }
+    let s = settings.read()
+    let colour = if s.colour is .Some(c) { "${c.red} ${c.green} ${c.blue}" } else { "none" }
+    let sizes = ""
+    for one in s.sizes { sizes.push("${one} ") }
+    std.sys.Stdio.write_out(
+        "folder=${s.folder}\nfont=${s.font}\nnotices=${s.notices}\ntray=${s.tray}\n",
+    )?
+    std.sys.Stdio.write_out(
+        "smooth=${s.smooth}\ncolour=${colour}\nsizes=${sizes}\nhotkey=${s.hotkey}\n",
+    )?
+    let pictures = files.usual_folder(s.folder, std.sys.Env.var("HOME") ?? "")
+    std.sys.Stdio.write_out("pictures=${pictures}\n")?
+}

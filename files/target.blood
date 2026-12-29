@@ -18,15 +18,19 @@ pub fn is_folder(path: str) -> bool needs { std.os.Libc } {
     true
 }
 
+/// `wanted`, or the user's pictures, or home if there are none.
+pub fn usual_folder(wanted: str, home: str) -> str needs { std.os.Libc } {
+    if wanted.len() > 0u64 { return wanted.clone() }
+    if home.len() == 0u64 { return "." }
+    let folder = "${home}/Pictures"
+    assert folder.len() > home.len()
+    if is_folder(folder) { folder } else { home.clone() }
+}
+
 /// The path without `.png`: the user's, or a folder plus the date and time as stock names it.
 priv fn stem(wanted: str, home: str, now: std.time.DateTime) -> str
     needs { std.os.Libc } fails { Error } {
-    let folder = wanted.clone()
-    if wanted.len() == 0u64 {
-        folder = "${home}/Pictures"
-        if home.len() == 0u64 { folder = "." }
-        if home.len() > 0u64 && !is_folder(folder) { folder = home.clone() }
-    }
+    let folder = usual_folder(wanted, home)
     assert folder.len() > 0u64
     if is_folder(folder) {
         let clock = "${now.time}"

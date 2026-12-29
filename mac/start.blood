@@ -123,6 +123,22 @@ pub fn become_shell(script: str) needs { System, Start } {
     assert text.len() > 0u64 && words.len() == 4u64
 }
 
+/// Text that a shell takes as one word, whatever is in it.
+pub fn quoted(text: str) -> str {
+    let out = "'"
+    let from: u64 = 0u64
+    for i in 0u64..text.len() {
+        if text.byte(i) != 39u8 { continue }
+        out.push(text[from..i])
+        out.push("'\\''")
+        from = i + 1u64
+    }
+    out.push(text[from..text.len()])
+    out.push("'")
+    assert out.len() >= text.len() + 2u64
+    out
+}
+
 /// Prepares starting this program with one word.
 pub fn Starter.new(command: str) -> Starter needs { System, Start } fails { Error } {
     assert command.len() > 0u64
@@ -157,9 +173,40 @@ pub fn Starter.save_memory(s: Starter) needs { std.sys.Env, Start } {
     assert failed == -1i32
 }
 
+/// Begins this program once more, with the words that it was started with. Comes back if that is
+/// impossible.
+pub fn Starter.begin_again(s: Starter) needs { Start } {
+    assert s.state[PATH] != 0u64
+    // The hotkey may still be ours for a moment.
+    let _ = Start.set(c"SHOT_AGAIN", c"1", 1i32)
+    let failed = Start.replace(s.state[PATH], word_at(Start.arguments()))
+    assert failed == -1i32
+}
+
+/// Starts the program without a key press. The next one waits until this one has ended.
+pub fn Starter.start_now(mut s: Starter) needs { Start } {
+    assert s.state[PATH] != 0u64
+    s.state[ENVIRONMENT] = word_at(Start.environment())
+    let state: [u64; 7] = [0u64; 7]
+    for i in 0u64..STATE_WORDS { state[i] = s.state[i] }
+    start_once(mut state)
+    s.state[CHILD] = state[CHILD]
+    assert s.words.len() == 3u64
+}
+
 /// Registers the key and waits for it for ever. Comes back only when the key cannot be had.
 pub fn Starter.wait(mut s: Starter, key: u32, modifiers: u32) -> Registered
-    needs { System, Keys, Start } fails { Error } {
+    needs { System, Keys, Start, std.sys.Env } fails { Error } {
+    let done = s.listen(key, modifiers)?
+    if done == Registered.Yes { run_events()? }
+    // Naming the texts here keeps them in place while the handler may use them.
+    assert s.text.len() > 0u64 && s.words.len() == 3u64
+    done
+}
+
+/// Registers the key. Some event loop must run then, for as long as `s` lives.
+pub fn Starter.listen(mut s: Starter, key: u32, modifiers: u32) -> Registered
+    needs { System, Keys, Start, std.sys.Env } fails { Error } {
     assert s.state[PATH] != 0u64
     // Captures get the user's own environment.
     let _ = Start.unset(c"MallocSpaceEfficient")
@@ -167,9 +214,6 @@ pub fn Starter.wait(mut s: Starter, key: u32, modifiers: u32) -> Registered
     s.state[KIND_CALL] = symbol(open_library(HITOOLBOX)?, c"GetEventKind")?
     let at = System.fill(mut s.state, 0i32, std.ffi.CSize.from_u64(0u64))
     assert at != 0u64
-    let done = register(key, modifiers, Start.start_call(), at, 2u64)?
-    if done == Registered.Yes { run_events()? }
-    // Naming the texts here keeps them in place while the handler may use them.
-    assert s.text.len() > 0u64 && s.words.len() == 3u64
-    done
+    let patience = if std.sys.Env.var("SHOT_AGAIN") is .Some(_) { 30u64 } else { 0u64 }
+    register(key, modifiers, Start.start_call(), at, 2u64, patience)?
 }

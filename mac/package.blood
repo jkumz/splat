@@ -48,6 +48,8 @@ Package {
             "numberWithDouble:", "setAlphaValue:", "postEvent:atStart:",
             "tag", "setTag:", "setTarget:", "initWithTitle:action:keyEquivalent:",
             "setKeyEquivalentModifierMask:", "separatorItem", "addItem:", "data1",
+            "setMenu:", "setImage:", "setToolTip:",
+            "imageWithSystemSymbolName:accessibilityDescription:",
             "popUpMenuPositioningItem:atLocation:inView:",
             "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
         ]

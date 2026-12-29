@@ -211,3 +211,17 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     assert o.delay_ms <= DELAY_MAX
     o
 }
+
+/// Fills in what the command line left open.
+pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    assert !o.hold
+    let s = settings.read()
+    o.folder = s.folder.clone()
+    if o.gui && o.font.len() == 0u64 { o.font = s.font.clone() }
+    if !s.notices { o.notices = false }
+    if !s.tray { o.tray = false }
+    o.smooth = s.smooth
+    o.colour = s.colour
+    o.sizes = s.sizes
+    assert o.sizes.len == 12u64
+}

@@ -87,6 +87,12 @@ priv fn is_same(b: [u8], word: str) -> bool {
 
 /// The value of a key in the general part. None if it is missing, a list, or no plain text.
 pub fn find(b: [u8], key: str) -> Option<str> {
+    assert b.len > 0u64 || key.len() > 0u64
+    find_in(b, "", key)
+}
+
+/// The same for another part, whose name must be exact. An empty name is the general part.
+pub fn find_in(b: [u8], part: str, key: str) -> Option<str> {
     assert b.len <= FILE_MAX
     assert key.len() > 0u64
     let found: Option<str> = .None
@@ -95,7 +101,8 @@ pub fn find(b: [u8], key: str) -> Option<str> {
     // The byte order mark that some editors write.
     if b.len >= 3u64 && b[0u64] == 0xEFu8 && b[1u64] == 0xBBu8 && b[2u64] == 0xBFu8 { at = 3u64 }
     // What stands before the first part's name belongs to the general part.
-    let general = true
+    let wanted = std.bytes.of_str(part)
+    let inside = part.len() == 0u64
     while at < b.len {
         let line = next_line(b, at)
         assert line.next > at
@@ -105,11 +112,12 @@ pub fn find(b: [u8], key: str) -> Option<str> {
             let end = line.from + 1u64
             while end < line.to && b[end] != 93u8 { end += 1u64 }
             let (first, last) = trimmed(b, line.from + 1u64, end)
-            general = is_same(b[first..last], "general")
+            inside = if part.len() == 0u64 { is_same(b[first..last], "general") }
+                else { std.bytes.eq(b[first..last], wanted.view_of()) }
             continue
         }
         let .Some(equals) = line.equals else { continue }
-        if !general { continue }
+        if !inside { continue }
         let (first, last) = trimmed(b, line.from, equals)
         if !std.bytes.eq(b[first..last], name.view_of()) { continue }
         // The last one counts.

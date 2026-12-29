@@ -1,0 +1,124 @@
+/// The program that stays: it waits for the hotkey, with an icon in the menu bar if wanted.
+///
+/// Without the icon it runs Carbon's loop, with it AppKit's, which costs a few MB more. Whatever
+/// is chosen in the menu is done by a program of its own, so nothing gathers here.
+namespace shot_mac
+
+/// Ends when macOS starts it again by itself, so this takes it off the list until the next login.
+const QUIT_SCRIPT: str = "exec /bin/launchctl bootout gui/$$(/usr/bin/id -u)/shot.hotkey"
+const DAY_MS: u64 = 86_400_000u64
+
+/// What the menu offers, in its order. `None` is a rule between entries.
+@derive(Copy, Eq)
+enum Task { Shoot, Folder, Settings, Again, Quit }
+
+const TASK_ENTRIES: [mac.Entry; 7] = [
+    mac.Entry { title: c"Take Screenshot", key: c"", command: false },
+    mac.Entry { title: c"Open Screenshots Folder", key: c"", command: false },
+    mac.Entry { title: c"", key: c"", command: false },
+    mac.Entry { title: c"Edit Settings", key: c"", command: false },
+    mac.Entry { title: c"Use Changed Settings", key: c"", command: false },
+    mac.Entry { title: c"", key: c"", command: false },
+    mac.Entry { title: c"Quit Shot", key: c"", command: false },
+]
+const TASKS: [Option<Task>; 7] = [
+    .Some(Task.Shoot), .Some(Task.Folder), .None, .Some(Task.Settings), .Some(Task.Again), .None,
+    .Some(Task.Quit),
+]
+
+struct Holder { gui: mac.Starter, folder: mac.Starter, settings: mac.Starter }
+
+/// Waits for the hotkey for ever. Comes back only when that is impossible, or at the user's wish.
+pub fn stay(o: Options) -> u8
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
+        mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    assert o.stay
+    let gui = mac.Starter.new("gui") catch { _ => return stop("cannot find my own file") }
+    gui.save_memory()
+    let wanted = settings.read()
+    // A key that nobody can press must not leave the user without one.
+    let key = o.hotkey ?? mac.parse_qt_chord(wanted.hotkey) ?? DEFAULT_CHORD
+    assert key.key < 128u32
+    if !wanted.tray || o.no_tray {
+        let done = gui.wait(key.key, key.modifiers) catch { _ => return stop(LACKING) }
+        return tell_end(done)
+    }
+    show_menu(move gui, key) catch { _ => stop(LACKING) }
+}
+
+const LACKING: str = "this macOS lacks something that is needed"
+
+priv fn tell_end(done: mac.Registered) -> u8 needs { std.sys.Stdio } {
+    assert LACKING.len() > 0u64
+    match done {
+        .Taken => stop("another program has this hotkey, maybe shot itself. Try --hotkey"),
+        .Failed(code) => stop("macOS refused the hotkey, code ${code}"),
+        .Yes => stop("the event loop ended"),
+    }
+}
+
+/// The icon, its menu and the hotkey in one loop.
+priv fn show_menu(move gui: mac.Starter, key: mac.Chord) -> u8
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
+        mac.Start, std.sys.Env, std.sys.Stdio } fails { mac.Error } {
+    let h = Holder {
+        gui: move gui, folder: mac.Starter.new("folder")?, settings: mac.Starter.new("settings")?,
+    }
+    let app = mac.App.start()?
+    let done = h.gui.listen(key.key, key.modifiers)?
+    if done != mac.Registered.Yes { return tell_end(done) }
+    let pool = app.open_pool()
+    mac.Menu.new()?.stand_in_bar(app, TASK_ENTRIES, 1u64)?
+    app.close_pool(pool)
+    let input = mac.Input.new()
+    // Every turn waits for an event, so this ends only with a choice.
+    while true {
+        let turn = app.open_pool()
+        let found = app.next_touch(mut input, DAY_MS)?
+        app.close_pool(turn)
+        if found is .Some((_, touch)) {
+            if touch is .Chosen { tag } { if h.does(tag) { return 0u8 } }
+        }
+    }
+    assert false
+}
+
+/// Does what the menu's entry says. Says if the program shall end.
+priv fn Holder.does(mut h: Holder, tag: u64) -> bool
+    needs { mac.System, mac.Start, std.sys.Env } {
+    assert TASKS.len == TASK_ENTRIES.len
+    if tag == 0u64 || tag > TASKS.len { return false }
+    let .Some(task) = TASKS[tag - 1u64] else { return false }
+    match task {
+        .Shoot => h.gui.start_now(),
+        .Folder => h.folder.start_now(),
+        .Settings => h.settings.start_now(),
+        .Again => h.gui.begin_again(),
+        .Quit => {
+            // Only launchd gives this name, and it would start the program again.
+            if std.sys.Env.var("XPC_SERVICE_NAME") == .Some(files.LOGIN_NAME) {
+                mac.become_shell(QUIT_SCRIPT)
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Shows the folder where pictures are saved.
+pub fn open_folder() -> u8
+    needs { mac.System, mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let folder = files.usual_folder(settings.read().folder, std.sys.Env.var("HOME") ?? "")
+    assert folder.len() > 0u64
+    mac.become_shell("exec /usr/bin/open ${mac.quoted(folder)}")
+    stop("cannot start a shell")
+}
+
+/// Opens the settings file in the user's text editor. A new one explains itself.
+pub fn edit_settings() -> u8
+    needs { mac.System, mac.Start, files.Folders, std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    let path = settings.prepare() catch { _ => return stop("cannot make the settings file") }
+    assert path.len() > 0u64
+    mac.become_shell("exec /usr/bin/open -t ${mac.quoted(path)}")
+    stop("cannot start a shell")
+}

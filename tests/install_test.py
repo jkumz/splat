@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         shutil.copy(tools / name, pack)
 
     def program(note):
-        (pack / "shot").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" "$2" "$3"\n')
+        (pack / "shot").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" stay "${{@:2}}"\n')
         (pack / "shot").chmod(0o755)
 
     def run(name, *args):
@@ -45,11 +45,13 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     assert code == 0 and "waits for Cmd+Shift+X" in said and "tccutil" not in calls, (said, calls)
     assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.shot"
     assert plistlib.loads(agent.read_bytes())["ProgramArguments"] == [
-        str(app / "Contents/MacOS/shot"), "--hotkey", "Cmd+Shift+X"]
+        str(app / "Contents/MacOS/shot"), "stay"]
     # The same build again keeps the permission, another one asks anew.
     (state / "late").touch()
-    code, said, calls = run("install.sh", "F13")
-    assert code == 0 and "tccutil" not in calls and "F13" in agent.read_text(), (said, calls)
+    code, said, calls = run("install.sh", "--no-tray", "Cmd+Alt+S")
+    assert code == 0 and "tccutil" not in calls and "waits for Cmd+Alt+S" in said, (said, calls)
+    assert plistlib.loads(agent.read_bytes())["ProgramArguments"][1:] == [
+        "stay", "--no-tray", "--hotkey", "Cmd+Alt+S"]
     program("two")
     code, said, calls = run("install.sh")
     assert code == 0 and "tccutil reset ScreenCapture local.shot" in calls, (said, calls)

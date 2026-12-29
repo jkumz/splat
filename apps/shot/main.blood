@@ -525,7 +525,7 @@ pub fn main() -> u8
     }
     provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
         if o.hold { return hold() }
-        read_settings(mut o)
+        use_settings(mut o)
         if o.pins { return show_pins(o.smooth) }
         if o.pack { return pack(o) }
         if o.stay { return stay(o) }

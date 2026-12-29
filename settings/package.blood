@@ -1,0 +1,11 @@
+/// Stock Flameshot's settings file, as far as it means something here.
+Package {
+    name: "settings"
+    caps: []
+    deps: [
+        Dep { name: "files", caps: [], allow_ffi: true },
+        Dep { name: "ini", caps: [] },
+        Dep { name: "raster", caps: [] },
+    ]
+    ffi: Ffi {}
+}

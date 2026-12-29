@@ -5,7 +5,15 @@ from PyQt5.QtCore import QSettings
 program = sys.argv[1]
 rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 20000
 chance = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
-KEY = "savePath"
+# With a part, the test files use this part and key in place of [General] and savePath.
+KEY = os.environ.get("KEY", "savePath")
+PART, NAME = ["General", *KEY.split("/")][-2:]
+
+def renamed(data):
+    if PART == "General":
+        return data
+    # What was the general part stands under a name that must be exact.
+    return data.replace(b"savePath", NAME.encode()).replace(b"[General]", b"[%s]" % PART.encode())
 
 def by_qt(path):
     s = QSettings(path, QSettings.IniFormat)
@@ -37,11 +45,12 @@ def check(files):
     for i, data in enumerate(files):
         paths.append(os.path.join(work, f"{i}.ini"))
         with open(paths[-1], "wb") as f:
-            f.write(data)
+            f.write(renamed(data))
     r = subprocess.run([program, KEY, *paths], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr[-500:]
     lines = r.stdout.splitlines()
     values = 0
+    files = [renamed(data) for data in files]
     for path, data, line in zip(paths, files, lines):
         want = by_qt(path)
         values += want != "none"

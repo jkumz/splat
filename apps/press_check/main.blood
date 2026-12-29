@@ -1,6 +1,7 @@
 namespace press_check
 
-/// `key TEXT...` prints what macOS would register for each text. Otherwise the arguments are
+/// `key TEXT...` prints what macOS would register for each text, `qt TEXT...` for Qt's names.
+/// `quote TEXT` prints it as one word for a shell. Otherwise the arguments are
 /// `dTIME` or `uTIME`, in order. Prints the times of the presses that count.
 priv fn number(text: str) -> i64 fails { std.Malformed, std.Overflow } {
     assert text.len() > 0u64
@@ -43,12 +44,21 @@ priv fn show_shelf(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoErr
     }
 }
 
+priv fn chord_of(how: str, text: str) -> Option<mac.Chord> {
+    assert how == "key" || how == "qt"
+    if how == "qt" { mac.parse_qt_chord(text) } else { mac.parse_chord(text) }
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed,
     std.Overflow } {
     let args = std.os.args()
-    if args.len() > 0u64 && args[0u64] == "key" {
+    if args.len() == 2u64 && args[0u64] == "quote" {
+        std.sys.Stdio.write_out(mac.quoted(args[1u64]))?
+        return
+    }
+    if args.len() > 0u64 && (args[0u64] == "key" || args[0u64] == "qt") {
         for i in 1u64..args.len() {
-            let said = if mac.parse_chord(args[i]) is .Some(c) { "${c.key}:${c.modifiers} " }
+            let said = if chord_of(args[0u64], args[i]) is .Some(c) { "${c.key}:${c.modifiers} " }
                 else { "none " }
             std.sys.Stdio.write_out(said)?
         }

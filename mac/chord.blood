@@ -33,7 +33,10 @@ priv fn is_name(text: str, name: str) -> bool {
     true
 }
 
-priv fn modifier_named(text: str) -> u32 {
+/// `by_qt` is how Qt names them on macOS: Ctrl is Command, and Meta is Control.
+priv fn modifier_named(text: str, by_qt: bool) -> u32 {
+    if by_qt && is_name(text, "ctrl") { return COMMAND }
+    if by_qt && is_name(text, "meta") { return CONTROL }
     if is_name(text, "cmd") || is_name(text, "command") || is_name(text, "super") {
         return COMMAND
     }
@@ -63,12 +66,23 @@ priv fn key_named(text: str) -> Option<(u32, bool)> {
 
 /// A key that is needed for typing must come with Command, Option or Control.
 pub fn parse_chord(text: str) -> Option<Chord> {
+    assert COMMAND != CONTROL
+    parse_named(text, false)
+}
+
+/// The same for text from stock's settings.
+pub fn parse_qt_chord(text: str) -> Option<Chord> {
+    assert COMMAND != CONTROL
+    parse_named(text, true)
+}
+
+priv fn parse_named(text: str, by_qt: bool) -> Option<Chord> {
     if text.len() == 0u64 || text.len() > CHORD_MAX { return .None }
     let modifiers = 0u32
     let start: u64 = 0u64
     for i in 0u64..text.len() {
         if text.byte(i) != 43u8 { continue }
-        let one = modifier_named(text[start..i])
+        let one = modifier_named(text[start..i], by_qt)
         if one == 0u32 { return .None }
         modifiers |= one
         start = i + 1u64

@@ -84,13 +84,14 @@ pub struct Board {
 priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
 
 /// Runs until the last pin is closed.
-pub fn show_pins()
+/// `smooth` is how they look when they are zoomed.
+pub fn show_pins(smooth: bool)
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Local,
         mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random }
     fails { mac.Error } {
     let first = mac.line_from(mac.FIRST_GUEST, STEP_MS)?
     let board = Board {
-        app: mac.App.start()?, glass: mac.Glass.new()?, input: mac.Input.new(),
+        app: mac.App.start()?, glass: mac.Glass.new(smooth)?, input: mac.Input.new(),
         letter: mac.Letter.new(NOTE_SIZE), door: .None, watch: .None,
         pins: std.Vec.with_capacity<Pinned>(PINS_MAX), guest: .None,
         jobs: std.Vec.with_capacity<Job>(JOBS_MAX), serial: 0u64,

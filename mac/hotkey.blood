@@ -53,13 +53,14 @@ pub fn register_key(key: u32, modifiers: u32, tell: i32) -> Registered needs { S
     fails { Error } {
     assert tell >= 0i32
     assert modifiers != 0u32
-    register(key, modifiers, Keys.key_call(), tell.to_u64(), 1u64)?
+    register(key, modifiers, Keys.key_call(), tell.to_u64(), 1u64, 0u64)?
 }
 
-/// Has `call` called with `user` for each press, and with `events` 2 also for each release.
+/// Has `call` called with `user` for each press, and with `events` 2 also for each release. Tries
+/// `patience` times more while the key is taken, a tenth of a second apart.
 priv fn register(
     key: u32, modifiers: u32, call: std.ffi.CFn<fn(u64, u64, u64) -> i32>, user: u64,
-    events: u64,
+    events: u64, patience: u64,
 ) -> Registered needs { System, Keys } fails { Error } {
     assert key < 128u32
     assert user != 0u64
@@ -74,10 +75,18 @@ priv fn register(
     )
     if installed != 0i32 { return Registered.Failed(installed) }
     let reference: u64 = 0u64
-    let code = Keys.register(
-        symbol(lib, c"RegisterEventHotKey")?, key, modifiers,
-        move KeyName { owner: OWNER, number: 1u32 }, target, EXCLUSIVE, mut reference,
-    )
+    let ask = symbol(lib, c"RegisterEventHotKey")?
+    let code = TAKEN
+    // The program that we were a moment ago may still have it.
+    for left in 0u64..patience + 1u64 {
+        code = Keys.register(
+            ask, key, modifiers, move KeyName { owner: OWNER, number: 1u32 }, target, EXCLUSIVE,
+            mut reference,
+        )
+        if code != TAKEN || left == patience { break }
+        let nothing: [i32; 1] = [0i32]
+        let _ = System.poll(mut nothing, 0u32, 100i32)
+    }
     if code == TAKEN { return Registered.Taken }
     if code != 0i32 { return Registered.Failed(code) }
     assert reference != 0u64

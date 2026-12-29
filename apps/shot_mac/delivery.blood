@@ -32,7 +32,7 @@ pub struct Wish { pub raw: bool, pub copy: bool, pub save: bool }
 /// Something else than pinning was asked for.
 pub fn has_wish(o: Options) -> bool {
     assert !o.pins
-    assert o.hotkey is .None
+    assert !o.stay
     o.raw || o.geometry || o.copy || o.path.len() > 0u64
 }
 
@@ -63,7 +63,8 @@ priv fn encode(size: Size, profile: Option<Vec<u8>>) needs { png.Sink, Rows }
 priv fn save(size: Size, profile: Option<Vec<u8>>, o: Options) -> str
     needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
     let now = std.time.local(std.sys.Clock.wall())?
-    let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
+    let into = if o.path.len() > 0u64 { o.path } else { o.folder }
+    let target = files.create(into, std.sys.Env.var("HOME") ?? "", now)?
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
         encode(size, profile) catch { _ => { failed = true } }

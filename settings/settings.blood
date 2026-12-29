@@ -1,0 +1,147 @@
+/// The few keys of stock Flameshot's settings file that mean something here. The file is only
+/// read, never written. What the command line says goes first.
+namespace settings
+
+/// Which tools share each size, by their place on the bar. Place 11 is no tool at all.
+const THICKNESS: u32 = 0b1100_0010_1111u32
+const RECTANGLE: u32 = 1u32 << 4u32
+const MARKER: u32 = 1u32 << 6u32
+const FONT: u32 = 1u32 << 7u32
+const COUNTER: u32 = 1u32 << 8u32
+const PIXELATE: u32 = 1u32 << 9u32
+
+/// What the file says, or the usual where it says nothing or nonsense, as in stock.
+pub struct Settings {
+    /// Where pictures are saved, or empty.
+    pub folder: str
+    /// The font for texts, or empty.
+    pub font: str
+    pub notices: bool
+    /// An icon in the tray or the menu bar.
+    pub tray: bool
+    /// Zoomed pins are smooth.
+    pub smooth: bool
+    pub colour: Option<raster.Colour>
+    pub sizes: [u32; 12]
+    /// The key for a screenshot as Qt writes it, or empty.
+    pub hotkey: str
+}
+
+pub fn usual() -> Settings {
+    let s = Settings {
+        folder: "", font: "", notices: true, tray: true, smooth: true, colour: .None,
+        sizes: [0u32; 12], hotkey: "",
+    }
+    assert s.folder.len() == 0u64
+    s
+}
+
+/// The file's place, the same as stock's.
+pub fn path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    // An empty or relative one does not count, by its standard.
+    if !config.starts_with("/") { config = "${home}/.config" }
+    assert config.len() > 0u64
+    "${config}/flameshot/flameshot.ini"
+}
+
+pub fn read() -> Settings needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let s = usual()
+    let data = std.sys.Fs.read_regular_bounded(path(), ini.FILE_MAX) catch { _ => return s }
+    let b = data.view_of()
+    assert b.len <= ini.FILE_MAX
+    if ini.find(b, "savePath") is .Some(folder) {
+        if folder.starts_with("/") && files.is_folder(folder) { s.folder = folder }
+    }
+    if ini.find(b, "fontFamily") is .Some(font) { if font.len() < 256u64 { s.font = font } }
+    if ini.find(b, "showDesktopNotification") == .Some("false") { s.notices = false }
+    if ini.find(b, "disabledTrayIcon") == .Some("true") { s.tray = false }
+    if ini.find(b, "antialiasingPinZoom") == .Some("false") { s.smooth = false }
+    if ini.find(b, "drawColor") is .Some(name) { s.colour = colour_of(name) }
+    if ini.find_in(b, "Shortcuts", "TAKE_SCREENSHOT") is .Some(key) { s.hotkey = key }
+    set_sizes(mut s, THICKNESS, ini.find(b, "drawThickness"))
+    set_sizes(mut s, RECTANGLE, ini.find(b, "drawRectangleSize"))
+    set_sizes(mut s, MARKER, ini.find(b, "drawMarkerSize"))
+    set_sizes(mut s, FONT, ini.find(b, "drawFontSize"))
+    set_sizes(mut s, COUNTER, ini.find(b, "drawCircleCounterSize"))
+    set_sizes(mut s, PIXELATE, ini.find(b, "drawPixelateSize"))
+    s
+}
+
+priv fn set_sizes(mut s: Settings, tools: u32, text: Option<str>) {
+    assert tools > 0u32
+    assert tools < 1u32 << 12u32
+    let .Some(digits) = text else { return }
+    let size = std.text.parse_u64(digits) catch { _ => return }
+    if size == 0u64 || size > 0x7FFF_FFFFu64 { return }
+    for i in 0u32..12u32 {
+        if ((tools >> i) & 1u32) == 1u32 { s.sizes[i.to_u64()] = size.to_u32() }
+    }
+}
+
+/// Reads `#rrggbb`, which stock writes. The transparency in `#rrggbbaa` is ignored: colours here
+/// are solid.
+priv fn colour_of(name: str) -> Option<raster.Colour> {
+    if name.len() != 7u64 && name.len() != 9u64 || !name.starts_with("#") { return .None }
+    let parts: [u8; 4] = [0u8; 4]
+    for i in 1u64..name.len() {
+        let c = name.byte(i)
+        let low = c | 32u8
+        let digit = if c >= 48u8 && c <= 57u8 { c - 48u8 }
+            else if low >= 97u8 && low <= 102u8 { low - 87u8 } else { return .None }
+        let at = (i - 1u64) / 2u64
+        parts[at] = parts[at] << 4u8 | digit
+    }
+    assert parts.len == 4u64
+    .Some(raster.Colour {
+        red: parts[0u64], green: parts[1u64], blue: parts[2u64], alpha: 255u8,
+    })
+}
+
+/// What a new file says. Qt keeps such lines away from its own reader, too.
+const TEMPLATE: str = "; Settings of Shot, in the file and the words of Flameshot.
+; Take away the \";\" in front of a line to use it. After a change of the hotkey or the icon choose
+; \"Use Changed Settings\" in Shot's menu.
+
+[General]
+;disabledTrayIcon=true
+;savePath=/Users/me/Pictures
+;drawColor=#ff0000
+;drawThickness=3
+;drawFontSize=8
+;fontFamily=Helvetica Neue
+;antialiasingPinZoom=false
+
+[Shortcuts]
+; Ctrl is Command, Meta is Control, Alt is Option.
+;TAKE_SCREENSHOT=Ctrl+Shift+X
+"
+
+/// Makes the file if there is none, and gives its path. One that exists is never touched.
+pub fn prepare() -> str needs { std.sys.Env, std.os.Libc, files.Folders } fails { files.Error } {
+    let name = path()
+    // The folders on the way to the file may be missing: every part from the third one on.
+    let parts: u64 = 0u64
+    for i in 0u64..name.len() {
+        if name.byte(i) != 47u8 { continue }
+        parts += 1u64
+        if parts > 2u64 {
+            let _ = files.Folders.make(std.bytes.of_str("${name[0u64..i]}\0"), 448u32)
+        }
+    }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL
+    let file = std.os.open_bytes(name, flags, 384u32) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EEXIST { return name }
+            fail files.Error.Open(code)
+        }
+    }
+    let good = true
+    let text = std.bytes.of_str(TEMPLATE)
+    std.os.write_raw_all(file.borrow().raw_fd(), text.view_of()) catch { _ => { good = false } }
+    try { std.os.close(move file)? } catch { _ => { good = false } }
+    if !good { fail files.Error.Write }
+    assert name.len() > 0u64
+    name
+}

@@ -107,7 +107,7 @@ priv fn pack_note(note: Note, file: i32, key: [u8], o: Options) -> bool
     let failed = false
     if note.left == 1u64 {
         let now = std.time.local(std.sys.Clock.wall())?
-        let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
+        let target = files.create(o.folder, std.sys.Env.var("HOME") ?? "", now)?
         provide { png.Sink.File(target.file.borrow().raw_fd()) } {
             encode_sealed(look, file, key, profile) catch { _ => { failed = true } }
         }

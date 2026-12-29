@@ -1,0 +1,10 @@
+/// Test program: what the settings file means, and a new one.
+Package {
+    name: "settings_check"
+    entry: "settings_check.main"
+    deps: [
+        Dep { name: "files", caps: [], allow_ffi: true },
+        Dep { name: "settings", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

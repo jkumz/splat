@@ -16,6 +16,15 @@ KEYS = {"Cmd+Shift+X": "7:768", "ctrl+alt+s": "1:6144", "F13": "105:0", "Shift+F
         "f0": "none", "f21": "none", "X": "none", "Shift+x": "none", "Cmd+": "none", "+x": "none",
         "Foo+x": "none", "": "none", "cmd+11": "none"}
 assert run("key", *KEYS) == list(KEYS.values())
+# Qt's names on macOS: Ctrl is the Command key, Meta the Control key.
+QT = {"Ctrl+Shift+X": "7:768", "Meta+Alt+S": "1:6144", "F13": "105:0", "Meta+Shift+x": "7:4608",
+      "Shift+X": "none", "": "none", "Ctrl+X, Ctrl+C": "none"}
+assert run("qt", *QT) == list(QT.values())
+
+for text in ("/a b/c", "it's", "''", "$HOME `ls` \\ \"", "", "ü 日本", "a\nb;c"):
+    said = subprocess.run([sys.argv[1], "quote", text], check=True, capture_output=True, text=True).stdout
+    heard = subprocess.run(["/bin/sh", "-c", "printf %s " + said], check=True, capture_output=True, text=True)
+    assert heard.stdout == text, (text, said)
 
 rng = random.Random(3)
 for _ in range(300):

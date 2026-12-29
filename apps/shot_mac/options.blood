@@ -3,15 +3,19 @@ namespace shot_mac
 
 pub const HELP: str = "Take a screenshot on macOS.
 
-usage: shot        [--hotkey KEY]
+usage: shot [stay] [--hotkey KEY] [--no-tray]
        shot login  [--hotkey KEY | --off]
+       shot settings | folder
        shot gui    [-c] [--pin] [-p PATH] [-r] [-g] [-d MS]
        shot full   [-p PATH] [-r] [-d MS]
        shot screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS]
 
-  (no command)     stay in the background and start gui with a hotkey
+  stay             stay in the background and start gui with a hotkey, the same as no command
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
-                   taken by their place on a US keyboard
+                   taken by their place on a US keyboard. Goes before the settings
+  --no-tray        no icon in the menu bar, which saves memory
+  settings         open the settings file, the same as Flameshot's
+  folder           open the folder where pictures are saved
   login            start like that at every login, or no more with --off. Only from
                    inside Shot.app, which install.sh makes
   gui              select on any display, draw, then copy, save or pin
@@ -40,9 +44,22 @@ pub enum Login { None, On, Off }
 pub struct Options {
     /// Change what happens at login.
     pub login: Login
-    /// The hotkey as it was written.
+    /// The hotkey as it was written, or empty.
     pub key_text: str
-    /// Stay in the background and wait for this.
+    /// Stay in the background and wait for the hotkey.
+    pub stay: bool
+    pub no_tray: bool
+    /// Open the settings file.
+    pub edit: bool
+    /// Show the folder with the pictures.
+    pub show_folder: bool
+    /// Where pictures go that have no path, or empty.
+    pub folder: str
+    pub font: str
+    pub smooth: bool
+    pub colour: Option<raster.Colour>
+    pub sizes: [u32; 12]
+    /// The key from the command line.
     pub hotkey: Option<mac.Chord>
     pub gui: bool
     /// Show pins. Only this program starts itself like that.
@@ -75,36 +92,60 @@ priv fn number_from(text: str, most: u64) -> u64 fails { Usage } {
 priv fn parse_stay(mut o: Options, args: Vec<str>, from: u64) fails { Usage } {
     assert from <= args.len()
     assert from <= 1u64
-    if from == 1u64 { o.login = Login.On }
-    let count = args.len() - from
-    if from == 1u64 && count == 1u64 && args[from] == "--off" {
+    if o.login != Login.None && args.len() == 2u64 && args[1u64] == "--off" {
         o.login = Login.Off
         return
     }
-    if count > 0u64 {
-        if args[from] != "--hotkey" { fail Usage.Bad("${args[from]} is not for this command") }
-        if count != 2u64 { fail Usage.Bad("--hotkey takes one key") }
-        o.key_text = args[from + 1u64].clone()
+    o.stay = o.login == Login.None
+    let i = from
+    while i < args.len() {
+        if args[i] == "--no-tray" {
+            o.no_tray = true
+            i += 1u64
+            continue
+        }
+        if args[i] != "--hotkey" { fail Usage.Bad("${args[i]} is not for this command") }
+        if i + 1u64 == args.len() { fail Usage.Bad("--hotkey needs a key") }
+        o.key_text = args[i + 1u64].clone()
+        o.hotkey = mac.parse_chord(o.key_text)
+        if o.hotkey is .None { fail Usage.Bad("cannot use the hotkey ${o.key_text}") }
+        i += 2u64
     }
-    o.hotkey = mac.parse_chord(o.key_text)
-    if o.hotkey is .None { fail Usage.Bad("cannot use the hotkey ${o.key_text}") }
+}
+
+/// Fills in what the command line left open.
+pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    assert !o.stay
+    let s = settings.read()
+    o.folder = s.folder.clone()
+    o.font = s.font.clone()
+    o.smooth = s.smooth
+    o.colour = s.colour
+    o.sizes = s.sizes
+    assert o.sizes.len == 12u64
 }
 
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
-        login: Login.None, key_text: DEFAULT_KEY, hotkey: .None, gui: false, pins: false,
+        login: Login.None, key_text: "", hotkey: .None, stay: false, no_tray: false,
+        edit: false, show_folder: false, folder: "", font: "", smooth: true, colour: .None,
+        sizes: [0u32; 12], gui: false, pins: false,
         pack: false, pin: false, full: false, copy: false,
         geometry: false, number: .None, path: "", raw: false, delay_ms: 0u64, help: false,
     }
     let login = args.len() > 0u64 && args[0u64] == "login"
-    if login || args.len() == 0u64 || args[0u64] == "--hotkey" {
-        parse_stay(mut o, args, if login { 1u64 } else { 0u64 })?
+    if login { o.login = Login.On }
+    let first = if args.len() == 0u64 { "--" } else { args[0u64].clone() }
+    if login || first == "stay" || first.starts_with("--") && first != "--help" {
+        parse_stay(mut o, args, if first.starts_with("--") { 0u64 } else { 1u64 })?
         return o
     }
     match args[0u64] {
         "full" => { o.full = true }
         "gui" => { o.gui = true }
         "screen" => {}
+        "settings" => { o.edit = true }
+        "folder" => { o.show_folder = true }
         "pins" => { o.pins = true }
         "pack" => { o.pack = true }
         "-h" | "--help" => { o.help = true }
