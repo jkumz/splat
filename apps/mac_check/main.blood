@@ -5,7 +5,7 @@
 namespace mac_check
 
 const USAGE: str = """
-    mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | app | tray | panel
+    mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | hotkey-app | app | tray | panel
         | permission | picture | picture-old | cover | cover-old | hold
     STEP=n in front of the command sets how long each step stays (default 5).
     """
@@ -43,11 +43,11 @@ priv fn load(run: Run, names: [str]) needs { mac.System, std.sys.Stdio, std.sys.
     }
 }
 
-/// Waits for Command+Shift+X. The alarm ends it, since the loop does not come back.
+/// Waits for Control+Option+Command+K. The alarm ends it, since the loop does not come back.
 priv fn hotkey(run: Run, plain: bool) needs { mac.System, mac.Keys, std.sys.Stdio }
     fails { mac.Error } {
     say(run, "start")
-    let done = mac.register_key(mac.KEY_X, mac.COMMAND_SHIFT, 2i32)?
+    let done = mac.register_key(mac.KEY_K, mac.CONTROL_OPTION_COMMAND, 2i32)?
     let word = match done {
         .Yes => "registered"
         .Taken => "taken-by-another-program"
@@ -58,6 +58,19 @@ priv fn hotkey(run: Run, plain: bool) needs { mac.System, mac.Keys, std.sys.Stdi
     assert left == 0u32
     assert run.seconds > 0u32
     if plain { mac.run_plain()? } else { mac.run_events()? }
+}
+
+/// The same with AppKit's loop, which also runs what Carbon's needs.
+priv fn hotkey_app(run: Run) needs {
+    mac.System, mac.Shots, mac.Kit, mac.Keys, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    say(run, "start")
+    let app = mac.App.start()?
+    let done = mac.register_key(mac.KEY_K, mac.CONTROL_OPTION_COMMAND, 2i32)?
+    say(run, if done == mac.Registered.Yes { "registered" } else { "not-registered" })
+    assert run.seconds > 0u32
+    app.run_for(run.seconds.to_f64())?
+    say(run, "waited")
 }
 
 priv fn windows(run: Run) needs {
@@ -198,6 +211,7 @@ priv fn choose(run: Run, rest: [str]) needs {
         "load" => if rest.len() > 0u64 { load(run, rest)? },
         "hotkey" => hotkey(run, false)?,
         "hotkey-plain" => hotkey(run, true)?,
+        "hotkey-app" => hotkey_app(run)?,
         "app" | "tray" | "panel" => windows(run)?,
         "permission" => { let _ = allowed(run)? }
         "picture" | "cover" => picture(run, 1i64)?,

@@ -1,7 +1,7 @@
 #!/bin/bash
 # measure.sh [windows] [pictures]: runs mac_check on a Mac and prints one line per step.
 #
-# Without words it only loads frameworks and holds Command+Shift+X for a few seconds.
+# Without words it only loads frameworks and holds Control+Option+Command+K for a few seconds.
 # "windows" shows a menu bar item and, twice, a black or frozen screen for 3 seconds; clicks go
 # through. "pictures" takes pictures into memory; they are never written or sent. That needs the
 # Screen Recording permission for the terminal and is skipped without it.

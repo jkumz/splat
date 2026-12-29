@@ -1,9 +1,10 @@
 /// A key that works in every program, from Carbon's event code and without AppKit.
 namespace mac
 
-/// The key X by its place on the keyboard, with Command and Shift.
-pub const KEY_X: u32 = 7u32
-pub const COMMAND_SHIFT: u32 = 0x0300u32
+/// The key K by its place on the keyboard, with Control, Option and Command. Stock Flameshot takes
+/// Command+Shift+X, so tests need a key of their own.
+pub const KEY_K: u32 = 40u32
+pub const CONTROL_OPTION_COMMAND: u32 = 0x1900u32
 /// "keyb" and "hot key pressed".
 const KEYBOARD: u32 = 0x6B65_7962u32
 const PRESSED: u32 = 5u32
