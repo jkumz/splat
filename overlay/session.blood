@@ -51,6 +51,13 @@ pub enum Step {
     Abandon
     Undo
     Redo
+    /// Look for an annotation at `press` and pass it to `picked`.
+    Probe
+    /// Take hold of the selected annotation, or of its handle `knob`.
+    Grasp
+    Delete
+    Recolour
+    Resize
 }
 
 @derive(Copy, Eq)
@@ -61,6 +68,10 @@ priv enum Drag {
     New
     Move
     Pull(Grip)
+    /// Waiting for `picked`, with the button that was pressed.
+    Probe(u8)
+    /// An annotation or its handle follows the pointer.
+    Object
     Draw
 }
 
@@ -85,6 +96,8 @@ pub struct Look {
     /// Where the tool's dot follows the pointer.
     pub dot: Option<Place>
     pub size: u32
+    /// The selected annotation.
+    pub object: Option<Object>
 }
 
 pub struct Session {
@@ -100,8 +113,12 @@ pub struct Session {
     pub press: Place
     pub at: Place
     priv from: raster.Rect
+    /// The handle that was pressed, for `Step.Grasp`.
+    pub knob: Option<Knob>
     pub locked: bool
     sizes: [u32; 12]
+    /// For `Step.Resize`.
+    pub wanted_size: u32
     priv label_until: u64
     priv bubble_until: u64
     pub now_ms: u64
@@ -149,11 +166,12 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
             area: area, selected: false, box: none, bar: Bar.new(scaled(33i64, scale)),
             bar_shown: false, tool: .None, hover: .None, label: false, bubble: 0u32,
             wheel: false, wheel_at: zero, pick: 1u64, colour: swatch(1u64), help: true,
-            dot: .None, size: 3u32,
+            dot: .None, size: 3u32, object: .None,
         },
         scale: scale, buttons: [Button.Exit; 24], button_count: 0u64, hasty: hasty,
         can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
-        locked: false, sizes: SIZES, label_until: 0u64, bubble_until: 0u64, now_ms: 0u64,
+        knob: .None, locked: false, sizes: SIZES, wanted_size: 1u32, label_until: 0u64,
+        bubble_until: 0u64, now_ms: 0u64,
     }
     for i in 0u64..17u64 {
         let b = ALL[i]
@@ -258,8 +276,8 @@ pub fn Session.on(mut s: Session, input: Input) -> Step {
 priv fn Session.on_press(mut s: Session, button: u8, at: Place) -> Step {
     s.at = clamp(at, s.look.area)
     if button == 4u8 || button == 5u8 {
-        s.resize_tool(if button == 4u8 { 1i32 } else { -1i32 })
-        return Step.Stay
+        let by = if button == 4u8 { 1i32 } else { -1i32 }
+        return s.turn_wheel(by)
     }
     if !(s.drag is .None) { return Step.Stay }
     s.locked = true
@@ -267,10 +285,16 @@ priv fn Session.on_press(mut s: Session, button: u8, at: Place) -> Step {
         if button == 1u8 {
             s.look.colour = swatch(s.look.pick)
             s.look.wheel = false
+            if s.look.object is .Some(_) { return Step.Recolour }
         }
         return Step.Stay
     }
+    s.press = s.at
     if button == 3u8 {
+        if s.look.tool is .None {
+            s.drag = Drag.Probe(button)
+            return Step.Probe
+        }
         s.open_wheel()
         return Step.Stay
     }
@@ -278,21 +302,85 @@ priv fn Session.on_press(mut s: Session, button: u8, at: Place) -> Step {
     if s.look.bar_shown {
         if s.look.bar.hit(s.at) is .Some(index) { return s.push(s.buttons[index]) }
     }
-    s.press = s.at
     if s.look.tool is .Some(_) {
         s.drag = Drag.Draw
         s.look.dot = .None
         return Step.Begin
     }
-    s.from = s.look.box
-    let grip = if s.look.selected { grip_at(s.look.box, s.at, s.reach()) } else { Grip.None }
-    s.drag = match grip {
-        .None => Drag.Ready,
-        .Inside => Drag.Move,
-        _ => Drag.Pull(grip),
+    s.press_selection()
+}
+
+/// A press without a tool: handles of the annotation, handles of the selection, annotations,
+/// then the selection itself.
+priv fn Session.press_selection(mut s: Session) -> Step {
+    assert s.look.tool is .None
+    assert s.drag is .None
+    if s.look.object is .Some(object) {
+        s.knob = object.knob_at(s.at, s.scale)
+        if s.knob is .Some(_) {
+            s.drag = Drag.Object
+            return Step.Grasp
+        }
     }
-    assert !(s.drag is .None)
+    s.from = s.look.box
+    let grip = s.selection_grip()
+    if grip != Grip.None && grip != Grip.Inside {
+        s.drag = Drag.Pull(grip)
+        return Step.Stay
+    }
+    s.drag = Drag.Probe(1u8)
+    Step.Probe
+}
+
+priv fn Session.selection_grip(s: Session) -> Grip {
+    assert s.reach() > 0i64
+    if !s.look.selected { return Grip.None }
+    assert !s.look.box.is_empty()
+    grip_at(s.look.box, s.at, s.reach())
+}
+
+/// The answer to `Step.Probe`.
+pub fn Session.picked(mut s: Session, found: Option<Object>) -> Step {
+    let button = if s.drag is .Probe(b) { b } else { 1u8 }
+    assert button == 1u8 || button == 3u8
+    assert s.look.tool is .None
+    s.look.object = found
+    s.drag = Drag.None
+    if button == 3u8 {
+        s.open_wheel()
+        return Step.Stay
+    }
+    if found is .Some(_) {
+        s.knob = .None
+        s.drag = Drag.Object
+        return Step.Grasp
+    }
+    s.drag = if s.selection_grip() is .Inside { Drag.Move } else { Drag.Ready }
     Step.Stay
+}
+
+/// The program looked again after an edit.
+pub fn Session.refresh(mut s: Session, object: Option<Object>) {
+    assert s.look.object is .Some(_)
+    assert !(s.drag is .Probe(_))
+    s.look.object = object
+}
+
+/// The mouse wheel changes the size of the selected annotation, or else of the tool.
+priv fn Session.turn_wheel(mut s: Session, by: i32) -> Step {
+    assert by == 1i32 || by == -1i32
+    assert s.look.size > 0u32
+    let .Some(object) = s.look.object else {
+        s.resize_tool(by)
+        return Step.Stay
+    }
+    if !(s.drag is .None) || !object.has_size { return Step.Stay }
+    let size = std.num.max(std.num.min(object.width.to_i32() + by, SIZE_MAX.to_i32()), 1i32)
+    s.wanted_size = size.to_u32()
+    s.look.bubble = size.to_u32()
+    s.bubble_until = s.now_ms + BUBBLE_MS
+    assert s.wanted_size <= SIZE_MAX
+    Step.Resize
 }
 
 /// Half the side of a handle's hit area.
@@ -330,6 +418,8 @@ priv fn Session.on_motion(mut s: Session, at: Place) -> Step {
             s.look.bar_shown = false
             s.select(pull(s.from, grip, s.at))
         }
+        .Probe(_) => {}
+        .Object => return Step.Extend,
         .Draw => {
             // The buttons must not hide what is being drawn under them.
             if s.look.selected { s.look.bar_shown = s.look.bar.hit(s.at) is .None }
@@ -348,6 +438,7 @@ priv fn Session.on_release(mut s: Session, button: u8, at: Place) -> Step {
     s.drag = Drag.None
     match drag {
         .None => Step.Stay,
+        .Object => Step.Finish,
         .Draw => {
             if s.look.selected { s.look.bar_shown = true }
             Step.Finish
@@ -374,6 +465,7 @@ priv fn Session.push(mut s: Session, b: Button) -> Step {
         let same = s.look.tool is .Some(tool) && tool == b
         s.look.tool = if same { .None } else { .Some(b) }
         s.look.dot = .None
+        s.look.object = .None
         s.look.size = s.sizes[s.size_index()]
         assert s.look.size >= 1u32
         return Step.Stay
@@ -421,7 +513,8 @@ priv fn Session.open_wheel(mut s: Session) {
         x: std.num.max(std.num.min(s.at.x, area.right - far), area.left + far),
         y: std.num.max(std.num.min(s.at.y, area.bottom - far), area.top + far),
     }
-    for i in 0u64..SWATCHES { if swatch(i) == s.look.colour { s.look.pick = i } }
+    let colour = if s.look.object is .Some(object) { object.colour } else { s.look.colour }
+    for i in 0u64..SWATCHES { if swatch(i) == colour { s.look.pick = i } }
     assert s.look.pick < SWATCHES
 }
 
@@ -462,6 +555,7 @@ priv fn Session.on_key(mut s: Session, key: Key, control: bool, shift_held: bool
         .Right => s.nudge(1i64, 0i64, shift_held),
         .Up => s.nudge(0i64, -1i64, shift_held),
         .Down => s.nudge(0i64, 1i64, shift_held),
+        .Delete => if s.look.object is .Some(_) { Step.Delete } else { Step.Stay },
         .Backspace => {
             if control {
                 s.look.tool = .None
@@ -481,6 +575,7 @@ priv fn Session.stop_drag(mut s: Session) -> Step {
     let drag = s.drag
     assert !(drag is .None)
     s.drag = Drag.None
+    if drag is .Object { return Step.Abandon }
     if drag is .Draw {
         if s.look.selected { s.look.bar_shown = true }
         return Step.Abandon
@@ -495,6 +590,10 @@ priv fn Session.back(mut s: Session) -> Step {
     assert s.drag is .None
     if s.look.wheel {
         s.look.wheel = false
+        return Step.Stay
+    }
+    if s.look.object is .Some(_) {
+        s.look.object = .None
         return Step.Stay
     }
     if s.look.tool is .Some(_) {
@@ -558,10 +657,24 @@ priv fn Session.on_letter(mut s: Session, letter: u8) -> Step {
 
 /// The shape the pointer should have.
 pub fn Session.grip(s: Session) -> Grip {
-    if s.look.tool is .Some(_) || s.look.wheel || !s.look.selected { return Grip.None }
+    if s.look.tool is .Some(_) || s.look.wheel { return Grip.None }
     if s.drag is .Pull(grip) { return grip }
     if s.drag is .Move { return Grip.Inside }
-    assert !s.look.box.is_empty()
+    if s.look.object is .Some(object) {
+        if s.drag is .Object {
+            return if s.knob is .Some(knob) { grip_of(knob) } else { Grip.Inside }
+        }
+        if object.knob_at(s.at, s.scale) is .Some(knob) { return grip_of(knob) }
+    }
+    assert s.scale > 0.0
     assert s.reach() > 0i64
-    grip_at(s.look.box, s.at, s.reach())
+    s.selection_grip()
+}
+
+priv fn grip_of(knob: Knob) -> Grip {
+    assert knob != Knob.Side(Grip.None)
+    match knob {
+        .Side(grip) => grip,
+        .First | .Second => Grip.None,
+    }
 }

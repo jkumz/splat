@@ -8,6 +8,10 @@ namespace overlay
 /// Pixels painted between two looks at the input.
 const SLICE: u64 = 4_000_000u64
 
+/// What a drag does.
+@derive(Copy)
+priv enum Work { New, Carry(u64), Bend { slot: u64, knob: Knob } }
+
 pub struct Editor {
     pub history: core.History
     pub canvas: core.Canvas
@@ -19,6 +23,11 @@ pub struct Editor {
     stroking: bool
     priv start: Place
     priv last: Place
+    priv work: Work
+    /// The annotation as it was before this drag.
+    priv base: core.Mark
+    /// The annotation whose size changes are still one undo step.
+    priv sizing: Option<u64>
     kind: core.Kind
     width: u32
     colour: raster.Colour
@@ -41,12 +50,22 @@ pub fn Editor.new(move pool: store.Pool, width: u64, height: u64, scale: f64) ->
         stroking: false,
         start: Place { x: 0i64, y: 0i64 },
         last: Place { x: 0i64, y: 0i64 },
+        work: Work.New,
+        base: EMPTY,
+        sizing: .None,
         kind: core.Kind.Stroke,
         width: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
         edited: false,
         wanted: .None,
     }
+}
+
+const EMPTY: core.Mark = core.Mark {
+    kind: core.Kind.Stroke, hidden: true, width: 1u32,
+    colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 }, object: 0u32,
+    ax: 0i32, ay: 0i32, bx: 0i32, by: 0i32, payload_at: 0u64, chunks: 0u32, number: 0u32,
+    source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
 }
 
 priv fn kind_of(b: Button) -> core.Kind {
@@ -78,6 +97,8 @@ pub fn Editor.begin(mut e: Editor, tool: Button, width: u32, colour: raster.Colo
     assert !e.provisional
     assert !e.stroking
     assert width > 0u32
+    e.work = Work.New
+    e.sizing = .None
     e.kind = kind_of(tool)
     e.width = width
     e.colour = colour
@@ -108,8 +129,7 @@ pub fn Editor.extend(mut e: Editor, at: Place, straight: bool, mut damage: core.
         e.last = at
         return
     }
-    let to = if straight { snapped(e.kind, e.start, at) } else { at }
-    assert !(e.kind is .Stroke)
+    let to = if straight && e.work is .New { snapped(e.kind, e.start, at) } else { at }
     // Starting a long repaint again on every movement would mean that it never ends.
     if e.is_behind() {
         e.wanted = .Some(to)
@@ -150,6 +170,30 @@ priv fn snapped(kind: core.Kind, from: Place, to: Place) -> Place {
 priv fn Editor.replace(mut e: Editor, to: Place) needs { store.Disk } fails { store.Error } {
     assert !e.stroking
     e.take_back()?
+    let target: u64 = 0u64
+    let m = e.base
+    match e.work {
+        .New => {
+            e.add_shape(to)?
+            return
+        }
+        .Carry(slot) => {
+            target = slot
+            m = moved(e.base, to.x - e.start.x, to.y - e.start.y)
+        }
+        .Bend { slot, knob } => {
+            target = slot
+            m = bent(e.base, knob, to)
+        }
+    }
+    e.history.new_step()
+    e.history.edit(target, m, mut e.canvas.damage)?
+    e.provisional = true
+    e.edited = true
+}
+
+priv fn Editor.add_shape(mut e: Editor, to: Place) needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
     let number = if e.kind == core.Kind.Shape(raster.Kind.Counter) { e.next_number()? } else {
         0u32
     }
@@ -191,6 +235,79 @@ priv fn Editor.next_number(mut e: Editor) -> u32 needs { store.Disk } fails { st
     largest + 1u32
 }
 
+/// The pointer went down on an annotation, or on one of its handles.
+pub fn Editor.grasp(mut e: Editor, slot: u64, knob: Option<Knob>, at: Place)
+    needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    e.base = e.history.mark(slot)?
+    assert !e.base.hidden
+    e.work = if knob is .Some(k) { Work.Bend { slot: slot, knob: k } } else { Work.Carry(slot) }
+    e.sizing = .None
+    e.start = at
+    e.last = at
+    e.wanted = .None
+}
+
+/// The annotation at a place, looking a little farther if there is none close by.
+pub fn Editor.pick(mut e: Editor, at: Place, scale: f64) -> Option<Object>
+    needs { store.Disk } fails { store.Error } {
+    assert !e.stroking
+    let reaches: [i64; 2] = [scaled(3i64, scale), scaled(5i64, scale)]
+    for i in 0u64..2u64 {
+        let reach = std.num.min(reaches[i], core.REACH_MAX)
+        let found = e.history.hit(at.x, at.y, reach, mut e.chunk, mut e.tile)?
+        if found is .Some(slot) { return e.describe(slot)? }
+    }
+    assert reaches[0u64] <= reaches[1u64]
+    .None
+}
+
+/// What the session shows for a slot, or none if nothing is there any more.
+pub fn Editor.describe(mut e: Editor, slot: u64) -> Option<Object>
+    needs { store.Disk } fails { store.Error } {
+    assert slot != core.NONE
+    if slot >= e.history.slots() { return .None }
+    let m = e.history.mark(slot)?
+    if m.hidden { .None } else { .Some(object_of(slot, m)) }
+}
+
+pub fn Editor.delete(mut e: Editor, slot: u64) needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    e.sizing = .None
+    e.history.delete(slot, mut e.canvas.damage)?
+    e.edited = true
+}
+
+pub fn Editor.recolour(mut e: Editor, slot: u64, colour: raster.Colour)
+    needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    let m = e.history.mark(slot)?
+    e.sizing = .None
+    if m.colour == colour { return }
+    m.colour = colour
+    e.history.new_step()
+    e.history.edit(slot, m, mut e.canvas.damage)?
+    e.edited = true
+}
+
+/// Changes the size. All changes in a row are one undo step.
+pub fn Editor.resize(mut e: Editor, slot: u64, width: u32)
+    needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert width > 0u32 && width <= SIZE_MAX
+    let m = e.history.mark(slot)?
+    assert !m.hidden
+    if m.width == width { return }
+    m.width = width
+    if e.sizing != .Some(slot) { e.history.new_step() }
+    e.sizing = .Some(slot)
+    e.history.edit(slot, m, mut e.canvas.damage)?
+    e.edited = true
+}
+
 /// The pointer went up: keeps what was drawn, unless it is a click that drew nothing.
 pub fn Editor.finish(mut e: Editor) needs { store.Disk } fails { store.Error } {
     if !e.stroking {
@@ -199,7 +316,7 @@ pub fn Editor.finish(mut e: Editor) needs { store.Disk } fails { store.Error } {
             e.last = to
             e.wanted = .None
         }
-        let counter = e.kind == core.Kind.Shape(raster.Kind.Counter)
+        let counter = e.work is .New && e.kind == core.Kind.Shape(raster.Kind.Counter)
         if e.last == e.start && !counter { e.take_back()? }
         e.provisional = false
         return
@@ -234,12 +351,14 @@ pub fn Editor.abandon(mut e: Editor, mut damage: core.Damage)
 pub fn Editor.undo(mut e: Editor) needs { store.Disk } fails { store.Error } {
     assert !e.provisional
     assert !e.stroking
+    e.sizing = .None
     if e.history.undo(mut e.canvas.damage)? { e.edited = true }
 }
 
 pub fn Editor.redo(mut e: Editor) needs { store.Disk } fails { store.Error } {
     assert !e.provisional
     assert !e.stroking
+    e.sizing = .None
     if e.history.redo(mut e.canvas.damage)? { e.edited = true }
 }
 
@@ -260,7 +379,7 @@ pub fn Editor.work(mut e: Editor, original: [u8], mut damage: core.Damage) -> bo
     assert e.canvas.is_finished()
     let .Some(to) = e.wanted else { return true }
     e.wanted = .None
-    if to == e.last || !e.provisional && e.kind is .Stroke { return true }
+    if to == e.last { return true }
     e.replace(to)?
     e.last = to
     assert e.is_behind()

@@ -163,6 +163,8 @@ pub fn Selector.run(mut s: Selector) -> Verdict
         x11.keep_alive(ALIVE_SECONDS)
         s.session.tick(s.now_ms())
         let done = s.editor.work(s.picture.view_of(), mut s.damage)?
+        // Work may have caught up with a drag.
+        s.look_again()?
         overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
         s.shown = s.session.look
         if done { s.paint()? }
@@ -275,10 +277,18 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
 }
 
 /// Carries out what the session asks for.
-priv fn Selector.obey(mut s: Selector, step: overlay.Step, control: bool) -> Verdict
+priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Verdict
     needs { store.Disk } fails { store.Error } {
     assert s.session.look.size > 0u32
     assert s.session.look.size <= overlay.SIZE_MAX
+    let step = asked
+    if step == overlay.Step.Probe {
+        let found = s.editor.pick(s.session.press, s.session.scale)?
+        step = s.session.picked(found)
+    }
+    if s.session.look.object is .Some(object) {
+        if s.obey_object(step, object)? { return Verdict.Open }
+    }
     match step {
         .Accept => return Verdict.Accept,
         .Save => return Verdict.Save,
@@ -293,9 +303,37 @@ priv fn Selector.obey(mut s: Selector, step: overlay.Step, control: bool) -> Ver
         .Abandon => s.editor.abandon(mut s.damage)?,
         .Undo => s.editor.undo()?,
         .Redo => s.editor.redo()?,
-        .Stay => {}
+        _ => {}
     }
+    s.look_again()?
     Verdict.Open
+}
+
+/// Steps that only concern the selected annotation. Says if this was one.
+priv fn Selector.obey_object(mut s: Selector, step: overlay.Step, object: overlay.Object) -> bool
+    needs { store.Disk } fails { store.Error } {
+    let slot = object.slot
+    assert slot != core.NONE
+    assert step != overlay.Step.Probe
+    assert object.width > 0u32
+    match step {
+        .Grasp => s.editor.grasp(slot, s.session.knob, s.session.press)?,
+        .Delete => s.editor.delete(slot)?,
+        .Recolour => s.editor.recolour(slot, s.session.look.colour)?,
+        .Resize => s.editor.resize(slot, s.session.wanted_size)?,
+        _ => return false,
+    }
+    s.look_again()?
+    true
+}
+
+/// An edit may have changed or removed the selected annotation.
+priv fn Selector.look_again(mut s: Selector) needs { store.Disk } fails { store.Error } {
+    let .Some(object) = s.session.look.object else { return }
+    let now = s.editor.describe(object.slot)?
+    assert now is .None || !s.size.is_empty()
+    s.session.refresh(now)
+    assert s.session.look.object == now
 }
 
 /// Shortcuts must also work with a layout without Latin letters, so its other groups are tried.

@@ -277,7 +277,7 @@ for args, text in ((["full", "-n", "1"], "only works"), ([], "say what"), (["x"]
                    (["full", "-r", "-p", "a.png"], "not both"), (["full", "--region", "1x0+0+0"],
                    "must look"), (["full", "--region", "5x5+1"], "must look"),
                    (["full", "--region", "123456x5+1+1"], "must look")):
-    run(Server(**two), args, 2, text)
+    run(Server(**two), args, 1, text)
 run(Server(**two), ["screen", "-n", "2", "-r"], 1, "there are 2")
 run(Server(**two), ["full", "--region", "5x5+300+0", "-r"], 1, "outside")
 run(Server(**two), ["full", "-p", f"{work}/a.jpg"], 1, "must end in .png")

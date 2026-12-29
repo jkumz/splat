@@ -291,6 +291,30 @@ def check_bubble():
     end(p, 2)
     print("ok size bubble")
 
+def check_marks():
+    """Handles appear on a click and go away without a trace."""
+    p = start("-g")
+    x.key("a", "control")
+    x.key("d")
+    x.drag((mx + 300, my + 200), (mx + 310, my + 210), (mx + 500, my + 300))
+    x.key("d")
+    x.move(mx + 700, my + 500)
+    x.sync()
+    time.sleep(3.2)
+    before = settled()
+    x.move(mx + 400, my + 250)
+    x.click()
+    x.move(mx + 700, my + 500)
+    chosen = settled()
+    for a, b in ((300, 200), (500, 300)):
+        assert tuple(chosen[my + b, mx + a]) == (30, 111, 232), chosen[my + b, mx + a]
+    assert (chosen != before).any(axis=2).sum() < 400
+    x.key(ESCAPE)
+    equal(settled(), before, "after deselecting")
+    x.key(ESCAPE)
+    end(p, 2)
+    print("ok handles of an annotation")
+
 def check_layouts():
     """Shortcuts work in a Russian layout, and after the layout changes while running."""
     def layout(names):
@@ -327,14 +351,14 @@ def check_painting():
     place = lambda: (rng.randrange(m[0] - 30, m[2] + 30), rng.randrange(m[1] - 30, m[3] + 30))
     x.move((m[0] + m[2]) // 2, (m[1] + m[3]) // 2)
     p = start("-g")
-    wheel = False
+    wheel = seed % 2 == 0
     for n in range(rounds):
         for _ in range(rng.randrange(3, 14)):
             what = rng.randrange(12)
             if what < 5:
                 x.drag(*[place() for _ in range(rng.randrange(2, 7))])
             elif what < 8:
-                x.key(rng.choice("pdasrcmib"))
+                x.key(rng.choice([*"pdasrcmib", 0xFFFF, ESCAPE if wheel else "p"]))
             elif what == 8:
                 x.key("z", "control", *(["shift"] if rng.random() < 0.4 else []))
             elif what == 9:
@@ -378,5 +402,6 @@ if seed == 1:
     check_colour()
     check_bubble()
     check_layouts()
+    check_marks()
 assert np.array_equal(settled(), desktop)
 print("all ok")

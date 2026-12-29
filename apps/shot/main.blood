@@ -1,7 +1,7 @@
 namespace shot
 
 const EXIT_FAILED: u8 = 1u8
-const EXIT_USAGE: u8 = 2u8
+const EXIT_USAGE: u8 = 1u8
 const EXIT_CANCELLED: u8 = 2u8
 /// The area is not on the screen any more.
 const BAD_MATCH: u8 = 8u8

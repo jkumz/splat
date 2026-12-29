@@ -19,7 +19,7 @@ usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
   --region WxH+X+Y keep only this part of the picture
   -h, --help       show this text
 
-Exit status: 0 done, 1 error, 2 cancelled or wrong usage"
+Exit status: 0 done, 1 error, 2 cancelled"
 
 const DELAY_MAX: u64 = 3_600_000u64
 const NUMBER_MAX: u64 = 999_999_999u64
