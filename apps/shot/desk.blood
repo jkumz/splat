@@ -252,7 +252,7 @@ priv fn Desk.send_notice(mut d: Desk, now: u64) {
 
 /// How many bytes the letter at `at` has. 0 if they are no UTF-8, which the bus would answer by
 /// closing the connection.
-priv fn letter_size(b: [u8], at: u64) -> u64 {
+pub fn letter_size(b: [u8], at: u64) -> u64 {
     assert at < b.len
     let first = b[at]
     if first < 128u8 { return if first >= 32u8 && first != 127u8 { 1u64 } else { 0u64 } }

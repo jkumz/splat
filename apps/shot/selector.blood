@@ -36,6 +36,7 @@ pub struct Selector {
     /// What the windows must show again.
     priv damage: core.Damage
     writer: Writer
+    paste: Paste
     priv strip: Vec<u8>
     priv tile: raster.Tile
     /// The look that the windows show, once `damage` is painted.
@@ -109,7 +110,8 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let everything = Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
         raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
-        stay: false, hotkey: .None, tray: false, notices: false, tell: false,
+        stay: false, hotkey: .None, tray: false, notices: false, tell: false, folder: "",
+        sizes: [0u32; 12], colour: .None,
     }
     let (plan, file) = take(mut link, everything)?
     defer { try { std.os.close(move file)? } catch { _ => () } }
@@ -130,6 +132,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let scale = scale_of(dpi)
     let output = o.raw || o.geometry || o.path.len() > 0u64
     let session = overlay.Session.new(scale, area, output, o.hasty)
+    session.prefer(o.sizes, o.colour)
     if o.crop is .Some(r) {
         let box = raster.Rect {
             left: area.left + r.left, top: area.top + r.top,
@@ -146,14 +149,15 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
         link: move link, screen: screen, keys: move keys, session: session,
         editor: overlay.Editor.new(store.Pool.new(FRAMES, key.view_of()), width, height, scale),
         picture: move picture, size: plan.area, damage: move damage,
-        writer: Writer.new(o.font.clone()), strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8),
+        writer: Writer.new(o.font.clone()), paste: Paste.new(),
+        strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8),
         tile: raster.Tile.new(), shown: look,
         held: true, covered: false, started_ns: std.perf.now_ns(), active_ms: 0u64,
         taken_first: 0u64, taken_later: 0u64,
     }
 }
 
-priv fn Selector.now_ms(s: Selector) -> u64 {
+pub fn Selector.now_ms(s: Selector) -> u64 {
     let now = std.perf.now_ns()
     assert now >= s.started_ns
     assert now - s.started_ns < 1u64 << 62u64
@@ -227,7 +231,9 @@ priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
             let _ = s.move_to(m.0, m.1)?
             moved = .None
         }
+        if event is .Other { s.hear_paste()? }
         let verdict = s.handle(event)?
+        s.begin_paste()?
         if verdict != Verdict.Open { return verdict }
     }
     if moved is .Some(m) { let _ = s.move_to(m.0, m.1)? }

@@ -1,0 +1,258 @@
+/// Looks up text values in a settings file. Follows Qt's reader step by step, because Qt writes
+/// the files and users edit them by hand.
+namespace ini
+
+pub const FILE_MAX: u64 = 1_048_576u64
+
+const TAB: u8 = 9u8
+const NEWLINE: u8 = 10u8
+const RETURN: u8 = 13u8
+const SPACE: u8 = 32u8
+const QUOTE: u8 = 34u8
+const COMMA: u8 = 44u8
+const SEMICOLON: u8 = 59u8
+const EQUALS: u8 = 61u8
+const BACKSLASH: u8 = 92u8
+
+/// One line, which a backslash at its end may continue: `from..to`, and where its "=" is.
+@derive(Copy)
+priv struct Line { from: u64, to: u64, equals: Option<u64>, next: u64 }
+
+priv fn is_gap(c: u8) -> bool { c == SPACE || c == TAB }
+
+priv fn is_blank(c: u8) -> bool { is_gap(c) || c == NEWLINE || c == RETURN }
+
+/// Where the next line starts and ends. Comments are skipped.
+priv fn next_line(b: [u8], start: u64) -> Line {
+    assert start <= b.len
+    let from = start
+    let i = start
+    let quoted = false
+    let equals: Option<u64> = .None
+    while i < b.len {
+        let c = b[i]
+        if i == from {
+            if is_blank(c) {
+                from += 1u64
+                i += 1u64
+                continue
+            }
+            if c == SEMICOLON {
+                while i < b.len && b[i] != NEWLINE && b[i] != RETURN { i += 1u64 }
+                from = i
+                continue
+            }
+        }
+        i += 1u64
+        if c == QUOTE { quoted = !quoted }
+        else if c == EQUALS && !quoted && equals is .None { equals = .Some(i - 1u64) }
+        else if c == BACKSLASH && i < b.len {
+            // Whatever follows belongs to this line, also a line's end.
+            let after = b[i]
+            i += 1u64
+            let pair = after == NEWLINE && i < b.len && b[i] == RETURN
+                || after == RETURN && i < b.len && b[i] == NEWLINE
+            if pair { i += 1u64 }
+        } else if c == SEMICOLON && !quoted {
+            // The comment is the next line.
+            return Line { from: from, to: i - 1u64, equals: equals, next: i - 1u64 }
+        } else if (c == NEWLINE || c == RETURN) && !quoted {
+            return Line { from: from, to: i - 1u64, equals: equals, next: i }
+        }
+    }
+    assert from <= i
+    Line { from: from, to: i, equals: equals, next: i }
+}
+
+priv fn trimmed(b: [u8], from: u64, to: u64) -> (u64, u64) {
+    assert from <= to
+    assert to <= b.len
+    let first = from
+    let last = to
+    while first < last && is_blank(b[first]) { first += 1u64 }
+    while last > first && is_blank(b[last - 1u64]) { last -= 1u64 }
+    (first, last)
+}
+
+/// Compares without regard to case.
+priv fn is_same(b: [u8], word: str) -> bool {
+    assert word.len() > 0u64
+    if b.len != word.len() { return false }
+    for i in 0u64..b.len {
+        let low = if b[i] >= 65u8 && b[i] <= 90u8 { b[i] + 32u8 } else { b[i] }
+        if low != word.byte(i) { return false }
+    }
+    true
+}
+
+/// The value of a key in the general part. None if it is missing, a list, or no plain text.
+pub fn find(b: [u8], key: str) -> Option<str> {
+    assert b.len <= FILE_MAX
+    assert key.len() > 0u64
+    let found: Option<str> = .None
+    let at: u64 = 0u64
+    let name = std.bytes.of_str(key)
+    // The byte order mark that some editors write.
+    if b.len >= 3u64 && b[0u64] == 0xEFu8 && b[1u64] == 0xBBu8 && b[2u64] == 0xBFu8 { at = 3u64 }
+    // What stands before the first part's name belongs to the general part.
+    let general = true
+    while at < b.len {
+        let line = next_line(b, at)
+        assert line.next > at
+        at = line.next
+        if line.from >= line.to { continue }
+        if b[line.from] == 91u8 {
+            let end = line.from + 1u64
+            while end < line.to && b[end] != 93u8 { end += 1u64 }
+            let (first, last) = trimmed(b, line.from + 1u64, end)
+            general = is_same(b[first..last], "general")
+            continue
+        }
+        let .Some(equals) = line.equals else { continue }
+        if !general { continue }
+        let (first, last) = trimmed(b, line.from, equals)
+        if !std.bytes.eq(b[first..last], name.view_of()) { continue }
+        // The last one counts.
+        found = value_of(b[equals + 1u64..line.to])
+    }
+    found
+}
+
+priv fn hex(c: u8) -> Option<u32> {
+    if c >= 48u8 && c <= 57u8 { return .Some((c - 48u8).to_u32()) }
+    let low = c | 32u8
+    if low >= 97u8 && low <= 102u8 { .Some((low - 87u8).to_u32()) } else { .None }
+}
+
+/// The letter for `\n` and its like. None if the backslash means nothing here.
+priv fn escaped(c: u8) -> Option<u8> {
+    match c {
+        97u8 => .Some(7u8),
+        98u8 => .Some(8u8),
+        102u8 => .Some(12u8),
+        110u8 => .Some(10u8),
+        114u8 => .Some(13u8),
+        116u8 => .Some(9u8),
+        118u8 => .Some(11u8),
+        34u8 | 63u8 | 39u8 | 92u8 => .Some(c),
+        _ => .None,
+    }
+}
+
+/// Text that grows while it is read, and half of a pair of UTF-16 units.
+priv struct Plain { text: Vec<u8>, half: u32 }
+
+priv fn Plain.add_unit(mut p: Plain, unit: u32) {
+    assert unit < 0x1_0000u32
+    let half = p.half
+    p.half = 0u32
+    if half != 0u32 && unit >= 0xDC00u32 && unit < 0xE000u32 {
+        p.add_point(0x1_0000u32 + ((half - 0xD800u32) << 10u32) + (unit - 0xDC00u32))
+        return
+    }
+    if half != 0u32 { p.add_point(0xFFFDu32) }
+    if unit >= 0xD800u32 && unit < 0xDC00u32 { p.half = unit }
+    else if unit >= 0xDC00u32 && unit < 0xE000u32 { p.add_point(0xFFFDu32) }
+    else { p.add_point(unit) }
+}
+
+priv fn Plain.add_point(mut p: Plain, point: u32) {
+    let coded: [u8; 4] = [0u8; 4]
+    let count = std.bytes.encode_utf8_at(mut coded, 0u64, point) catch { _ => 0u64 }
+    assert count > 0u64
+    assert count <= 4u64
+    for i in 0u64..count { p.text.push(coded[i]) }
+}
+
+priv fn Plain.add_byte(mut p: Plain, c: u8) {
+    if p.half != 0u32 {
+        p.half = 0u32
+        p.add_point(0xFFFDu32)
+    }
+    p.text.push(c)
+    assert p.half == 0u32
+}
+
+/// Undoes quotes and backslashes.
+priv fn value_of(raw: [u8]) -> Option<str> {
+    let i: u64 = 0u64
+    let to = raw.len
+    while i < to && is_gap(raw[i]) { i += 1u64 }
+    let p = Plain { text: std.Vec.with_capacity<u8>(raw.len + 4u64), half: 0u32 }
+    let quoted = false
+    let was_quoted = false
+    // Spaces that were written with a backslash stay, also at the end.
+    let kept: u64 = 0u64
+    while i < to {
+        let c = raw[i]
+        i += 1u64
+        if c == QUOTE {
+            was_quoted = true
+            quoted = !quoted
+            if !quoted { while i < to && is_gap(raw[i]) { i += 1u64 } }
+            continue
+        }
+        // More than one value is a list, which is no text.
+        if c == COMMA && !quoted { return .None }
+        if c != BACKSLASH {
+            p.add_byte(c)
+            continue
+        }
+        if i == to {
+            kept = p.text.len()
+            break
+        }
+        i = p.add_escape(raw, i, to)
+        kept = p.text.len()
+    }
+    if p.half != 0u32 { p.add_point(0xFFFDu32) }
+    let size = p.text.len()
+    if !was_quoted { while size > kept && is_gap(p.text[size - 1u64]) { size -= 1u64 } }
+    assert size <= p.text.len()
+    p.text.truncate(size)
+    let text = std.text.from_utf8(p.text) ?? return .None
+    if !text.starts_with("@") { return .Some(text) }
+    // Qt marks other types this way, and doubles the sign of a text that starts with it.
+    if text.starts_with("@@") { return .Some(text[1u64..text.len()].clone()) }
+    if text.ends_with(")") && is_marked(text) { .None } else { .Some(text) }
+}
+
+priv fn is_marked(text: str) -> bool {
+    assert text.starts_with("@")
+    let kinds: [str; 8] = [
+        "@ByteArray(", "@String(", "@Variant(", "@DateTime(", "@Rect(", "@Size(", "@Point(",
+        "@Invalid()",
+    ]
+    assert kinds.len == 8u64
+    for i in 0u64..8u64 { if text.starts_with(kinds[i]) { return true } }
+    false
+}
+
+/// Reads what follows a backslash at `at`, and gives where it ends.
+priv fn Plain.add_escape(mut p: Plain, raw: [u8], at: u64, to: u64) -> u64 {
+    assert at < to
+    assert to <= raw.len
+    let c = raw[at]
+    let i = at + 1u64
+    if escaped(c) is .Some(letter) {
+        p.add_byte(letter)
+        return i
+    }
+    let base: u32 = if c == 120u8 { 16u32 } else { 8u32 }
+    if base == 8u32 {
+        if c >= 48u8 && c <= 55u8 { i = at }
+        else if c == NEWLINE || c == RETURN {
+            let other = if c == NEWLINE { RETURN } else { NEWLINE }
+            return if i < to && raw[i] == other { i + 1u64 } else { i }
+        } else { return i }
+    } else if i == to || hex(raw[i]) is .None { return i }
+    let unit: u32 = 0u32
+    while i < to {
+        let .Some(digit) = hex(raw[i]) else { break }
+        if digit >= base { break }
+        unit = (unit * base + digit) & 0xFFFFu32
+        i += 1u64
+    }
+    p.add_unit(unit)
+    i
+}

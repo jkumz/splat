@@ -1,0 +1,6 @@
+/// Prints values from a settings file, for the comparison with Qt.
+Package {
+    name: "ini_check"
+    entry: "ini_check.main"
+    deps: [Dep { name: "ini", caps: [] }]
+}

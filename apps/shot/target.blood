@@ -7,7 +7,7 @@ pub enum TargetError { Suffix, Open(i32), Taken }
 
 pub struct Target { pub file: std.os.Fd, pub path: str }
 
-priv fn is_folder(path: str) -> bool needs { std.os.Libc } {
+pub fn is_folder(path: str) -> bool needs { std.os.Libc } {
     assert path.len() > 0u64
     // Only a folder contains ".", so this fails for a file.
     let inside = "${path}/."

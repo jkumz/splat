@@ -1,5 +1,6 @@
 """Typing texts in the selector. Usage: writing_test.py SHOT REPLAY TYPE_CHECK WORK PIL_PATH
 [SEED ROUNDS]. Needs DISPLAY.
+Check names in ONLY and the paths of xclip and xsel in XCLIP and XSEL choose what is run.
 
 The expected picture is what `replay` paints for the text that a plain string model holds, in the
 stored form that `type_check` makes, which text_test.py compares with HarfBuzz."""
@@ -344,6 +345,122 @@ def check_without():
     equal(finish(p, out), wanted(f"add line 3 {RED} 200 200 300 260"), "no HarfBuzz")
     print("ok without HarfBuzz")
 
+def pasted(mode, data, before="a", after="z", waits=0.5, end="z",
+           times=1):
+    """Types, pastes, types again. Gives what the picture shows."""
+    with open(f"{work}/clip", "wb") as f:
+        f.write(data)
+    if mode in ("xclip", "xsel"):
+        words = [os.environ[mode.upper()], *(["-selection", "clipboard"] if mode == "xclip" else
+                                             ["-n", "-b", "-i"])]
+        owner = subprocess.Popen([*words] + (["-quiet"] if mode == "xclip" else []),
+                                 stdin=open(f"{work}/clip"), stderr=subprocess.DEVNULL)
+        time.sleep(0.3)
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        owner = subprocess.Popen([sys.executable, f"{here}/paste_owner.py", mode, f"{work}/clip"],
+                                 stdout=subprocess.PIPE, text=True)
+        assert owner.stdout.readline() == "ready\n"
+    try:
+        p = start(out)
+        x.key("t")
+        click(AT)
+        write(before + end)
+        for _ in end:
+            x.key(LEFT)
+        for _ in range(times):
+            x.key("v", "control")
+            time.sleep(waits)
+        write(after)
+        time.sleep(0.1)
+        return finish(p, out)
+    finally:
+        owner.kill()
+        owner.wait()
+
+def check_paste():
+    text = "Grüße, 1 < 2\n\u0e01\u0e33 €\nend"
+    for mode in ("xclip", "xsel", "qt", "pieces"):
+        equal(pasted(mode, text.encode()), wanted(stored("a" + text + "zz", AT)), mode)
+    equal(pasted("latin", b"caf\xe9 \xa3"), wanted(stored("acafé £zz", AT)), "Latin-1")
+    equal(pasted("xclip", b"ha", times=3), wanted(stored("ahahahazz", AT)), "three times")
+    for mode in ("refuse", "silent"):
+        equal(pasted(mode, b"no"), wanted(stored("azz", AT)), mode)
+    equal(pasted("xclip", b""), wanted(stored("azz", AT)), "nothing")
+    # Line ends of all kinds, tabs, signs without a picture, and bytes that are no text.
+    odd = b"1\r\n2\r3\n\n4\x005\x1b[6\t7\xe2\x80\xa88\xc2\x859\xff!\xe2\x82"
+    clean = "1\n2\n3\n\n45[6    7\n89\ufffd!\ufffd"
+    equal(pasted("pieces", odd), wanted(stored("a" + clean + "\ufffdzz", AT)), "odd text")
+    print("ok pasting from xclip, xsel, Qt and raw owners")
+
+def check_paste_long():
+    """A text holds 4,096 bytes. What is too much is left out, and nothing hangs."""
+    line = "0123456789 abcdef\n"
+    fits = (line * 300)[:4096 - 2]
+    data = (line * 60_000).encode()
+    for mode in ("xclip", "pieces", "endless"):
+        got = pasted(mode, data if mode == "xclip" else data[:9000], waits=1.0)
+        equal(got, wanted(stored("a" + fits + "z", AT)), "long from " + mode)
+    # A letter of three bytes that would go beyond the end.
+    data = "x" * 4093 + "€€"
+    equal(pasted("pieces", data.encode(), after=""), wanted(stored("a" + "x" * 4093 + "z", AT)),
+          "cut before a letter")
+    # Here the sign for a broken letter would fit, but nothing was broken.
+    data = (("i" * 199 + "\n") * 21)[:4093]
+    got = pasted("pieces", (data + "\U0001f600").encode(), "", "", end="")
+    equal(got, wanted(stored(data, AT)),
+          "cut in a letter")
+    print("ok long pastes")
+
+def check_settings():
+    """Colour, sizes, folder and font from stock's settings file."""
+    home = f"{work}/home"
+    folder = f"{home}/My shots, all"
+    os.makedirs(f"{home}/.config/flameshot", exist_ok=True)
+    os.makedirs(folder, exist_ok=True)
+    def use(text):
+        with open(f"{home}/.config/flameshot/flameshot.ini", "w") as f:
+            f.write(text)
+    def draw(*more):
+        env = {**os.environ, "HOME": home}
+        env.pop("XDG_CONFIG_HOME", None)
+        p = subprocess.Popen([shot, "gui", *more], stdout=subprocess.PIPE, env=env)
+        wait_for(lambda: not x.grab(), "the selector never took the input")
+        x.key("d")
+        x.drag((200, 200), (210, 210), (300, 260))
+        x.key("t")
+        click(AT)
+        write("word")
+        x.key(ESCAPE)
+        x.key("a", "control")
+        if more:
+            x.key(ENTER)
+        else:
+            x.key("s", "control")
+        said = p.communicate(timeout=10)[0].decode().strip()
+        return os.path.dirname(said), np.asarray(Image.open(said).convert("RGB"))
+    blue = "18 52 171 255"
+    use("[General]\ndrawColor=#1234ab\ndrawThickness=9\ndrawFontSize=12\n"
+        f"savePath=\"{folder}\"\nuiColor=#740096\n\n[Shortcuts]\nTYPE_COPY=\n")
+    where, got = draw()
+    assert where == folder, where
+    equal(got, wanted(f"add line 9 {blue} 200 200 300 260", stored("word", AT, 12, blue)), "ini")
+    # The command line goes first, and nonsense is ignored.
+    where, _ = draw("-p", home)
+    assert where == home, where
+    use("[General]\ndrawColor=#12\ndrawThickness=0\ndrawFontSize=big\nsavePath=/nowhere\n")
+    where, got = draw()
+    assert where == home, where
+    equal(got, wanted(f"add line 3 {RED} 200 200 300 260", stored("word", AT)), "bad ini")
+    use("[General]\ndrawThickness=4000\n")
+    equal(draw()[1], wanted(f"add line 50 {RED} 200 200 300 260", stored("word", AT)), "wide")
+    print("ok settings")
+
+only = os.environ.get("ONLY")
+if only:
+    for name in only.split():
+        globals()["check_" + name]()
+    sys.exit()
 if seed == 1:
     check_plain()
     check_lines()

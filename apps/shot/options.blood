@@ -56,6 +56,11 @@ pub struct Options {
     pub notices: bool
     /// Started by the resident, which shows the messages.
     pub tell: bool
+    /// From the settings file: where to save, the sizes of the tools (0 keeps the usual one) and
+    /// the colour to draw with.
+    pub folder: str
+    pub sizes: [u32; 12]
+    pub colour: Option<raster.Colour>
 }
 
 /// Why the command line was refused, in words for the user.
@@ -146,6 +151,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         help: false, font: "", copy: false,
         hold: false, stay: false, hotkey: .None,
         tray: true, notices: true, tell: false,
+        folder: "", sizes: [0u32; 12], colour: .None,
     }
     if args.len() == 0u64 || args[0u64].starts_with("--") && args[0u64] != "--help" {
         parse_resident(args, mut o)?

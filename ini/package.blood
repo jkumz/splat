@@ -1,0 +1,6 @@
+/// Reads settings files in the form that Qt writes.
+Package {
+    name: "ini"
+    caps: []
+    deps: []
+}

@@ -2,5 +2,6 @@
 Workspace {
     toolchain: "0.0.26"
     members: ["png", "raster", "store", "core", "outline", "typeset", "overlay", "x11", "host", "clip", "bus",
+        "ini",
         "apps/*"]
 }

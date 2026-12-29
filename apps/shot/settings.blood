@@ -1,0 +1,68 @@
+/// The few keys of stock Flameshot's settings file that mean something here. The file is only
+/// read, never written. What the command line says goes first.
+namespace shot
+
+/// Which tools share each size, by their place on the bar. Place 11 is no tool at all.
+const THICKNESS: u32 = 0b1100_0010_1111u32
+const RECTANGLE: u32 = 1u32 << 4u32
+const MARKER: u32 = 1u32 << 6u32
+const FONT: u32 = 1u32 << 7u32
+const COUNTER: u32 = 1u32 << 8u32
+const PIXELATE: u32 = 1u32 << 9u32
+
+/// Fills in what the command line left open. Values that make no sense are ignored, as stock
+/// falls back to its defaults for them.
+pub fn read_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    assert !o.hold
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${home}/.config"
+    let path = "${config}/flameshot/flameshot.ini"
+    let data = std.sys.Fs.read_regular_bounded(path, ini.FILE_MAX) catch { _ => return }
+    let b = data.view_of()
+    assert b.len <= ini.FILE_MAX
+    if ini.find(b, "savePath") is .Some(folder) {
+        if folder.starts_with("/") && is_folder(folder) { o.folder = folder }
+    }
+    if ini.find(b, "fontFamily") is .Some(font) {
+        if o.gui && o.font.len() == 0u64 && font.len() < 256u64 { o.font = font }
+    }
+    if ini.find(b, "showDesktopNotification") == .Some("false") { o.notices = false }
+    if ini.find(b, "disabledTrayIcon") == .Some("true") { o.tray = false }
+    if ini.find(b, "drawColor") is .Some(name) { o.colour = colour_of(name) }
+    set_sizes(mut o, THICKNESS, ini.find(b, "drawThickness"))
+    set_sizes(mut o, RECTANGLE, ini.find(b, "drawRectangleSize"))
+    set_sizes(mut o, MARKER, ini.find(b, "drawMarkerSize"))
+    set_sizes(mut o, FONT, ini.find(b, "drawFontSize"))
+    set_sizes(mut o, COUNTER, ini.find(b, "drawCircleCounterSize"))
+    set_sizes(mut o, PIXELATE, ini.find(b, "drawPixelateSize"))
+}
+
+priv fn set_sizes(mut o: Options, tools: u32, text: Option<str>) {
+    assert tools > 0u32
+    assert tools < 1u32 << 12u32
+    let .Some(digits) = text else { return }
+    let size = std.text.parse_u64(digits) catch { _ => return }
+    if size == 0u64 || size > 0x7FFF_FFFFu64 { return }
+    for i in 0u32..12u32 {
+        if ((tools >> i) & 1u32) == 1u32 { o.sizes[i.to_u64()] = size.to_u32() }
+    }
+}
+
+/// Reads `#rrggbb`, which stock writes. The transparency in `#rrggbbaa` is ignored: colours here
+/// are solid.
+priv fn colour_of(name: str) -> Option<raster.Colour> {
+    if name.len() != 7u64 && name.len() != 9u64 || !name.starts_with("#") { return .None }
+    let parts: [u8; 4] = [0u8; 4]
+    for i in 1u64..name.len() {
+        let c = name.byte(i)
+        let low = c | 32u8
+        let digit = if c >= 48u8 && c <= 57u8 { c - 48u8 }
+            else if low >= 97u8 && low <= 102u8 { low - 87u8 } else { return .None }
+        let at = (i - 1u64) / 2u64
+        parts[at] = parts[at] << 4u8 | digit
+    }
+    assert parts.len == 4u64
+    .Some(raster.Colour {
+        red: parts[0u64], green: parts[1u64], blue: parts[2u64], alpha: 255u8,
+    })
+}

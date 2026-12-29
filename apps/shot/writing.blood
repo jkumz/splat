@@ -80,6 +80,7 @@ pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step) -> bool
             s.writer.typing.point(x, y, s.writer.typesetter)
             s.writer.stale = true
         }
+        .Paste => s.paste.ask(),
         _ => return false,
     }
     true
@@ -213,4 +214,15 @@ pub fn Selector.end_writing(mut s: Selector)
     }
     let empty = s.writer.typing.text().len == 0u64
     s.editor.end_writing(empty, s.writer.touched)?
+}
+
+/// Adds a character that was not typed. Says if there was room.
+pub fn Writer.add(mut w: Writer, point: u32) -> bool {
+    assert w.open
+    assert point == 10u32 || point >= 32u32
+    let added = w.typing.insert(point)
+    w.pending = 0u32
+    w.touched = w.touched || added
+    w.stale = w.stale || added
+    added
 }

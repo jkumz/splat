@@ -70,6 +70,8 @@ pub enum Step {
     Type { key: Key, point: u32 }
     /// Put the caret at `press`.
     Point
+    /// Add what is on the clipboard at the caret.
+    Paste
 }
 
 @derive(Copy, Eq)
@@ -213,6 +215,17 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
         s.button_count += 1u64
     }
     s
+}
+
+/// Uses the user's own settings. A size of 0 keeps the usual one.
+pub fn Session.prefer(mut s: Session, sizes: [u32], colour: Option<raster.Colour>) {
+    assert sizes.len == s.sizes.len
+    assert s.drag is .None
+    for i in 0u64..sizes.len {
+        if sizes[i] > 0u32 { s.sizes[i] = std.num.min(sizes[i], SIZE_MAX) }
+    }
+    s.look.size = s.sizes[s.size_index()]
+    if colour is .Some(c) { s.look.colour = c }
 }
 
 /// Shows a selection from the command line.
@@ -480,7 +493,7 @@ priv fn Session.on_typed(mut s: Session, key: Key, point: u32, control: bool) ->
             s.stop_typing()
             return s.on_key(key, true, false)
         }
-        return Step.Stay
+        return if key == Key.Letter(118u8) { Step.Paste } else { Step.Stay }
     }
     Step.Type { key: key, point: point }
 }
