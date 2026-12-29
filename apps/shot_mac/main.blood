@@ -28,7 +28,7 @@ priv fn shoot(number: u32, o: Options) -> str
     let size = Size { width: surface.width, height: surface.height }
     let profile = mac.profile_of(number)?
     let from = surface.lock()?
-    provide { Frozen(from, surface.stride, surface.width, surface.height) } {
+    provide { Frozen(row_of(surface, from)) } {
         provide { Whole } {
             let note = Note {
                 left: 0u64, top: 0u64, display: number, display_width: size.width,
@@ -41,28 +41,66 @@ priv fn shoot(number: u32, o: Options) -> str
     }
 }
 
-/// Lets the user select and draw on the display under the pointer. Gives what to print.
-priv fn draw(number: u32, o: Options) -> str
-    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+/// The pictures of all displays, the one under the pointer first. That one must work. Another one
+/// that does not is left as it is, without a window.
+struct Shots { surfaces: Vec<mac.Surface>, numbers: [u32; 16] }
+
+priv fn shoot_all() -> Shots needs { mac.System, mac.Shots, mac.Blocks } fails { mac.Error } {
+    let all = mac.displays()?
+    defer { all.drop() }
+    let first = all.under_pointer()?
+    let shots = Shots {
+        surfaces: std.Vec.with_capacity<mac.Surface>(mac.DISPLAYS_MAX), numbers: [0u32; 16],
+    }
+    for k in 0u64..all.count {
+        // The first display changes places with the one under the pointer.
+        let i = if k == 0u64 { first } else if k == first { 0u64 } else { k }
+        shots.numbers[shots.surfaces.len()] = all.number(i)
+        if k == 0u64 {
+            shots.surfaces.push(all.capture(i)?)
+            continue
+        }
+        if try_capture(all, i) is .Some(surface) { shots.surfaces.push(move surface) }
+    }
+    assert shots.surfaces.len() > 0u64
+    assert shots.surfaces.len() <= all.count
+    shots
+}
+
+priv fn try_capture(all: mac.Displays, i: u64) -> Option<mac.Surface>
+    needs { mac.System, mac.Shots, mac.Blocks } {
+    assert i < all.count
+    let surface = all.capture(i) catch { _ => return .None }
+    assert surface.width > 0u64
+    .Some(move surface)
+}
+
+/// Lets the user select and draw on any display. Gives what to print.
+priv fn draw(o: Options) -> str
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
         mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
     assert o.gui
-    let surface = mac.capture(number, 1i64)?
-    defer { surface.drop() }
-    let profile = mac.profile_of(number)?
-    let from = surface.lock()?
+    let shots = shoot_all()?
+    let app = mac.App.start()?
+    let wall = mac.Wall.new()
+    let row = Row.new()
+    // Which picture each display of the row is.
+    let names: [u32; 16] = [0u32; 16]
+    for i in 0u64..shots.surfaces.len() {
+        if !wall.add(app, shots.numbers[i], shots.surfaces[i])? { continue }
+        names[row.shelf.count] = shots.numbers[i]
+        row.add(wall.shelf, shots.surfaces[i].lock()?, shots.surfaces[i].stride)
+    }
+    assert row.shelf.count > 0u64
     let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
     defer { try { std.os.close(move scratch)? } catch { _ => () } }
     let key = std.sys.Random.bytes(store.KEY_SIZE)?
-    let ends = has_wish(o) || o.pin
-    provide {
-        Frozen(from, surface.stride, surface.width, surface.height),
-        store.Disk.File(scratch.borrow().raw_fd()),
-    } {
-        let f = open_front(number, surface, ends, key.view_of())?
+    provide { Frozen(row), store.Disk.File(scratch.borrow().raw_fd()) } {
+        let f = open_front(move wall, app, has_wish(o) || o.pin, key.view_of())?
         let verdict = f.run()?
         assert verdict != select.Verdict.Open
         let _ = mac.System.alarm(ALARM_SECONDS)
@@ -71,35 +109,47 @@ priv fn draw(number: u32, o: Options) -> str
             f.trace.say()
         }
         if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
-        let area = f.inner.result()
-        let size = Size {
-            width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
-        }
-        let to_pin = verdict == select.Verdict.Pin || verdict == select.Verdict.Accept && o.pin
-        let pinned = to_pin && pin_part(f.inner, area, number, surface.width)
-        if pinned && !has_wish(o) { return "" }
-        // A picture that could not be pinned must not be lost.
-        let save = verdict == select.Verdict.Save || to_pin && !pinned
-        let wish = wish_of(o, save, verdict == select.Verdict.Copy)
-        let path = provide { Edited(f.inner, area.left.to_u64(), area.top.to_u64()) } {
-            hand_out(size, profile, wish, o)?
-        }
-        if !o.geometry { return path }
-        if path.len() > 0u64 { "${f.inner.geometry()}\n${path}" } else { f.inner.geometry() }
+        deliver(f, row.shelf.stands[f.chosen()], names[f.chosen()], verdict, o)?
     }
 }
 
-priv fn pin_part(s: select.Selector, area: raster.Rect, display: u32, display_width: u64) -> bool
+/// Hands out the selected part of display `number`, which stands at `stand`.
+priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict, o: Options)
+    -> str
+    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
+    assert number != 0u32
+    let area = f.inner.result()
+    assert area.meet(area_of(stand)) == area
+    let size = Size {
+        width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
+    }
+    let to_pin = verdict == select.Verdict.Pin || verdict == select.Verdict.Accept && o.pin
+    let pinned = to_pin && pin_part(f.inner, area, stand, number)
+    if pinned && !has_wish(o) { return "" }
+    // A picture that could not be pinned must not be lost.
+    let save = verdict == select.Verdict.Save || to_pin && !pinned
+    let wish = wish_of(o, save, verdict == select.Verdict.Copy)
+    let path = provide { Edited(f.inner, area.left.to_u64(), area.top.to_u64()) } {
+        hand_out(size, mac.profile_of(number)?, wish, o)?
+    }
+    if !o.geometry { return path }
+    if path.len() > 0u64 { "${f.inner.geometry()}\n${path}" } else { f.inner.geometry() }
+}
+
+priv fn pin_part(s: select.Selector, area: raster.Rect, stand: mac.Stand, display: u32) -> bool
     needs { core.Original, mac.System, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys,
         std.sys.Env, std.sys.Random } {
     let note = Note {
-        left: area.left.to_u64(), top: area.top.to_u64(), size: pin.Size {
+        left: (area.left - stand.left).to_u64(), top: (area.top - stand.top).to_u64(),
+        size: pin.Size {
             width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
         },
-        display: display, display_width: display_width,
+        display: display, display_width: stand.width.to_u64(),
     }
-    assert note.size.width <= display_width
-    provide { Edited(s, note.left, note.top) } { pin_it(note) }
+    assert note.size.width <= note.display_width
+    provide { Edited(s, area.left.to_u64(), area.top.to_u64()) } { pin_it(note) }
 }
 
 priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
@@ -109,7 +159,7 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 }
 
 priv fn run(o: Options)
-    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
         mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
@@ -120,14 +170,20 @@ priv fn run(o: Options)
     // A refused capture can show only the wallpaper, so this comes before each one.
     if !mac.may_capture()? && !mac.ask_to_capture()? { fail Failure.Permission }
     let _ = mac.System.alarm(ALARM_SECONDS)
+    if o.gui {
+        say(draw(o)?)
+        return
+    }
     let numbers: [u32; 16] = [0u32; 16]
     let (first, end) = choose_displays(o, mut numbers)?
     assert first < end
-    for i in first..end {
-        let words = if o.gui { draw(numbers[i], o)? } else { shoot(numbers[i], o)? }
-        // The picture is safe, whoever has closed our output.
-        if words.len() > 0u64 { std.sys.Stdio.write_out("${words}\n") catch { _ => () } }
-    }
+    for i in first..end { say(shoot(numbers[i], o)?) }
+}
+
+/// The picture is safe, whoever has closed our output.
+priv fn say(words: str) needs { std.sys.Stdio } {
+    assert words.len() < 65_536u64
+    if words.len() > 0u64 { std.sys.Stdio.write_out("${words}\n") catch { _ => () } }
 }
 
 /// Which displays to take, as a range of `numbers`.

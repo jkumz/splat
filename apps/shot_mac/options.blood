@@ -14,7 +14,7 @@ usage: shot        [--hotkey KEY]
                    taken by their place on a US keyboard
   login            start like that at every login, or no more with --off. Only from
                    inside Shot.app, which install.sh makes
-  gui              select on the display under the pointer, draw, then copy, save or pin
+  gui              select on any display, draw, then copy, save or pin
   full             every display, each in a file of its own
   screen           one display, by default the one under the pointer
   -n, --number N   which display, counted from 0

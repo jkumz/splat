@@ -244,6 +244,9 @@ def test_menu():
     r.call(*MENU, "Event", V("(isvu)", (1, "clicked", V("i", 0), 7)))
     until(r.child)
     assert time.time() - sent > 0.14, "the menu was still on the screen"
+    held = [os.readlink(f"/proc/{r.children()[0]}/fd/{n}") for n in os.listdir(f"/proc/{r.children()[0]}/fd")]
+    # The selector has the lock file open for its own seat.
+    assert sum(".lock" in name for name in held) <= 1, ("the resident's lock was handed down", held)
     assert r.child() == "gui --tell"
     r.cancel()
     for start in (lambda: r.call(*ITEM, "Activate", V("(ii)", (3, 4))),

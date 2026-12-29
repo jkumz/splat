@@ -59,6 +59,14 @@ pub fn History.new(move pool: store.Pool, width: u64, height: u64, scale: f64) -
 }
 
 pub fn History.scale(h: History) -> f64 { h.scale }
+
+/// Lengths that were stored already would mean something else.
+pub fn History.rescale(mut h: History, scale: f64) {
+    assert scale > 0.0
+    assert h.slots() == 0u64
+    h.scale = scale
+}
+
 pub fn History.slots(h: History) -> u64 { h.pool.length(STREAM_SLOTS) / SLOT_SIZE }
 priv fn History.commands(h: History) -> u64 { h.pool.length(STREAM_COMMANDS) / COMMAND_SIZE }
 pub fn History.can_undo(h: History) -> bool { h.applied > 0u64 }

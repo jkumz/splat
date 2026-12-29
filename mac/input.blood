@@ -33,7 +33,7 @@ pub shareable extern service Hands {
 @derive(Copy, Eq)
 pub enum Shape { Arrow, Cross, Hand, Across, Along }
 
-/// Places are pixels from the top left of the window.
+/// Places are pixels of the shelf.
 @derive(Copy)
 pub enum Event {
     Press { button: u8, x: i64, y: i64, time_ms: u32, flags: u64 }
@@ -55,34 +55,36 @@ pub struct Input {
     /// The part of a wheel step that has not been reported yet.
     priv rest: f64
     priv composer: Composer
+    /// The display on which a button went down, until all are up.
+    priv held: Option<u64>
 }
 
-pub fn Input.new() -> Input { Input { rest: 0.0, composer: Composer.new() } }
+pub fn Input.new() -> Input { Input { rest: 0.0, composer: Composer.new(), held: .None } }
 
 /// The next event, or nothing after `wait_ms`.
-pub fn App.next(a: App, c: Cover, mut i: Input, wait_ms: u64) -> Option<Event>
-    needs { System, Shots, Kit, Hands, Layout } fails { Error } {
+pub fn App.next(a: App, w: Wall, mut i: Input, wait_ms: u64) -> Option<Event>
+    needs { System, Shots, Kit, Hands, Panes, Layout } fails { Error } {
     assert wait_ms <= 60_000u64
     let pool = Kit.push()
     defer Kit.pop(pool)
     let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
     let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
-    let event = i.read(c, e)?
+    let event = i.read(w, e)?
     // Ours are handled here. AppKit gets the rest, such as changes of the screen.
     if event is .Other { Kit.send_event(a.app, e) }
     assert pool != 0u64
     .Some(event)
 }
 
-priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event
-    needs { System, Shots, Hands, Layout } fails { Error } {
+priv fn Input.read(mut i: Input, w: Wall, e: Object) -> Event
+    needs { System, Shots, Kit, Hands, Panes, Layout } fails { Error } {
     let kind = Hands.kind(e)
     let flags = Hands.flags(e)
-    assert c.width > 0u64
+    assert w.shelf.count > 0u64
     if kind == 10u64 { return i.key_event(e, flags)? }
     let mouse = kind >= 1u64 && kind <= 7u64 || kind == 22u64 || kind >= 25u64 && kind <= 27u64
     if !mouse { return Event.Other }
-    let (x, y) = c.pixel_at(Hands.place(e))
+    let (x, y) = i.pixel_of(w, e, kind)
     let time_ms = ((Hands.seconds(e) * 1_000.0).to_u64() & 0xFFFF_FFFFu64).to_u32()
     match kind {
         1u64 => Event.Press { button: 1u8, x: x, y: y, time_ms: time_ms, flags: flags },
@@ -96,6 +98,25 @@ priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event
         },
         _ => Event.Motion { x: x, y: y, flags: flags },
     }
+}
+
+/// Where an event happened, as a pixel of the shelf. While a button is held it stays on the display
+/// where that began. macOS may tell a movement on one display to the window on another.
+priv fn Input.pixel_of(mut i: Input, w: Wall, e: Object, kind: u64) -> (i64, i64)
+    needs { Kit, Hands, Panes } {
+    assert kind > 0u64
+    let at = Hands.place(e)
+    // Without a window the place is already the desktop's.
+    if Panes.window_of(e) is .Some(window) {
+        let from = Kit.frame(window)
+        at.x += from.x
+        at.y += from.y
+    }
+    let on = i.held ?? w.shelf.nearest(at)
+    assert on < w.shelf.count
+    if kind == 1u64 || kind == 3u64 || kind == 25u64 { i.held = .Some(on) }
+    if kind == 2u64 || kind == 4u64 || kind == 26u64 { i.held = .None }
+    w.shelf.pixel(on, at)
 }
 
 /// Turns the wheel's movement into whole steps, a few at a time.
@@ -112,19 +133,6 @@ pub fn Input.steps(mut i: Input, e: Object) -> i64 needs { Hands } {
     assert i.rest.abs() < 1.0
     let most = STEPS_MAX.to_f64()
     std.num.max(std.num.min(whole, most), -most).to_i64()
-}
-
-/// Points from the bottom left to pixels from the top left, kept inside the window.
-priv fn Cover.pixel_at(c: Cover, p: Point) -> (i64, i64) {
-    let x = (p.x * c.scale).floor()
-    let y = (c.height.to_f64() - p.y * c.scale).floor()
-    let right = (c.width - 1u64).to_f64()
-    let bottom = (c.height - 1u64).to_f64()
-    let left = std.num.max(std.num.min(x, right), 0.0).to_i64()
-    let top = std.num.max(std.num.min(y, bottom), 0.0).to_i64()
-    assert left >= 0i64 && left < c.width.to_i64()
-    assert top >= 0i64 && top < c.height.to_i64()
-    (left, top)
 }
 
 /// The first character of some units and the number of its units, or 0.

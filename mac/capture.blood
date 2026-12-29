@@ -169,13 +169,28 @@ priv fn pixels(points: f64, scale: f32) -> u64 fails { Error } {
     whole
 }
 
-/// Takes the picture through ScreenCaptureKit. The caller has checked the permission.
+/// Takes the picture of one display. The caller has checked the permission.
 pub fn capture(number: u32, depth: i64) -> Surface needs { System, Shots, Blocks }
+    fails { Error } {
+    assert number != 0u32
+    let display = display_named(number)?
+    defer Shots.drop(display)
+    capture_display(display, depth)?
+}
+
+/// The same for a display of a list, which saves asking for the list again.
+pub fn Displays.capture(d: Displays, i: u64) -> Surface needs { System, Shots, Blocks }
+    fails { Error } {
+    assert i < d.count
+    assert d.count <= DISPLAYS_MAX
+    capture_display(Shots.item(Shots.displays(d.content), i), 1i64)?
+}
+
+/// Goes through ScreenCaptureKit.
+priv fn capture_display(display: Object, depth: i64) -> Surface needs { System, Shots, Blocks }
     fails { Error } {
     assert depth >= 1i64
     assert depth <= 8i64
-    let display = display_named(number)?
-    defer Shots.drop(display)
     let none = Shots.no_items(class(c"NSArray")?)
     let filter = Shots.init_filter(Shots.alloc(class(c"SCContentFilter")?), display, none)
     defer Shots.drop(filter)

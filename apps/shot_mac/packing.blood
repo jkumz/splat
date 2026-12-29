@@ -39,7 +39,7 @@ priv fn seal_surface(size: pin.Size, from: mac.Surface, key: [u8], file: i32)
     assert from.height == size.height
     let at = from.lock()?
     let full = false
-    provide { Frozen(at, from.stride, from.width, from.height), store.Disk.File(file) } {
+    provide { Frozen(row_of(from, at)), store.Disk.File(file) } {
         provide { Whole } { seal(size, key) catch { _ => { full = true } } }
     }
     from.unlock()?

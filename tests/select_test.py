@@ -69,12 +69,14 @@ def session(rng, monitors, real):
     return lines + ["k 257 0"]
 
 
-def play(name, lines, monitors, picture):
+def play(name, lines, monitors, picture, scales=()):
     """Plays a session over both kinds of picture. Gives the decision and the kept pixels."""
     height, width = picture.shape[:2]
     base = f"{WORK}/{name}"
     with open(f"{base}.session", "w") as f:
-        f.write("\n".join(["n %d %d %d %d" % m for m in monitors] + lines) + "\n")
+        first = ["n %d %d %d %d" % m for m in monitors]
+        first += ["s %d %d" % s for s in enumerate(scales)]
+        f.write("\n".join(first + lines) + "\n")
     padded = np.full((height, width * 4 + 192), 0x55, np.uint8)
     bgrx = padded[:, :width * 4].reshape(height, width, 4)
     bgrx[:, :, :3] = picture[:, :, ::-1]
@@ -111,6 +113,34 @@ def bare():
     said = play("bare", lines, [(0, 0, 1400, 900)], picture)[0].split()
     assert said[0] == "accept" and said[1] == "1201x601+100+100", said
     assert int(said[-1].removeprefix("kept=")) < 1201 * 601 // 8, said
+
+
+def beside(seed):
+    """A monitor next to one of another scale gives what it gives alone."""
+    rng = random.Random(seed)
+    width, height, scale = rng.randrange(700, 1200), rng.randrange(500, 800), rng.choice([150, 200])
+    other = rng.randrange(320, 700)
+    left = (other + 63) // 64 * 64
+    small = np.random.default_rng(seed).integers(0, 256, (150, 260, 3), np.uint8)
+    large = np.repeat(np.repeat(small, 8, 0), 8, 1)[:max(height, 600), :left + width].copy()
+    lines = session(rng, [(0, 0, width, height)], False)
+    alone_ = play(f"a{seed}", lines, [(0, 0, width, height)], large[:height, left:].copy(), [scale])
+
+    def moved(line):
+        what, *n = line.split()
+        at = {"m": 0, "p": 1, "r": 1}.get(what)
+        if at is not None:
+            n[at] = str(int(n[at]) + left)
+        return " ".join([what, *n])
+
+    next_ = play(f"b{seed}", [*map(moved, lines)], [(0, 0, other, 600),
+                 (left, 0, left + width, height)], large, [rng.choice([100, 300]), scale])
+    said = [[w for i, w in enumerate(a[0].split()) if i != 2 and not w.startswith("parts")]
+            for a in (alone_, next_)]
+    assert said[0] == said[1], (seed, said)
+    one, two = (np.frombuffer(a[1], np.uint8).astype(int) for a in (alone_, next_))
+    # Curves at another place round another way now and then: one pixel in 200 sessions so far.
+    assert abs(one - two).max(initial=0) <= 1 and (one != two).sum() < 10, (seed, "another picture")
 
 
 def on_server(x, seed):
@@ -163,4 +193,5 @@ else:
     bare()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         ends = list(pool.map(alone, range(1, SEEDS + 1)))
+        list(pool.map(beside, range(1, SEEDS + 1)))
     print("ok", SEEDS, "sessions,", {e: ends.count(e) for e in sorted(set(ends))})

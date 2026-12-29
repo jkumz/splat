@@ -211,8 +211,36 @@ def test_stuck():
     guest.connect("\0" + socket_named(r.p.pid)[1:])
     full(73)
     assert width(paste()) == 73 and not holders()
+    board.sync()
+    for n in range(5):
+        ours, theirs = os.pipe()
+        board.request(theirs); os.close(theirs); board.sync()
+        time.sleep(0.02); os.close(ours); time.sleep(0.02)
+    assert width(paste()) == 73, "a reader that went away ended the resident"
     r.end()
     end_holders()
+    # A reader that stopped keeps it busy after it passed the clipboard on. Only the holder may
+    # still listen then, or one of them misses what the other one read.
+    for n in range(rounds):
+        r = Resident()
+        # Large enough that it does not fit into a pipe.
+        link = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        link.connect("\0" + socket_named(r.p.pid)[1:])
+        assert base.sealed.offer(link, picture(300_000)) == b"Y"
+        link.close()
+        ours, theirs = os.pipe()
+        board.sync(); fcntl.fcntl(ours, 1031, 4096)
+        board.request(theirs); os.close(theirs); board.sync()
+        time.sleep(0.05)
+        r.p.send_signal(signal.SIGTERM)
+        until(lambda: any(words_of(p) == [b"hold"] for p in children(r.p.pid)))
+        holder = next(p for p in children(r.p.pid) if words_of(p) == [b"hold"])
+        time.sleep(0.05)
+        assert r.p.poll() is None, "the reader did not keep it busy"
+        base.copy("x")
+        until(lambda: not words_of(holder), what="the holder never heard that somebody else copied")
+        os.close(ours)
+        assert r.p.wait(8) == 0
     print("a stopped resident and a silent guest hold up a copy for 2 s at most")
 
 def test_selectors():

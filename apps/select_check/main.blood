@@ -4,6 +4,7 @@ const HELP: str = "usage: select_check SESSION DESKTOP packed|shown WIDTH HEIGHT
 DESKTOP is raw: `packed` is red, green, blue; `shown` is blue, green, red, any, and 192 bytes more
 after each row. OUTPUT gets the kept part as red, green, blue, 255. Session lines:
   n LEFT TOP RIGHT BOTTOM   a monitor, before everything else
+  s MONITOR PERCENT         its scale, after all monitors
   p BUTTON X Y | r BUTTON X Y | m X Y
   k CODE MODS               ASCII letter, or 256 and up; 1 shift, 2 control
   w MS                      time passes
@@ -164,10 +165,14 @@ priv fn Front.is_sparse_wrong(f: Front) -> bool needs { core.Original } {
     false
 }
 
-/// The pixels that the window holds beside the picture.
+/// The pixels that the window holds beside the picture, on the monitor in use.
 priv fn Front.kept(f: Front) -> u64 {
     let count: u64 = 0u64
-    for one in f.cells.view_of() { if one { count += 1u64 } }
+    let area = f.inner.session.look.area
+    for i in 0u64..f.cells.len() {
+        let p = overlay.Place { x: (i % f.width).to_i64(), y: (i / f.width).to_i64() }
+        if f.cells[i] && overlay.contains(area, p) { count += 1u64 }
+    }
     assert count <= f.width * f.height
     count
 }
@@ -294,16 +299,24 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
     }
     assert monitors.len() > 0u64
     let kept = monitors.clone()
+    let scales: [f64; 16] = [1.0; 16]
+    while at < text.len && text[at] == 115u8 {
+        let (line, next) = read_line(text, at)?
+        scales[line.n[0u64].to_u64()] = line.n[1u64].to_f64() / 100.0
+        at = next
+    }
     let start = select.Start {
-        scale: 1.0, monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
+        scale: scales[0u64], monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
         output: true, hasty: false, sizes: [0u32; 12], colour: .None, preset: .None, font: "",
     }
     let size = raster.Rect {
         left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),
     }
     let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let inner = select.Selector.new(move start, size, key.view_of())
+    for i in 0u64..kept.len() { inner.set_scale(i, scales[i]) }
     (Front {
-        inner: select.Selector.new(move start, size, key.view_of()),
+        inner: move inner,
         window: std.Vec.filled<u8>(width * height * 4u64, 0u8),
         part: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
         cells: std.Vec.filled<bool>(width * height, false),

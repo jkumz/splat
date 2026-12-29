@@ -1,0 +1,76 @@
+/// The windows over all displays, one for each. Only the display with the pointer is dark.
+namespace mac
+
+pub struct Wall {
+    pub shelf: Shelf
+    pub covers: Vec<Cover>
+    /// The display that is dark and has the keyboard.
+    priv chosen: Option<u64>
+}
+
+pub fn Wall.new() -> Wall {
+    let w = Wall {
+        shelf: Shelf.new(), covers: std.Vec.with_capacity<Cover>(DISPLAYS_MAX), chosen: .None,
+    }
+    assert w.covers.len() == 0u64
+    assert w.shelf.count == 0u64
+    w
+}
+
+/// Covers one more display with its picture, not yet visible. Says no if there is no room.
+pub fn Wall.add(mut w: Wall, a: App, number: u32, picture: Surface) -> bool
+    needs { System, Shots, Kit, Layers } fails { Error } {
+    assert w.covers.len() == w.shelf.count
+    let cover = a.freeze(number, picture)?
+    if !w.shelf.add(picture.width.to_i64(), picture.height.to_i64(), cover.area) {
+        cover.close()
+        return false
+    }
+    w.covers.push(move cover)
+    assert w.covers.len() == w.shelf.count
+    true
+}
+
+/// The pixel under the pointer.
+pub fn Wall.pointer(w: Wall) -> (i64, i64) needs { Shots, Panes } fails { Error } {
+    assert w.shelf.count > 0u64
+    let at = Panes.pointer(class(c"NSEvent")?)
+    let (x, y) = w.shelf.pixel(w.shelf.nearest(at), at)
+    assert w.shelf.find(x, y) is .Some(_)
+    (x, y)
+}
+
+/// All windows at once, the one with the pointer last.
+pub fn Wall.appear(w: Wall) needs { Kit, Layers } {
+    let on = w.chosen ?? 0u64
+    assert on < w.covers.len()
+    for i in 0u64..w.covers.len() { w.covers[i].appear() }
+    w.covers[on].take_keys()
+}
+
+pub fn Wall.close(w: Wall) needs { Kit, Layers } {
+    assert w.covers.len() > 0u64
+    assert w.covers.len() <= DISPLAYS_MAX
+    for i in 0u64..w.covers.len() { w.covers[i].close() }
+}
+
+/// Darkens display `on` except for a part of it, given in pixels of the shelf.
+pub fn Wall.darken(mut w: Wall, on: u64, left: i64, top: i64, right: i64, bottom: i64)
+    needs { Layers } {
+    assert on < w.covers.len()
+    let s = w.shelf.stands[on]
+    // No selection is an empty part anywhere.
+    let empty = right <= left || bottom <= top
+    let x = if empty { 0i64 } else { left - s.left }
+    let y = if empty { 0i64 } else { top - s.top }
+    let x_end = if empty { 0i64 } else { right - s.left }
+    let y_end = if empty { 0i64 } else { bottom - s.top }
+    assert x >= 0i64 && y >= 0i64
+    w.covers[on].darken(x.to_u64(), y.to_u64(), x_end.to_u64(), y_end.to_u64())
+    if w.chosen == .Some(on) { return }
+    if w.chosen is .Some(old) {
+        w.covers[old].brighten()
+        w.covers[on].take_keys()
+    }
+    w.chosen = .Some(on)
+}

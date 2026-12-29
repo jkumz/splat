@@ -1,0 +1,123 @@
+/// Several displays as one picture for the selector: every display keeps its own pixels and stands
+/// next to the others, whatever their real arrangement and scale. A selection stays on one
+/// display, so nobody sees how they stand.
+namespace mac
+
+/// The widest picture that `core.Canvas` takes.
+const SHELF_SIDE_MAX: i64 = 16_384i64
+/// Displays begin at whole cells, so that a cell never belongs to two of them.
+const SHELF_STEP: i64 = 64i64
+
+/// One display: `left`, `top`, `width` and `height` are pixels of the shelf. `area` is its place on
+/// the desktop as AppKit counts, in points from the bottom left of the first display.
+@derive(Copy)
+pub struct Stand {
+    pub left: i64
+    pub top: i64
+    pub width: i64
+    pub height: i64
+    pub area: Rect
+}
+
+@derive(Copy)
+pub struct Shelf {
+    pub stands: [Stand; 16]
+    pub count: u64
+    pub width: i64
+    pub height: i64
+    /// Where the row that is being filled begins, and how far it is filled.
+    priv row: i64
+    priv end: i64
+}
+
+pub fn Shelf.new() -> Shelf {
+    let area = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let none = Stand { left: 0i64, top: 0i64, width: 0i64, height: 0i64, area: area }
+    assert none.width == 0i64
+    Shelf { stands: [none; 16], count: 0u64, width: 0i64, height: 0i64, row: 0i64, end: 0i64 }
+}
+
+priv fn whole_cells(side: i64) -> i64 {
+    assert side >= 0i64
+    (side + SHELF_STEP - 1i64) / SHELF_STEP * SHELF_STEP
+}
+
+/// Puts one more display on the shelf. Says no if there is no room for it.
+pub fn Shelf.add(mut s: Shelf, width: i64, height: i64, area: Rect) -> bool {
+    assert width > 0i64 && height > 0i64
+    assert s.count <= s.stands.len
+    if s.count == s.stands.len { return false }
+    let left = s.end
+    let top = s.row
+    if left + width > SHELF_SIDE_MAX {
+        left = 0i64
+        top = whole_cells(s.height)
+    }
+    if left + width > SHELF_SIDE_MAX || top + height > SHELF_SIDE_MAX { return false }
+    s.stands[s.count] = Stand { left: left, top: top, width: width, height: height, area: area }
+    s.count += 1u64
+    s.row = top
+    s.end = whole_cells(left + width)
+    s.width = std.num.max(s.width, left + width)
+    s.height = std.num.max(s.height, top + height)
+    true
+}
+
+/// The display that a pixel of the shelf belongs to. None between displays.
+pub fn Shelf.find(s: Shelf, x: i64, y: i64) -> Option<u64> {
+    assert x >= 0i64 && y >= 0i64
+    for i in 0u64..s.count {
+        let d = s.stands[i]
+        let across = x >= d.left && x < d.left + d.width
+        if across && y >= d.top && y < d.top + d.height { return .Some(i) }
+    }
+    assert s.count <= s.stands.len
+    .None
+}
+
+priv fn beyond(value: f64, from: f64, size: f64) -> f64 {
+    assert size > 0.0
+    if value < from { from - value } else { std.num.max(value - from - size, 0.0) }
+}
+
+/// The display at a point of the desktop, or the nearest one.
+pub fn Shelf.nearest(s: Shelf, at: Point) -> u64 {
+    assert s.count > 0u64
+    let best: u64 = 0u64
+    let least = 1.0e30
+    for i in 0u64..s.count {
+        let a = s.stands[i].area
+        // A display's last column and lowest row of points belong to its neighbour.
+        let on = at.x >= a.x && at.x < a.x + a.width && at.y > a.y && at.y <= a.y + a.height
+        if on { return i }
+        let far = beyond(at.x, a.x, a.width) + beyond(at.y, a.y, a.height)
+        if far < least {
+            least = far
+            best = i
+        }
+    }
+    assert best < s.count
+    best
+}
+
+/// The pixel of display `i` that is nearest to a point of the desktop, on the shelf.
+pub fn Shelf.pixel(s: Shelf, i: u64, at: Point) -> (i64, i64) {
+    assert i < s.count
+    let d = s.stands[i]
+    let scale = d.width.to_f64() / d.area.width
+    let x = ((at.x - d.area.x) * scale).floor()
+    let y = (d.height.to_f64() - (at.y - d.area.y) * scale).floor()
+    let across = std.num.max(std.num.min(x, (d.width - 1i64).to_f64()), 0.0).to_i64()
+    let down = std.num.max(std.num.min(y, (d.height - 1i64).to_f64()), 0.0).to_i64()
+    assert across >= 0i64 && across < d.width
+    assert down >= 0i64 && down < d.height
+    (d.left + across, d.top + down)
+}
+
+/// How many pixels a point has, as the selector takes it.
+pub fn Shelf.scale(s: Shelf, i: u64) -> f64 {
+    assert i < s.count
+    let d = s.stands[i]
+    assert d.area.width > 0.0
+    std.num.max(std.num.min(d.width.to_f64() / d.area.width, 4.0), 1.0)
+}

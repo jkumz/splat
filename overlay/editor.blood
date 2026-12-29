@@ -39,6 +39,13 @@ pub struct Editor {
     priv wanted: Option<Place>
 }
 
+/// Another monitor may have another scale. Only before anything was drawn.
+pub fn Editor.rescale(mut e: Editor, scale: f64) {
+    assert !e.stroking
+    assert e.history.slots() == 0u64
+    e.history.rescale(scale)
+}
+
 pub fn Editor.new(move pool: store.Pool, width: u64, height: u64, scale: f64) -> Editor {
     assert width > 0u64
     assert height > 0u64

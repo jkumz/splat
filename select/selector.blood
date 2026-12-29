@@ -36,6 +36,8 @@ pub struct Selector {
     pub session: overlay.Session
     pub editor: overlay.Editor
     priv monitors: Vec<raster.Rect>
+    /// One for each monitor.
+    priv scales: [f64; 16]
     priv size: raster.Rect
     /// What the windows must show again.
     priv damage: core.Damage
@@ -82,7 +84,7 @@ pub fn Selector.new(move start: Start, size: raster.Rect, key: [u8]) -> Selector
     Selector {
         session: session,
         editor: overlay.Editor.new(store.Pool.new(FRAMES, key), width, height, scale),
-        monitors: start.monitors.clone(), size: size, damage: move damage,
+        monitors: start.monitors.clone(), scales: [scale; 16], size: size, damage: move damage,
         writer: Writer.new(start.font.clone()), wants_paste: false, tile: raster.Tile.new(),
         shown: look, next: (0u64, 0i64, 0i64), active_ms: 0u64,
     }
@@ -94,6 +96,28 @@ pub fn monitor_at(monitors: [raster.Rect], p: overlay.Place) -> raster.Rect {
     assert monitors.len <= MONITORS_MAX
     for area in monitors { if overlay.contains(area, p) { return area } }
     monitors[0u64]
+}
+
+/// Buttons and lines on this monitor get their own size. For before the first event.
+pub fn Selector.set_scale(mut s: Selector, monitor: u64, scale: f64) {
+    assert monitor < s.monitors.len()
+    assert scale >= 1.0 && scale <= 4.0
+    s.scales[monitor] = scale
+}
+
+/// The work follows the pointer to the monitor at this place.
+priv fn Selector.enter(mut s: Selector, at: overlay.Place) {
+    let area = monitor_at(s.monitors.view_of(), at)
+    assert !area.is_empty()
+    if area == s.session.look.area { return }
+    for i in 0u64..s.monitors.len() {
+        if s.monitors[i] != area { continue }
+        s.session.enter(area, s.scales[i])
+        // Without a drawing there is nothing yet that was measured with the old one.
+        if s.editor.history.slots() == 0u64 { s.editor.rescale(s.scales[i]) }
+        return
+    }
+    assert false
 }
 
 /// Brings everything up to date for this moment, as far as one slice of work goes. Gives true when
@@ -164,9 +188,7 @@ pub fn Selector.input(mut s: Selector, what: overlay.Input, control: bool, now_m
     if what is .Press { .. } { let _ = s.show_text()? }
     match what {
         .Press { at, .. } | .Motion { at, .. } => {
-            if !s.session.locked {
-                s.session.enter(monitor_at(s.monitors.view_of(), at))
-            }
+            if !s.session.locked { s.enter(at) }
         }
         _ => {}
     }

@@ -60,6 +60,8 @@ priv struct Calls { data: u64, provider: u64, image: u64 }
 
 pub struct Cover {
     pub window: Object
+    /// The display's place on the desktop, in points.
+    pub area: Rect
     priv root: Object
     priv dark: [Object; 4]
     /// One layer per cell, made when first needed. `shown` says which are visible.
@@ -79,6 +81,7 @@ pub struct Cover {
 
 /// The panel class that takes the keyboard. Borderless windows refuse it otherwise.
 pub fn panel_class() -> Object needs { Shots, Layers } fails { Error } {
+    if Shots.class(c"ShotPanel") is .Some(ready) { return ready }
     let made = Layers.make_class(class(c"NSPanel")?, c"ShotPanel", 0u64)
     if made == 0u64 { fail Error.Memory }
     let added = Layers.add_method(
@@ -117,6 +120,7 @@ pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
     assert a.app.raw != 0u64
     let screen = screen_of(number)?
     let area = Kit.frame(screen)
+    let kept = area
     let scale = picture.width.to_f64() / area.width
     if !(scale >= 0.5) || scale > 8.0 { fail Error.BadPicture }
     let window = Kit.init_panel(
@@ -136,7 +140,7 @@ pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
     let columns = (picture.width + CELL - 1u64) / CELL
     let count = columns * ((picture.height + CELL - 1u64) / CELL)
     let c = Cover {
-        window: window, root: root, dark: [NOTHING; 4],
+        window: window, area: kept, root: root, dark: [NOTHING; 4],
         cells: std.Vec.filled<Object>(count, NOTHING), shown: std.Vec.filled<bool>(count, false),
         columns: columns, width: picture.width, height: picture.height, scale: scale,
         calls: Calls {
@@ -231,6 +235,13 @@ pub fn Cover.darken(c: Cover, left: u64, top: u64, right: u64, bottom: u64) need
     }
 }
 
+/// Shows the picture as it is.
+pub fn Cover.brighten(c: Cover) needs { Layers } {
+    assert c.window.raw != 0u64
+    assert c.dark[0u64] != NOTHING
+    for i in 0u64..DARK_PARTS { Layers.set_hidden(c.dark[i], true) }
+}
+
 /// Shows these pixels, red first, in a part of one cell. The rest of the cell stays as the
 /// picture and the darkening show it.
 pub fn Cover.show_cell(
@@ -269,11 +280,17 @@ pub fn Cover.clear_cell(mut c: Cover, left: u64, top: u64) needs { Kit, Layers }
     c.shown[at] = false
 }
 
-/// Appears, with the keyboard.
+/// Appears, still without the keyboard.
 pub fn Cover.appear(c: Cover) needs { Kit, Layers } {
     assert c.window.raw != 0u64
     assert c.root.raw != 0u64
     Kit.show(c.window)
+}
+
+/// The keyboard and the pointer's shape belong to this window from now on.
+pub fn Cover.take_keys(c: Cover) needs { Layers } {
+    assert c.window.raw != 0u64
+    assert c.root.raw != c.window.raw
     Layers.take_keys(c.window)
 }
 
@@ -284,10 +301,4 @@ pub fn Cover.close(c: Cover) needs { Kit, Layers } {
     Kit.set_contents(c.root, .None)
     Layers.flush(c.transaction)
     assert c.root.raw != 0u64
-}
-
-pub fn Cover.pixels_per_point(c: Cover) -> f64 {
-    assert c.scale > 0.0
-    assert c.scale <= 8.0
-    c.scale
 }

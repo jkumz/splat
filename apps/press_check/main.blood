@@ -2,6 +2,47 @@ namespace press_check
 
 /// `key TEXT...` prints what macOS would register for each text. Otherwise the arguments are
 /// `dTIME` or `uTIME`, in order. Prints the times of the presses that count.
+priv fn number(text: str) -> i64 fails { std.Malformed, std.Overflow } {
+    assert text.len() > 0u64
+    if text.byte(0u64) != 45u8 { return std.text.parse_u64(text)?.to_i64() }
+    -std.text.parse_u64(text[1u64..text.len()])?.to_i64()
+}
+
+/// `shelf COUNT` with six numbers for each display (pixels: width, height; points: left, bottom,
+/// width, height) prints where each stands, `none` for no room. Then each pair of numbers is a
+/// point of the desktop in tenths, and gives the display and the pixel.
+priv fn show_shelf(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed,
+    std.Overflow } {
+    let count = std.text.parse_u64(args[1u64])?
+    let shelf = mac.Shelf.new()
+    let at: u64 = 2u64
+    for _ in 0u64..count {
+        let n: [i64; 6] = [0i64; 6]
+        for k in 0u64..6u64 { n[k] = number(args[at + k])? }
+        at += 6u64
+        let area = mac.Rect {
+            x: n[2u64].to_f64(), y: n[3u64].to_f64(), width: n[4u64].to_f64(),
+            height: n[5u64].to_f64(),
+        }
+        if shelf.add(n[0u64], n[1u64], area) {
+            let s = shelf.stands[shelf.count - 1u64]
+            std.sys.Stdio.write_out("${s.left} ${s.top}\n")?
+        } else { std.sys.Stdio.write_out("none\n")? }
+    }
+    assert at <= args.len()
+    std.sys.Stdio.write_out("${shelf.width} ${shelf.height}\n")?
+    while at + 1u64 < args.len() {
+        let p = mac.Point {
+            x: number(args[at])?.to_f64() / 10.0, y: number(args[at + 1u64])?.to_f64() / 10.0,
+        }
+        at += 2u64
+        let i = shelf.nearest(p)
+        let (x, y) = shelf.pixel(i, p)
+        assert shelf.find(x, y) == .Some(i)
+        std.sys.Stdio.write_out("${i} ${x} ${y}\n")?
+    }
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed,
     std.Overflow } {
     let args = std.os.args()
@@ -13,6 +54,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         }
         return
     }
+    if args.len() > 1u64 && args[0u64] == "shelf" { return show_shelf(args)? }
     let press = keys.Press { is_down: false, last_ms: 0u64 }
     for word in args {
         assert word.len() > 1u64

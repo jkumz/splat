@@ -298,11 +298,17 @@ pub fn Session.tick(mut s: Session, now_ms: u64) {
 }
 
 /// Before the first press the work follows the pointer from monitor to monitor.
-pub fn Session.enter(mut s: Session, area: raster.Rect) {
+/// `scale` is the monitor's own.
+pub fn Session.enter(mut s: Session, area: raster.Rect, scale: f64) {
     assert !s.locked
     assert !area.is_empty()
+    assert scale >= 1.0 && scale <= 4.0
     if area == s.look.area { return }
     s.dismiss()
+    if scale != s.scale {
+        s.scale = scale
+        s.look.bar = Bar.new(scaled(33i64, scale))
+    }
     s.look.area = area
     s.look.dot = .None
     assert !s.look.selected

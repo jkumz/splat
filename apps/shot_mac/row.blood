@@ -1,0 +1,86 @@
+/// All displays as they were when the capture began, as one picture that is nowhere joined.
+namespace shot_mac
+
+/// Two pages of a row are turned at a time.
+const TURN_SIZE: u64 = 4_096u64
+
+/// Where the pixels of a display lie.
+@derive(Copy)
+struct Pixels { from: u64, stride: u64 }
+
+@derive(Copy)
+pub struct Row {
+    pub shelf: mac.Shelf
+    priv pixels: [Pixels; 16]
+}
+
+pub fn Row.new() -> Row {
+    let row = Row {
+        shelf: mac.Shelf.new(), pixels: [Pixels { from: 0u64, stride: 0u64 }; 16],
+    }
+    assert row.shelf.count == 0u64
+    row
+}
+
+/// `shelf` has one more display than before, and this is where its pixels are.
+pub fn Row.add(mut r: Row, shelf: mac.Shelf, from: u64, stride: u64) {
+    assert shelf.count == r.shelf.count + 1u64
+    assert from != 0u64
+    r.pixels[r.shelf.count] = Pixels { from: from, stride: stride }
+    r.shelf = shelf
+}
+
+/// Copies part of a row as red, green, blue, 255.
+pub fn Row.read(r: Row, left: u64, y: u64, mut pixels: [u8]) needs { mac.System } {
+    assert pixels.len % 4u64 == 0u64
+    assert left + pixels.len / 4u64 <= r.shelf.width.to_u64() + core.CELL
+    let at: u64 = 0u64
+    while at < pixels.len {
+        let x = left + at / 4u64
+        let most = pixels.len - at
+        if r.shelf.find(x.to_i64(), y.to_i64()) is .Some(i) {
+            let s = r.shelf.stands[i]
+            let size = std.num.min(most, ((s.left + s.width).to_u64() - x) * 4u64)
+            let from = r.pixels[i].from + (y - s.top.to_u64()) * r.pixels[i].stride
+            turn_out(from + (x - s.left.to_u64()) * 4u64, mut pixels[at..at + size])
+            at += size
+            continue
+        }
+        // Black up to the next cell, where a display may begin.
+        let size = std.num.min(most, (core.CELL - x % core.CELL) * 4u64)
+        for k in 0u64..size { pixels[at + k] = if k % 4u64 == 3u64 { 255u8 } else { 0u8 } }
+        at += size
+    }
+}
+
+/// The system's pixels have blue first.
+priv fn turn_out(from: u64, mut pixels: [u8]) needs { mac.System } {
+    assert from != 0u64
+    let part: [u8; 4096] = [0u8; 4096]
+    let at: u64 = 0u64
+    while at < pixels.len {
+        let size = std.num.min(pixels.len - at, TURN_SIZE)
+        let _ = mac.System.copy_out(mut part, from + at, std.ffi.CSize.from_u64(size))
+        core.turn(part[0u64..size], mut pixels[at..at + size])
+        at += size
+    }
+    assert at == pixels.len
+}
+
+pub fn area_of(s: mac.Stand) -> raster.Rect {
+    assert s.width > 0i64
+    assert s.height > 0i64
+    raster.Rect { left: s.left, top: s.top, right: s.left + s.width, bottom: s.top + s.height }
+}
+
+/// One picture alone, whose pixels begin at `from`.
+pub fn row_of(s: mac.Surface, from: u64) -> Row {
+    let shelf = mac.Shelf.new()
+    let anywhere = mac.Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
+    let fits = shelf.add(s.width.to_i64(), s.height.to_i64(), anywhere)
+    assert fits
+    let row = Row.new()
+    row.add(shelf, from, s.stride)
+    assert row.shelf.count == 1u64
+    row
+}

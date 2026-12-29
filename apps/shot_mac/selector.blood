@@ -5,39 +5,24 @@ namespace shot_mac
 const ALIVE_SECONDS: u32 = 20u32
 const WAIT_MS: u64 = 1_000u64
 const BATCH_MAX: u64 = 256u64
-/// Two pages of a row are turned at a time.
-const TURN_SIZE: u64 = 4_096u64
 const SCROLL_MAX: i64 = 5i64
 
-/// The captured surface, while it is locked for reading.
-layer Frozen(from: u64, stride: u64, width: u64, height: u64): core.Original
-    needs { mac.System } {
-    fn read(left: u64, y: u64, mut pixels: [u8]) {
-        assert left + pixels.len / 4u64 <= width
-        assert y < height
-        let part: [u8; 4096] = [0u8; 4096]
-        let at: u64 = 0u64
-        while at < pixels.len {
-            let size = std.num.min(pixels.len - at, TURN_SIZE)
-            let _ = mac.System.copy_out(
-                mut part, from + y * stride + left * 4u64 + at, std.ffi.CSize.from_u64(size),
-            )
-            core.turn(part[0u64..size], mut pixels[at..at + size])
-            at += size
-        }
-    }
+/// The captured displays, while they are locked for reading. Between them everything is black.
+layer Frozen(row: Row): core.Original needs { mac.System } {
+    fn read(left: u64, y: u64, mut pixels: [u8]) { row.read(left, y, mut pixels) }
 }
 
 pub struct Front {
     pub inner: select.Selector
     priv app: mac.App
-    priv cover: mac.Cover
+    priv wall: mac.Wall
     priv input: mac.Input
     priv cell: Vec<u8>
     priv plain: Vec<u8>
     priv started_ns: u64
     priv shape: Option<mac.Shape>
-    priv clear: Option<raster.Rect>
+    /// What is lit, and the display that is dark around it.
+    priv clear: Option<(raster.Rect, raster.Rect)>
     pub trace: Trace
 }
 
@@ -48,33 +33,42 @@ priv fn Front.now_ms(f: Front) -> u64 {
     (now - f.started_ns) / 1_000_000u64
 }
 
-pub fn open_front(number: u32, picture: mac.Surface, output: bool, key: [u8]) -> Front
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers } fails { mac.Error } {
-    let app = mac.App.start()?
-    let cover = app.freeze(number, picture)?
-    let whole = raster.Rect {
-        left: 0i64, top: 0i64, right: picture.width.to_i64(), bottom: picture.height.to_i64(),
-    }
-    let monitors: Vec<raster.Rect> = [whole]
-    // The first movement tells where the pointer is.
-    let middle = overlay.Place { x: whole.right / 2i64, y: whole.bottom / 2i64 }
+/// Covers all displays of the row. The one that is under the pointer becomes dark.
+pub fn open_front(move wall: mac.Wall, app: mac.App, output: bool, key: [u8]) -> Front
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes } fails { mac.Error } {
+    let shelf = wall.shelf
+    let whole = raster.Rect { left: 0i64, top: 0i64, right: shelf.width, bottom: shelf.height }
+    let monitors: Vec<raster.Rect> = []
+    for i in 0u64..shelf.count { monitors.push(area_of(shelf.stands[i])) }
+    let (x, y) = wall.pointer()?
     let start = select.Start {
-        scale: std.num.max(std.num.min(cover.pixels_per_point(), 4.0), 1.0),
-        monitors: move monitors, at: middle, output: output, hasty: false,
+        scale: shelf.scale(shelf.find(x, y) ?? 0u64), monitors: move monitors,
+        at: overlay.Place { x: x, y: y }, output: output, hasty: false,
         sizes: [0u32; 12], colour: .None, preset: .None, font: "",
     }
     assert key.len == store.KEY_SIZE
+    let inner = select.Selector.new(move start, whole, key)
+    for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }
     Front {
-        inner: select.Selector.new(move start, whole, key), app: app, cover: move cover,
+        inner: move inner, app: app, wall: move wall,
         input: mac.Input.new(), cell: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8),
         plain: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8), started_ns: std.perf.now_ns(),
         shape: .None, clear: .None, trace: Trace.new(),
     }
 }
 
+/// The display that the picture comes from.
+pub fn Front.chosen(f: Front) -> u64 {
+    let area = f.inner.session.look.area
+    assert !area.is_empty()
+    let .Some(i) = f.wall.shelf.find(area.left, area.top) else { assert false }
+    assert i < f.wall.shelf.count
+    i
+}
+
 /// Runs until the user decides, then removes the window and finishes the picture.
 pub fn Front.run(mut f: Front) -> select.Verdict
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands,
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
         mac.Layout, mac.Pasteboard, core.Original, store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { mac.Error, store.Error } {
@@ -84,7 +78,7 @@ pub fn Front.run(mut f: Front) -> select.Verdict
         let _ = mac.System.alarm(ALIVE_SECONDS)
         let done = f.show()?
         if done && !is_seen {
-            f.cover.appear()
+            f.wall.appear()
             is_seen = true
         }
         f.set_shape()?
@@ -93,7 +87,7 @@ pub fn Front.run(mut f: Front) -> select.Verdict
             verdict = select.Verdict.Cancel
         }
     }
-    f.cover.close()
+    f.wall.close()
     while !f.inner.settle()? { let _ = mac.System.alarm(ALIVE_SECONDS) }
     assert verdict != select.Verdict.Open
     verdict
@@ -122,37 +116,49 @@ priv fn Front.paint(mut f: Front)
     fails { mac.Error, store.Error } {
     let pool = f.app.open_pool()
     defer f.app.close_pool(pool)
-    f.cover.begin()
-    defer f.cover.end()
-    let clear = f.inner.clear_area()
-    if f.clear != .Some(clear) {
-        f.clear = .Some(clear)
-        f.cover.darken(
-            clear.left.to_u64(), clear.top.to_u64(), clear.right.to_u64(), clear.bottom.to_u64(),
-        )
-    }
+    f.wall.covers[0u64].begin()
+    defer f.wall.covers[0u64].end()
+    f.darken()
     let step = mac.CELL.to_i64()
     while f.inner.next_part() is .Some(part) {
+        // The first cell of a display is whole, so the cells of the row are the display's own.
+        assert part.monitor < f.wall.shelf.count
         let left = part.area.left
         while left < part.area.right {
             let cell = raster.Rect {
                 left: left, top: part.area.top, right: std.num.min(left + step, part.area.right),
                 bottom: part.area.bottom,
             }
-            f.paint_cell(cell)?
+            f.paint_cell(part.monitor, cell)?
             left = cell.right
         }
     }
     assert f.clear is .Some(_)
 }
 
-priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
+/// Everything but the selection is darker, on the display with the pointer.
+priv fn Front.darken(mut f: Front) needs { mac.Layers } {
+    let clear = f.inner.clear_area()
+    let area = f.inner.session.look.area
+    if f.clear == .Some((clear, area)) { return }
+    f.clear = .Some((clear, area))
+    f.wall.darken(f.chosen(), clear.left, clear.top, clear.right, clear.bottom)
+    assert f.clear is .Some(_)
+}
+
+priv fn Front.paint_cell(mut f: Front, on: u64, cell: raster.Rect)
     needs { mac.Shots, mac.Kit, mac.Layers, core.Original, store.Disk }
     fails { mac.Error, store.Error } {
-    let left = cell.left.to_u64()
-    let top = cell.top.to_u64()
+    let stand = f.wall.shelf.stands[on]
+    let left = (cell.left - stand.left).to_u64()
+    let top = (cell.top - stand.top).to_u64()
     let width = (cell.right - cell.left).to_u64()
     let height = (cell.bottom - cell.top).to_u64()
+    // What reaches beyond the display's edge would show on one that only stands next to it here.
+    if on != f.chosen() {
+        f.wall.covers[on].clear_cell(left, top)
+        return
+    }
     let size = width * height * 4u64
     assert size > 0u64
     assert size <= mac.CELL_SIZE
@@ -161,12 +167,13 @@ priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
         mut f.plain.slice_mut(0u64, size),
     )?
     if part.is_empty() {
-        f.cover.clear_cell(left, top)
+        f.wall.covers[on].clear_cell(left, top)
         return
     }
     let kept = squeeze(mut f.cell, cell, part)
-    f.cover.show_cell(
-        part.left.to_u64(), part.top.to_u64(), (part.right - part.left).to_u64(),
+    f.wall.covers[on].show_cell(
+        (part.left - stand.left).to_u64(), (part.top - stand.top).to_u64(),
+        (part.right - part.left).to_u64(),
         (part.bottom - part.top).to_u64(), f.cell[0u64..kept],
     )?
 }
@@ -193,13 +200,13 @@ priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
 /// Handles what the user did. Movement is skipped when newer movement waits, except while a
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
-    needs { mac.System, mac.Shots, mac.Kit, mac.Hands,
+    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes,
         mac.Layout, mac.Pasteboard, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         std.Unsafe, std.sys.Env, std.os.Libc } fails { mac.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<mac.Event> = .None
     for _ in 0u64..BATCH_MAX {
-        let .Some(event) = f.app.next(f.cover, mut f.input, wait)? else { break }
+        let .Some(event) = f.app.next(f.wall, mut f.input, wait)? else { break }
         wait = 0u64
         if event is .Motion { .. } && !f.inner.is_stroking() {
             moved = .Some(event)

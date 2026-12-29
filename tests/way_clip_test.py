@@ -133,6 +133,13 @@ def test_readers():
         os.read(ours, 1 + i * 997)
         os.close(ours)
         if i % 5 == 0: assert board.get(step=60_000) == data
+    # One that made room for a little and then stopped: a large step would block for ever.
+    halfway, end = os.pipe()
+    board.request(end); os.close(end); board.sync()
+    time.sleep(0.1)
+    for _ in range(3): os.read(halfway, 4096); time.sleep(0.05)
+    assert board.get() == data
+    os.close(halfway)
     # A socket and a file are no pipes, but may be named.
     for flag in (0, os.O_NONBLOCK):
         with tempfile.TemporaryFile() as file:
