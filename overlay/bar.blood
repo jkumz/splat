@@ -1,0 +1,196 @@
+/// Where the round buttons go: around the selection, or inside it when there is no room.
+/// This follows stock Flameshot's `ButtonHandler`, so the buttons are where users expect them.
+namespace overlay
+
+pub const BUTTONS_MAX: u64 = 24u64
+/// Rings of buttons around the selection. More never fit, because each ring holds at least 8.
+const RINGS_MAX: u64 = 8u64
+
+@derive(Copy, Eq)
+pub struct Bar {
+    /// Diameter of a button.
+    pub size: i64
+    pub count: u64
+    priv at: [Place; 24]
+}
+
+@derive(Copy)
+struct Blocked { bottom: bool, right: bool, top: bool, left: bool }
+
+pub fn Bar.new(size: i64) -> Bar {
+    assert size >= 8i64
+    assert size <= 1_024i64
+    Bar { size: size, count: 0u64, at: [Place { x: 0i64, y: 0i64 }; 24] }
+}
+
+/// The square around button `index`.
+pub fn Bar.box(b: Bar, index: u64) -> raster.Rect {
+    assert index < b.count
+    let p = b.at[index]
+    let r = raster.Rect { left: p.x, top: p.y, right: p.x + b.size, bottom: p.y + b.size }
+    assert !r.is_empty()
+    r
+}
+
+/// The button under the pointer.
+pub fn Bar.hit(b: Bar, p: Place) -> Option<u64> {
+    assert b.count <= BUTTONS_MAX
+    assert b.size > 0i64
+    for i in 0u64..b.count {
+        let r = b.box(i)
+        let x = 2i64 * p.x + 1i64 - r.left - r.right
+        let y = 2i64 * p.y + 1i64 - r.top - r.bottom
+        if x * x + y * y <= b.size * b.size { return .Some(i) }
+    }
+    .None
+}
+
+/// A side is blocked if buttons past both of its ends would leave the monitor.
+priv fn blocked_sides(s: raster.Rect, area: raster.Rect, room: i64) -> Blocked {
+    assert room > 0i64
+    assert !s.is_empty()
+    let left = s.left - room >= area.left
+    let right = s.right - 1i64 + room < area.right
+    let top = s.top - room >= area.top
+    let bottom = s.bottom - 1i64 + room < area.bottom
+    Blocked {
+        bottom: !(bottom && s.left >= area.left && s.right <= area.right),
+        right: !(right && s.top >= area.top && s.bottom <= area.bottom),
+        top: !(top && s.left >= area.left && s.right <= area.right),
+        left: !(left && s.top >= area.top && s.bottom <= area.bottom),
+    }
+}
+
+/// Makes the selection at least as large as a button, so a tiny one still gets a full ring.
+priv fn widened(s: raster.Rect, size: i64, blocked: Blocked) -> raster.Rect {
+    assert !s.is_empty()
+    assert size > 0i64
+    let r = s
+    if s.right - s.left < size {
+        if !blocked.left { r.left = s.left - (size - (s.right - s.left)) / 2i64 }
+        r.right = r.left + size
+    }
+    if s.bottom - s.top < size {
+        if !blocked.top { r.top = s.top - (size - (s.bottom - s.top)) / 2i64 }
+        r.bottom = r.top + size
+    }
+    r
+}
+
+/// Where a centred run of `count` buttons starts on a side from `from` to `to`.
+priv fn run_start(from: i64, to: i64, count: u64, size: i64, gap: i64) -> i64 {
+    assert count > 0u64
+    assert from < to
+    let length = count.to_i64() * (size + gap) - gap
+    from + (to - from - length) / 2i64
+}
+
+priv fn Bar.put(mut b: Bar, x: i64, y: i64) {
+    assert b.count < BUTTONS_MAX
+    assert b.size > 0i64
+    assert x > -65_536i64 && y > -65_536i64
+    b.at[b.count] = Place { x: x, y: y }
+    b.count += 1u64
+}
+
+/// Places `total` buttons for the selection `s` on the monitor `area`.
+pub fn Bar.place(mut b: Bar, s: raster.Rect, area: raster.Rect, total: u64) {
+    assert total <= BUTTONS_MAX
+    assert s.meet(area) == s && !s.is_empty()
+    b.count = 0u64
+    let gap = b.size / 4i64
+    let pitch = b.size + gap
+    let ring = s
+    for _ in 0u64..RINGS_MAX {
+        if b.count == total { return }
+        let blocked = blocked_sides(ring, area, b.size + 2i64 * gap)
+        if blocked.bottom && blocked.right && blocked.top && blocked.left { break }
+        ring = widened(ring, b.size, blocked).meet(area)
+        b.fill_ring(ring, blocked, total)
+        ring = raster.Rect {
+            left: ring.left - pitch, top: ring.top - pitch,
+            right: ring.right + pitch, bottom: ring.bottom + pitch,
+        }.meet(area)
+    }
+    if b.count < total { b.fill_inside(s, area, total) }
+    assert b.count == total
+}
+
+priv fn Bar.fill_ring(mut b: Bar, s: raster.Rect, blocked: Blocked, total: u64) {
+    assert b.count < total
+    let gap = b.size / 4i64
+    let pitch = b.size + gap
+    let row = std.num.max((s.right - s.left + gap) / pitch, 0i64).to_u64()
+    let column = std.num.max((s.bottom - s.top + gap) / pitch, 0i64).to_u64()
+    let extra = extra_places(total - b.count, row, column, blocked)
+    if !blocked.bottom {
+        b.fill_row(s, blocked, s.bottom - 1i64 + gap, row + extra.0, false, total)
+    }
+    if !blocked.right { b.fill_column(s, s.right - 1i64 + gap, column, true, total) }
+    if !blocked.top { b.fill_row(s, blocked, s.top - pitch, row + extra.1, true, total) }
+    if !blocked.left { b.fill_column(s, s.left - pitch, column, false, total) }
+    assert b.count <= total
+}
+
+/// Corners of the ring: how many more buttons the bottom and the top row take.
+priv fn extra_places(left: u64, row: u64, column: u64, blocked: Blocked) -> (u64, u64) {
+    assert left > 0u64
+    assert left <= BUTTONS_MAX
+    let fits = 2u64 * (row + column)
+    let more = if left > fits { std.num.min(left - fits, 4u64) } else { 0u64 }
+    let row_max: u64 = 2u64
+    if blocked.left { row_max -= 1u64 }
+    if blocked.right { row_max -= 1u64 }
+    let top = std.num.min(more, row_max)
+    (std.num.min(more - top, row_max), top)
+}
+
+priv fn Bar.fill_row(
+    mut b: Bar, s: raster.Rect, blocked: Blocked, y: i64, places: u64, backwards: bool, total: u64,
+) {
+    let count = std.num.min(places, total - b.count)
+    if count == 0u64 { return }
+    let gap = b.size / 4i64
+    let pitch = b.size + gap
+    let x = run_start(s.left, s.right, count, b.size, gap)
+    // A row that is wider than the selection must lean away from a blocked side.
+    if count.to_i64() * pitch - gap > s.right - s.left {
+        if blocked.left { x += pitch / 2i64 }
+        if blocked.right { x -= pitch / 2i64 }
+    }
+    for i in 0u64..count {
+        let step = (if backwards { count - 1u64 - i } else { i }).to_i64()
+        b.put(x + step * pitch, y)
+    }
+    assert b.count <= total
+}
+
+priv fn Bar.fill_column(
+    mut b: Bar, s: raster.Rect, x: i64, places: u64, backwards: bool, total: u64,
+) {
+    let count = std.num.min(places, total - b.count)
+    if count == 0u64 { return }
+    let gap = b.size / 4i64
+    let y = run_start(s.top, s.bottom, count, b.size, gap)
+    for i in 0u64..count {
+        let step = (if backwards { count - 1u64 - i } else { i }).to_i64()
+        b.put(x, y + step * (b.size + gap))
+    }
+    assert b.count <= total
+}
+
+/// Rows inside the bottom of the selection, the first one lowest.
+priv fn Bar.fill_inside(mut b: Bar, s: raster.Rect, area: raster.Rect, total: u64) {
+    assert b.count < total
+    let pitch = b.size + b.size / 4i64
+    let row = std.num.max((s.right - s.left) / pitch, 1i64).to_u64()
+    let y = s.bottom - pitch
+    for _ in 0u64..BUTTONS_MAX {
+        if b.count == total { return }
+        let count = std.num.min(row, total - b.count)
+        let x = run_start(s.left, s.right, count, b.size, b.size / 4i64)
+        for i in 0u64..count { b.put(x + i.to_i64() * pitch, std.num.max(y, area.top)) }
+        y -= pitch
+    }
+    assert b.count == total
+}

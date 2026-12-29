@@ -1,0 +1,290 @@
+/// Turns pointer movement into annotations.
+///
+/// A shape being drawn is a real annotation that is replaced on every movement, so what the user
+/// sees is painted by the same code as the export. A stroke only grows, so it is painted on top
+/// until it is finished.
+namespace overlay
+
+/// Pixels painted between two looks at the input.
+const SLICE: u64 = 4_000_000u64
+
+pub struct Editor {
+    pub history: core.History
+    pub canvas: core.Canvas
+    writer: core.StrokeWriter
+    chunk: Vec<u8>
+    tile: raster.Tile
+    /// A shape follows the pointer. It is the last step of the history.
+    priv provisional: bool
+    stroking: bool
+    priv start: Place
+    priv last: Place
+    kind: core.Kind
+    width: u32
+    colour: raster.Colour
+    /// Something was edited since the repaint began, so it must begin again.
+    priv edited: bool
+    /// Where the pointer went while a repaint was running.
+    priv wanted: Option<Place>
+}
+
+pub fn Editor.new(move pool: store.Pool, width: u64, height: u64, scale: f64) -> Editor {
+    assert width > 0u64
+    assert height > 0u64
+    Editor {
+        history: core.History.new(move pool, width, height, scale),
+        canvas: core.Canvas.new(width, height),
+        writer: core.StrokeWriter.new(),
+        chunk: std.Vec.filled<u8>(core.CHUNK_SIZE, 0u8),
+        tile: raster.Tile.new(),
+        provisional: false,
+        stroking: false,
+        start: Place { x: 0i64, y: 0i64 },
+        last: Place { x: 0i64, y: 0i64 },
+        kind: core.Kind.Stroke,
+        width: 1u32,
+        colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
+        edited: false,
+        wanted: .None,
+    }
+}
+
+priv fn kind_of(b: Button) -> core.Kind {
+    assert b.is_tool()
+    assert b != Button.Text
+    match b {
+        .Pencil => core.Kind.Stroke,
+        .Line => core.Kind.Shape(raster.Kind.Line),
+        .Arrow => core.Kind.Shape(raster.Kind.Arrow),
+        .Outline => core.Kind.Shape(raster.Kind.Outline),
+        .Box => core.Kind.Shape(raster.Kind.Box),
+        .Ellipse => core.Kind.Shape(raster.Kind.Ellipse),
+        .Marker => core.Kind.Shape(raster.Kind.Marker),
+        .Counter => core.Kind.Shape(raster.Kind.Counter),
+        .Invert => core.Kind.Shape(raster.Kind.Invert),
+        _ => core.Kind.Pixelate,
+    }
+}
+
+priv fn half(p: Place) -> core.HalfPoint {
+    assert p.x.abs() <= 16_384i64
+    assert p.y.abs() <= 16_384i64
+    core.HalfPoint { x: (p.x * 2i64 + 1i64).to_i32(), y: (p.y * 2i64 + 1i64).to_i32() }
+}
+
+/// The pointer went down with a tool.
+pub fn Editor.begin(mut e: Editor, tool: Button, width: u32, colour: raster.Colour, at: Place)
+    needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    assert width > 0u32
+    e.kind = kind_of(tool)
+    e.width = width
+    e.colour = colour
+    e.start = at
+    e.last = at
+    e.wanted = .None
+    if e.kind is .Stroke {
+        e.history.new_step()
+        e.history.drop_redo()?
+        let from = e.history.pool.length(core.STREAM_PAYLOAD)
+        e.writer.begin(from, half(at))
+        e.stroking = true
+    } else if e.kind == core.Kind.Shape(raster.Kind.Counter) {
+        // A counter is complete with one press.
+        e.replace(at)?
+    }
+}
+
+/// The pointer moved. `damage` receives what the window must show again for a stroke. Shapes
+/// report theirs through `canvas.damage`.
+pub fn Editor.extend(mut e: Editor, at: Place, straight: bool, mut damage: core.Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert e.width > 0u32
+    if e.stroking {
+        assert !e.provisional
+        e.writer.point(mut e.history.pool, half(at))?
+        let _ = damage.add(e.writer.last_piece(e.history.scale(), e.width))
+        e.last = at
+        return
+    }
+    let to = if straight { snapped(e.kind, e.start, at) } else { at }
+    assert !(e.kind is .Stroke)
+    // Starting a long repaint again on every movement would mean that it never ends.
+    if e.is_behind() {
+        e.wanted = .Some(to)
+        return
+    }
+    if to == e.last { return }
+    e.replace(to)?
+    e.last = to
+}
+
+/// With Control held, lines keep to eight directions and boxes become squares.
+priv fn snapped(kind: core.Kind, from: Place, to: Place) -> Place {
+    let x = to.x - from.x
+    let y = to.y - from.y
+    let mean = (x.abs() + y.abs()) / 2i64
+    assert mean >= 0i64
+    let corner = Place {
+        x: from.x + (if x < 0i64 { -mean } else { mean }),
+        y: from.y + (if y < 0i64 { -mean } else { mean }),
+    }
+    assert (corner.x - from.x).abs() == (corner.y - from.y).abs()
+    match kind {
+        .Shape(shape) => match shape {
+            .Outline | .Box | .Ellipse => corner,
+            .Line | .Arrow | .ArrowCurved | .Marker => {
+                // 53 / 128 is just under the tangent of 22.5 degrees.
+                if y.abs() * 128i64 <= x.abs() * 53i64 { return Place { x: to.x, y: from.y } }
+                if x.abs() * 128i64 <= y.abs() * 53i64 { return Place { x: from.x, y: to.y } }
+                corner
+            }
+            _ => to,
+        },
+        _ => to,
+    }
+}
+
+/// Takes back the shape as it was and adds it as it is now.
+priv fn Editor.replace(mut e: Editor, to: Place) needs { store.Disk } fails { store.Error } {
+    assert !e.stroking
+    e.take_back()?
+    let number = if e.kind == core.Kind.Shape(raster.Kind.Counter) { e.next_number()? } else {
+        0u32
+    }
+    let mark = core.Mark {
+        kind: e.kind, hidden: false, width: e.width, colour: e.colour, object: 0u32,
+        ax: e.start.x.to_i32(), ay: e.start.y.to_i32(), bx: to.x.to_i32(), by: to.y.to_i32(),
+        payload_at: 0u64, chunks: 0u32, number: number,
+        source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+    }
+    e.history.new_step()
+    // Undone strokes free their points first, so the length is right.
+    e.history.drop_redo()?
+    let from = e.history.pool.length(core.STREAM_PAYLOAD)
+    let _ = e.history.add(mark, from, mut e.canvas.damage)?
+    e.provisional = true
+    e.edited = true
+    assert e.history.can_undo()
+}
+
+priv fn Editor.take_back(mut e: Editor) needs { store.Disk } fails { store.Error } {
+    assert !e.stroking
+    if !e.provisional { return }
+    assert e.history.can_undo()
+    let undone = e.history.undo(mut e.canvas.damage)?
+    assert undone
+    e.history.drop_redo()?
+    e.provisional = false
+    e.edited = true
+}
+
+/// One more than the largest number in use.
+priv fn Editor.next_number(mut e: Editor) -> u32 needs { store.Disk } fails { store.Error } {
+    let largest: u32 = 0u32
+    for i in 0u64..e.history.slots() {
+        let m = e.history.mark(i)?
+        if !m.hidden { largest = std.num.max(largest, m.number) }
+    }
+    assert largest < std.u32.MAX
+    largest + 1u32
+}
+
+/// The pointer went up: keeps what was drawn, unless it is a click that drew nothing.
+pub fn Editor.finish(mut e: Editor) needs { store.Disk } fails { store.Error } {
+    if !e.stroking {
+        if e.wanted is .Some(to) {
+            e.replace(to)?
+            e.last = to
+            e.wanted = .None
+        }
+        let counter = e.kind == core.Kind.Shape(raster.Kind.Counter)
+        if e.last == e.start && !counter { e.take_back()? }
+        e.provisional = false
+        return
+    }
+    e.stroking = false
+    let from = e.writer.start_at()
+    if e.last == e.start && e.writer.is_dot() {
+        e.history.pool.truncate(core.STREAM_PAYLOAD, from)
+        return
+    }
+    let mark = e.writer.finish(mut e.history.pool, e.width, e.colour)?
+    let _ = e.history.add(mark, from, mut e.canvas.damage)?
+    e.edited = true
+    assert !e.stroking
+}
+
+/// Escape during a drag: nothing stays.
+pub fn Editor.abandon(mut e: Editor, mut damage: core.Damage)
+    needs { store.Disk } fails { store.Error } {
+    if e.stroking {
+        e.stroking = false
+        let _ = damage.add(e.writer.reach(e.history.scale(), e.width))
+        e.history.pool.truncate(core.STREAM_PAYLOAD, e.writer.start_at())
+        return
+    }
+    e.wanted = .None
+    e.take_back()?
+    assert !e.provisional
+    assert !e.stroking
+}
+
+pub fn Editor.undo(mut e: Editor) needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    if e.history.undo(mut e.canvas.damage)? { e.edited = true }
+}
+
+pub fn Editor.redo(mut e: Editor) needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    if e.history.redo(mut e.canvas.damage)? { e.edited = true }
+}
+
+/// Says if the picture is behind the annotations.
+pub fn Editor.is_behind(e: Editor) -> bool { !e.canvas.is_finished() }
+
+/// Repaints a slice of what changed. Gives true when the picture is right again. `damage` gets
+/// everything the window must then show again.
+pub fn Editor.work(mut e: Editor, original: [u8], mut damage: core.Damage) -> bool
+    needs { store.Disk } fails { store.Error } {
+    assert original.len > 0u64
+    if e.edited {
+        e.canvas.begin(mut e.history, original)?
+        damage.join(e.canvas.damage)
+        e.edited = false
+    }
+    if !e.canvas.work(mut e.history, SLICE)? { return false }
+    assert e.canvas.is_finished()
+    let .Some(to) = e.wanted else { return true }
+    e.wanted = .None
+    if to == e.last || !e.provisional && e.kind is .Stroke { return true }
+    e.replace(to)?
+    e.last = to
+    assert e.is_behind()
+    false
+}
+
+/// Copies finished pixels, with the open stroke on top, into `pixels`. The area must fit into one
+/// tile of the rasteriser.
+pub fn Editor.read(mut e: Editor, original: [u8], area: raster.Rect, mut pixels: [u8])
+    needs { store.Disk } fails { store.Error } {
+    let stride = (area.right - area.left).to_u64() * 4u64
+    assert pixels.len == stride * (area.bottom - area.top).to_u64()
+    for y in area.top..area.bottom {
+        let at = (y - area.top).to_u64() * stride
+        e.canvas.read_span(
+            original, area.left.to_u64(), y.to_u64(), mut pixels[at..at + stride],
+        )
+    }
+    if !e.stroking || e.writer.reach(e.history.scale(), e.width).meet(area).is_empty() { return }
+    e.writer.draw(
+        e.history.scale(), e.width, e.colour, mut e.history.pool, mut e.chunk, mut e.tile, area,
+        mut pixels, stride,
+    )?
+}
+
+/// A pencil line is being drawn, so every movement counts.
+pub fn Editor.is_stroking(e: Editor) -> bool { e.stroking }

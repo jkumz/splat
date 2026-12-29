@@ -1,0 +1,556 @@
+/// Computes any part of the window: picture, dimming, then the controls.
+namespace overlay
+
+const ACCENT: raster.Colour = raster.Colour { red: 116u8, green: 0u8, blue: 150u8, alpha: 255u8 }
+const ACTIVE: raster.Colour = raster.Colour { red: 39u8, green: 0u8, blue: 50u8, alpha: 255u8 }
+const LIGHTER: raster.Colour = raster.Colour { red: 146u8, green: 30u8, blue: 180u8, alpha: 255u8 }
+const WHITE: raster.Colour = raster.Colour { red: 255u8, green: 255u8, blue: 255u8, alpha: 255u8 }
+/// Of 256: how much of the picture remains outside the selection. Stock darkens by 190 of 255.
+const DIM: u32 = 65u32
+const LETTER_SIZE: i64 = 13i64
+
+const TIPS: [str; 17] = [
+    "Pencil (P)", "Line (D)", "Arrow (A)", "Box outline (S)", "Filled box (R)", "Ellipse (C)",
+    "Marker (M)", "Text (T)", "Counter", "Pixelate (B)", "Invert (I)", "Undo (Ctrl+Z)",
+    "Redo (Ctrl+Shift+Z)", "Copy (Ctrl+C)", "Save (Ctrl+S)", "Exit (Ctrl+Q)", "Accept (Enter)",
+]
+
+const HELP_LINES: u64 = 6u64
+const HELP: [str; 6] = [
+    "Drag to select an area", "Ctrl+A selects the whole screen",
+    "Enter or Ctrl+S finishes", "Mouse wheel changes the tool size",
+    "Right click picks a colour", "Esc goes back or closes",
+]
+
+/// Paints `area` of the window into `pixels`: the finished picture is there already.
+/// `area` must fit into one tile of the rasteriser.
+pub fn paint(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8]) {
+    let stride = (area.right - area.left).to_u64() * 4u64
+    assert pixels.len == stride * (area.bottom - area.top).to_u64()
+    assert area.right - area.left <= raster.TILE_SIZE.to_i64()
+    // Only the monitor being worked on has controls. The others show the plain picture.
+    if area.meet(look.area).is_empty() { return }
+    dim_outside(look, area, mut pixels, stride)
+    if look.dot is .Some(p) { paint_dot(look, s, p, mut t, area, mut pixels, stride) }
+    if look.selected {
+        paint_frame(look, s.scale, mut t, area, mut pixels, stride)
+        if look.label { paint_label(look, s.scale, mut t, area, mut pixels, stride) }
+    }
+    if look.bar_shown { paint_bar(look, s, mut t, area, mut pixels, stride) }
+    if look.help { paint_help(look, s.scale, mut t, area, mut pixels, stride) }
+    if look.bubble > 0u32 { paint_bubble(look, s.scale, mut t, area, mut pixels, stride) }
+    if look.wheel { paint_wheel(look, s.scale, mut t, area, mut pixels, stride) }
+}
+
+priv fn dim_outside(look: Look, area: raster.Rect, mut pixels: [u8], stride: u64) {
+    assert stride > 0u64
+    assert !area.is_empty()
+    let inside = if look.selected { look.box.meet(area) } else {
+        raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    }
+    for y in area.top..area.bottom {
+        let row = (y - area.top).to_u64() * stride
+        if inside.is_empty() || y < inside.top || y >= inside.bottom {
+            darken(mut pixels[row..row + stride])
+            continue
+        }
+        let left = row + (inside.left - area.left).to_u64() * 4u64
+        let right = row + (inside.right - area.left).to_u64() * 4u64
+        darken(mut pixels[row..left])
+        let end = row + stride
+        darken(mut pixels[right..end])
+    }
+}
+
+priv fn darken(mut row: [u8]) {
+    assert row.len % 4u64 == 0u64
+    assert DIM <= 256u32
+    let size = row.len
+    let pairs = std.simd.u32x8.splat(0x00FF_00FFu32)
+    let opaque = std.simd.u32x8.splat(0xFF00_0000u32)
+    let part = std.simd.u32x8.splat(DIM)
+    let at: u64 = 0u64
+    while at + 32u64 <= size {
+        let v = std.simd.u32x8.load(row, at)
+        let even = (((v & pairs) * part) >> 8u32) & pairs
+        let odd = (((v >> 8u32) & pairs) * part) & ~pairs
+        std.simd.u32x8.store(even | odd | opaque, mut row, at)
+        at += 32u64
+    }
+    while at < size {
+        for i in at..at + 3u64 { row[i] = ((row[i].to_u32() * DIM) >> 8u32).to_u8() }
+        row[at + 3u64] = 255u8
+        at += 4u64
+    }
+}
+
+priv fn point(p: Place) -> raster.Point {
+    raster.Point { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5 }
+}
+
+priv fn grown(r: raster.Rect, by: i64) -> raster.Rect {
+    assert by >= 0i64
+    assert r.left <= r.right
+    raster.Rect { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
+}
+
+priv fn around(p: Place, reach: i64) -> raster.Rect {
+    assert reach >= 0i64
+    let r = raster.Rect {
+        left: p.x - reach, top: p.y - reach, right: p.x + reach + 1i64, bottom: p.y + reach + 1i64,
+    }
+    assert !r.is_empty()
+    r
+}
+
+priv fn disc(
+    mut t: raster.Tile, p: raster.Point, radius: f64, colour: raster.Colour, area: raster.Rect,
+    mut pixels: [u8], stride: u64,
+) {
+    assert radius > 0.0
+    assert stride > 0u64
+    t.begin(area)
+    t.disc(p, radius)
+    t.paint(colour, raster.Blend.Over, mut pixels, stride)
+}
+
+priv fn handle_radius(scale: f64) -> f64 { 4.5 * scale }
+
+priv fn paint_frame(
+    look: Look, scale: f64, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    let far = handle_radius(scale).to_i64() + 2i64
+    let width = scaled(1i64, scale)
+    let r = look.box
+    assert !r.is_empty()
+    assert width > 0i64
+    if grown(r, far).meet(area).is_empty() { return }
+    let sides: [raster.Rect; 4] = [
+        raster.Rect { left: r.left, top: r.top, right: r.right, bottom: r.top + width },
+        raster.Rect { left: r.left, top: r.bottom - width, right: r.right, bottom: r.bottom },
+        raster.Rect { left: r.left, top: r.top, right: r.left + width, bottom: r.bottom },
+        raster.Rect { left: r.right - width, top: r.top, right: r.right, bottom: r.bottom },
+    ]
+    for i in 0u64..4u64 { fill(sides[i].meet(r), ACCENT, area, mut pixels, stride) }
+    for i in 0u64..8u64 {
+        let p = handle(r, i)
+        if around(p, far).meet(area).is_empty() { continue }
+        disc(mut t, point(p), handle_radius(scale), ACCENT, area, mut pixels, stride)
+    }
+}
+
+/// Fills whole pixels with an opaque colour.
+priv fn fill(
+    r: raster.Rect, colour: raster.Colour, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert colour.alpha == 255u8
+    assert stride > 0u64
+    let part = r.meet(area)
+    if part.is_empty() { return }
+    for y in part.top..part.bottom {
+        let at = (y - area.top).to_u64() * stride + (part.left - area.left).to_u64() * 4u64
+        for x in 0u64..(part.right - part.left).to_u64() {
+            let i = at + x * 4u64
+            pixels[i] = colour.red
+            pixels[i + 1u64] = colour.green
+            pixels[i + 2u64] = colour.blue
+            pixels[i + 3u64] = 255u8
+        }
+    }
+}
+
+priv fn with_alpha(c: raster.Colour, alpha: u8) -> raster.Colour {
+    raster.Colour { red: c.red, green: c.green, blue: c.blue, alpha: alpha }
+}
+
+/// Text that is at most this long can be a label.
+const LETTERS_MAX: u64 = 64u64
+
+/// The bytes of a label, in place, so that no memory is taken.
+priv fn letters(text: str) -> ([u8; 64], u64) {
+    assert text.len() > 0u64
+    assert text.len() <= LETTERS_MAX
+    let bytes: [u8; 64] = [0u8; 64]
+    for i in 0u64..text.len() { bytes[i] = text.byte(i) }
+    (bytes, text.len())
+}
+
+/// A rounded box with one line of text in its middle.
+priv fn paint_note(
+    text: str, box: raster.Rect, colour: raster.Colour, scale: f64, mut t: raster.Tile,
+    area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert !box.is_empty()
+    assert scale > 0.0
+    if box.meet(area).is_empty() { return }
+    t.begin(area)
+    t.round_box(
+        raster.Point { x: box.left.to_f64(), y: box.top.to_f64() },
+        raster.Point { x: box.right.to_f64(), y: box.bottom.to_f64() }, 4.0 * scale,
+    )
+    t.paint(colour, raster.Blend.Over, mut pixels, stride)
+    let size = LETTER_SIZE.to_f64() * scale
+    let (bytes, count) = letters(text)
+    let width = outline.text_width(bytes[0u64..count], size)
+    let left = (box.left + box.right).to_f64() / 2.0 - width / 2.0
+    // The middle of a capital letter is 0.357 em above the baseline.
+    let base = (box.top + box.bottom).to_f64() / 2.0 + size * 0.357
+    t.begin(area)
+    outline.add_text(mut t, bytes[0u64..count], raster.Point { x: left, y: base }, size)
+    t.paint(colour.contrast(), raster.Blend.Over, mut pixels, stride)
+}
+
+priv fn note_width(text: str, scale: f64) -> i64 {
+    assert text.len() > 0u64
+    assert scale > 0.0
+    let size = LETTER_SIZE.to_f64() * scale
+    let (bytes, count) = letters(text)
+    outline.text_width(bytes[0u64..count], size).to_i64() + 1i64 + scaled(12i64, scale)
+}
+
+priv fn note_height(scale: f64) -> i64 { scaled(24i64, scale) }
+
+/// Moves a box into `area` as far as it fits.
+priv fn inside(r: raster.Rect, area: raster.Rect) -> raster.Rect {
+    assert !r.is_empty()
+    assert !area.is_empty()
+    let x = std.num.max(std.num.min(0i64, area.right - r.right), area.left - r.left)
+    let y = std.num.max(std.num.min(0i64, area.bottom - r.bottom), area.top - r.top)
+    raster.Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }
+}
+
+/// Where the size label sits: inside the bottom right corner of the selection.
+priv fn label_box(look: Look, scale: f64) -> raster.Rect {
+    assert look.selected
+    // The widest text there can be, so the box does not depend on the numbers.
+    let width = note_width("00000x00000+00000+00000", scale)
+    let r = look.box
+    let gap = scaled(6i64, scale)
+    let box = inside(raster.Rect {
+        left: r.right - gap - width, top: r.bottom - gap - note_height(scale),
+        right: r.right - gap, bottom: r.bottom - gap,
+    }, look.area)
+    assert !box.is_empty()
+    box
+}
+
+priv fn paint_label(
+    look: Look, scale: f64, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    let box = label_box(look, scale)
+    if box.meet(area).is_empty() { return }
+    let digits: [u8; 32] = [32u8; 32]
+    let r = look.box
+    let end = put_number(mut digits, 0u64, r.right - r.left)
+    digits[end] = 120u8
+    end = put_number(mut digits, end + 1u64, r.bottom - r.top)
+    digits[end] = 43u8
+    end = put_number(mut digits, end + 1u64, r.left - look.area.left)
+    digits[end] = 43u8
+    end = put_number(mut digits, end + 1u64, r.top - look.area.top)
+    assert end <= 23u64
+    paint_digits(digits[0u64..end], box, scale, mut t, area, mut pixels, stride)
+}
+
+/// Writes a number in decimal and returns where it ends.
+priv fn put_number(mut to: [u8], at: u64, value: i64) -> u64 {
+    assert value >= 0i64
+    assert value <= 99_999i64
+    let count: u64 = 1u64
+    let rest = value / 10i64
+    while rest > 0i64 {
+        count += 1u64
+        rest /= 10i64
+    }
+    rest = value
+    for i in 0u64..count {
+        to[at + count - 1u64 - i] = 48u8 + (rest % 10i64).to_u8()
+        rest /= 10i64
+    }
+    at + count
+}
+
+priv fn paint_digits(
+    text: [u8], box: raster.Rect, scale: f64, mut t: raster.Tile, area: raster.Rect,
+    mut pixels: [u8], stride: u64,
+) {
+    let size = LETTER_SIZE.to_f64() * scale
+    let width = outline.text_width(text, size)
+    let right = box.right.to_f64()
+    let left = right - width - 12.0 * scale
+    assert width > 0.0
+    assert left >= box.left.to_f64()
+    t.begin(area)
+    t.round_box(
+        raster.Point { x: left, y: box.top.to_f64() },
+        raster.Point { x: right, y: box.bottom.to_f64() }, 4.0 * scale,
+    )
+    t.paint(with_alpha(ACCENT, 200u8), raster.Blend.Over, mut pixels, stride)
+    let base = (box.top + box.bottom).to_f64() / 2.0 + size * 0.357
+    t.begin(area)
+    outline.add_text(mut t, text, raster.Point { x: left + 6.0 * scale, y: base }, size)
+    t.paint(WHITE, raster.Blend.Over, mut pixels, stride)
+}
+
+priv fn paint_bar(
+    look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert look.bar.count <= s.button_count
+    assert look.bar.size > 0i64
+    for i in 0u64..look.bar.count {
+        let r = look.bar.box(i)
+        if grown(r, 1i64).meet(area).is_empty() { continue }
+        let b = s.buttons[i]
+        let hovered = look.hover is .Some(index) && index == i
+        let active = look.tool is .Some(tool) && tool == b
+        let colour = if active { ACTIVE } else if hovered { LIGHTER } else { ACCENT }
+        let half = look.bar.size.to_f64() / 2.0
+        let centre = raster.Point { x: r.left.to_f64() + half, y: r.top.to_f64() + half }
+        disc(mut t, centre, half, colour, area, mut pixels, stride)
+        let side = look.bar.size.to_f64() * 0.6
+        t.begin(area)
+        outline.add(
+            mut t, outline.ICONS + b.icon(),
+            raster.Point { x: centre.x - side / 2.0, y: centre.y - side / 2.0 },
+            side / outline.UNITS_ICON,
+        )
+        t.paint(colour.contrast(), raster.Blend.Over, mut pixels, stride)
+    }
+    if look.hover is .Some(index) {
+        let text = TIPS[s.buttons[index].icon()]
+        paint_note(
+            text, tip_box(look, s, index), ACTIVE, s.scale, mut t, area, mut pixels, stride,
+        )
+    }
+}
+
+/// The explanation of a button, below it, or above it at the bottom of the monitor.
+priv fn tip_box(look: Look, s: Session, index: u64) -> raster.Rect {
+    assert index < look.bar.count
+    let r = look.bar.box(index)
+    let width = note_width(TIPS[s.buttons[index].icon()], s.scale)
+    let height = note_height(s.scale)
+    let gap = scaled(4i64, s.scale)
+    let left = (r.left + r.right - width) / 2i64
+    let below = r.bottom + gap + height <= look.area.bottom
+    let top = if below { r.bottom + gap } else { r.top - gap - height }
+    let box = inside(raster.Rect {
+        left: left, top: top, right: left + width, bottom: top + height,
+    }, look.area)
+    assert !box.is_empty()
+    box
+}
+
+priv fn help_box(look: Look, scale: f64) -> raster.Rect {
+    assert HELP.len() == HELP_LINES
+    let width: i64 = 0i64
+    for i in 0u64..HELP_LINES { width = std.num.max(width, note_width(HELP[i], scale)) }
+    let height = HELP_LINES.to_i64() * note_height(scale)
+    let left = (look.area.left + look.area.right - width) / 2i64
+    let top = (look.area.top + look.area.bottom - height) / 2i64
+    let box = raster.Rect { left: left, top: top, right: left + width, bottom: top + height }
+    assert !box.is_empty()
+    box
+}
+
+priv fn paint_help(
+    look: Look, scale: f64, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    let box = help_box(look, scale)
+    if box.meet(area).is_empty() { return }
+    t.begin(area)
+    t.round_box(
+        raster.Point { x: box.left.to_f64(), y: box.top.to_f64() },
+        raster.Point { x: box.right.to_f64(), y: box.bottom.to_f64() }, 5.0 * scale,
+    )
+    t.paint(ACCENT, raster.Blend.Over, mut pixels, stride)
+    let size = LETTER_SIZE.to_f64() * scale
+    let line = note_height(scale).to_f64()
+    t.begin(area)
+    for i in 0u64..HELP_LINES {
+        let (bytes, count) = letters(HELP[i])
+        let width = outline.text_width(bytes[0u64..count], size)
+        let left = (box.left + box.right).to_f64() / 2.0 - width / 2.0
+        let base = box.top.to_f64() + line * (i.to_f64() + 0.5) + size * 0.357
+        outline.add_text(
+            mut t, bytes[0u64..count], raster.Point { x: left, y: base }, size,
+        )
+    }
+    t.paint(WHITE, raster.Blend.Over, mut pixels, stride)
+    assert stride > 0u64
+    assert size > 0.0
+}
+
+priv fn bubble_box(look: Look, scale: f64) -> raster.Rect {
+    let side = scaled(50i64, scale)
+    let gap = scaled(12i64, scale)
+    assert side > 0i64
+    assert gap > 0i64
+    let left = look.area.left + gap
+    let top = look.area.top + gap
+    raster.Rect { left: left, top: top, right: left + side, bottom: top + side }
+}
+
+priv fn paint_bubble(
+    look: Look, scale: f64, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    let box = bubble_box(look, scale)
+    if box.meet(area).is_empty() { return }
+    let half = (box.right - box.left).to_f64() / 2.0
+    let centre = raster.Point { x: box.left.to_f64() + half, y: box.top.to_f64() + half }
+    disc(mut t, centre, half, with_alpha(ACCENT, 180u8), area, mut pixels, stride)
+    let digits: [u8; 8] = [0u8; 8]
+    let end = put_number(mut digits, 0u64, look.bubble.to_i64())
+    let size = 18.0 * scale
+    let left = centre.x - outline.text_width(digits[0u64..end], size) / 2.0
+    t.begin(area)
+    outline.add_text(
+        mut t, digits[0u64..end], raster.Point { x: left, y: centre.y + size * 0.357 }, size,
+    )
+    t.paint(WHITE, raster.Blend.Over, mut pixels, stride)
+    assert end <= 5u64
+    assert half > 0.0
+}
+
+priv fn wheel_box(look: Look, scale: f64) -> raster.Rect {
+    assert look.wheel
+    assert scale > 0.0
+    around(look.wheel_at, wheel_radius(scale) + 2i64 * swatch_radius(scale))
+}
+
+priv fn paint_wheel(
+    look: Look, scale: f64, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    if wheel_box(look, scale).meet(area).is_empty() { return }
+    let radius = swatch_radius(scale).to_f64()
+    assert radius > 0.0
+    assert look.pick < SWATCHES
+    for i in 0u64..SWATCHES {
+        let p = point(swatch_place(look.wheel_at, i, scale))
+        if i == look.pick {
+            let ring = with_alpha(ACCENT, 155u8)
+            disc(mut t, p, radius + 6.0 * scale, ring, area, mut pixels, stride)
+        }
+        disc(mut t, p, radius + scale, WHITE, area, mut pixels, stride)
+        disc(mut t, p, radius, swatch(i), area, mut pixels, stride)
+    }
+}
+
+/// How large the dot at the pointer is, or none for tools whose size does not show as a dot.
+priv fn dot_radius(look: Look, scale: f64) -> Option<f64> {
+    let .Some(tool) = look.tool else { return .None }
+    let size = look.size.to_f64()
+    assert size >= 1.0
+    assert scale > 0.0
+    match tool {
+        .Pixelate | .Invert | .Text | .Box => .None,
+        .Marker => .Some((size + 14.0) * scale / 2.0),
+        .Counter => .Some((size + 15.0) * scale),
+        _ => .Some((size + 2.0) * scale / 2.0),
+    }
+}
+
+priv fn paint_dot(
+    look: Look, s: Session, p: Place, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8],
+    stride: u64,
+) {
+    let .Some(radius) = dot_radius(look, s.scale) else { return }
+    assert radius > 0.0
+    assert contains(look.area, p)
+    if around(p, radius.to_i64() + 2i64).meet(area).is_empty() { return }
+    let soft = look.tool == .Some(Button.Marker) || look.tool == .Some(Button.Counter)
+    let colour = if soft { with_alpha(look.colour, 90u8) } else { look.colour }
+    disc(mut t, point(p), radius, colour, area, mut pixels, stride)
+}
+
+/// Marks what differs between two looks.
+pub fn changed(old: Look, new: Look, s: Session, mut d: core.Damage) {
+    assert !old.area.is_empty()
+    assert !new.area.is_empty()
+    if old == new { return }
+    if old.area != new.area {
+        let _ = d.add(old.area)
+        let _ = d.add(new.area)
+        return
+    }
+    if old.selected != new.selected || old.selected && old.box != new.box {
+        mark_selection(old, new, s.scale, mut d)
+    }
+    if old.label != new.label && new.selected { let _ = d.add(label_box(new, s.scale)) }
+    let same_bar = old.bar == new.bar && old.bar_shown == new.bar_shown && old.tool == new.tool
+    if !same_bar || old.hover != new.hover {
+        mark_bar(old, s, mut d)
+        mark_bar(new, s, mut d)
+    }
+    if old.bubble != new.bubble { let _ = d.add(bubble_box(new, s.scale)) }
+    if old.help != new.help { let _ = d.add(help_box(new, s.scale)) }
+    if old.wheel { let _ = d.add(wheel_box(old, s.scale)) }
+    if new.wheel { let _ = d.add(wheel_box(new, s.scale)) }
+    mark_dot(old, s, mut d)
+    mark_dot(new, s, mut d)
+}
+
+priv fn mark_dot(look: Look, s: Session, mut d: core.Damage) {
+    let .Some(p) = look.dot else { return }
+    let .Some(radius) = dot_radius(look, s.scale) else { return }
+    assert radius > 0.0
+    assert contains(look.area, p)
+    let _ = d.add(around(p, radius.to_i64() + 2i64))
+}
+
+priv fn mark_bar(look: Look, s: Session, mut d: core.Damage) {
+    if !look.bar_shown { return }
+    assert look.bar.count <= BUTTONS_MAX
+    for i in 0u64..look.bar.count { let _ = d.add(grown(look.bar.box(i), 1i64)) }
+    if look.hover is .Some(index) {
+        assert index < look.bar.count
+        let _ = d.add(tip_box(look, s, index))
+    }
+}
+
+/// The frames of both selections, and the area that is in only one of them.
+priv fn mark_selection(old: Look, new: Look, scale: f64, mut d: core.Damage) {
+    assert old.selected || new.selected
+    mark_frame(old, scale, mut d)
+    mark_frame(new, scale, mut d)
+    if !old.selected {
+        let _ = d.add(new.box)
+        return
+    }
+    if !new.selected {
+        let _ = d.add(old.box)
+        return
+    }
+    let all = old.box.join(new.box)
+    let both = old.box.meet(new.box)
+    assert !all.is_empty()
+    if both.is_empty() {
+        let _ = d.add(old.box)
+        let _ = d.add(new.box)
+        return
+    }
+    let bands: [raster.Rect; 4] = [
+        raster.Rect { left: all.left, top: all.top, right: all.right, bottom: both.top },
+        raster.Rect { left: all.left, top: both.bottom, right: all.right, bottom: all.bottom },
+        raster.Rect { left: all.left, top: both.top, right: both.left, bottom: both.bottom },
+        raster.Rect { left: both.right, top: both.top, right: all.right, bottom: both.bottom },
+    ]
+    for i in 0u64..4u64 { let _ = d.add(bands[i]) }
+}
+
+priv fn mark_frame(look: Look, scale: f64, mut d: core.Damage) {
+    if !look.selected { return }
+    let far = handle_radius(scale).to_i64() + 2i64
+    let r = look.box
+    assert !r.is_empty()
+    assert r.meet(look.area) == r
+    assert far > 0i64
+    let sides: [raster.Rect; 4] = [
+        raster.Rect { left: r.left, top: r.top, right: r.right, bottom: r.top + 1i64 },
+        raster.Rect { left: r.left, top: r.bottom - 1i64, right: r.right, bottom: r.bottom },
+        raster.Rect { left: r.left, top: r.top, right: r.left + 1i64, bottom: r.bottom },
+        raster.Rect { left: r.right - 1i64, top: r.top, right: r.right, bottom: r.bottom },
+    ]
+    for i in 0u64..4u64 { let _ = d.add(grown(sides[i], far)) }
+    if look.label { let _ = d.add(label_box(look, scale)) }
+}

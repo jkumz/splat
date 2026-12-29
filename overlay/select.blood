@@ -1,0 +1,98 @@
+/// The selection rectangle: making it, moving it and pulling its edges.
+namespace overlay
+
+@derive(Copy, Eq)
+pub struct Place { pub x: i64, pub y: i64 }
+
+/// The parts of a selection the pointer can take hold of.
+@derive(Copy, Eq)
+pub enum Grip { TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom, Inside, None }
+
+/// A rectangle from two places, with the pixels of both places in it.
+pub fn between(a: Place, b: Place) -> raster.Rect {
+    let r = raster.Rect {
+        left: std.num.min(a.x, b.x), top: std.num.min(a.y, b.y),
+        right: std.num.max(a.x, b.x) + 1i64, bottom: std.num.max(a.y, b.y) + 1i64,
+    }
+    assert !r.is_empty()
+    assert r.right - r.left <= 65_536i64
+    r
+}
+
+/// The nearest pixel inside `area`.
+pub fn clamp(p: Place, area: raster.Rect) -> Place {
+    assert !area.is_empty()
+    let q = Place {
+        x: std.num.max(area.left, std.num.min(p.x, area.right - 1i64)),
+        y: std.num.max(area.top, std.num.min(p.y, area.bottom - 1i64)),
+    }
+    assert contains(area, q)
+    q
+}
+
+pub fn contains(r: raster.Rect, p: Place) -> bool {
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+/// What lies under the pointer. Corners win over sides, sides over the inside, so that small
+/// selections stay adjustable. Sides can be taken anywhere along their length.
+pub fn grip_at(r: raster.Rect, p: Place, reach: i64) -> Grip {
+    assert !r.is_empty()
+    assert reach > 0i64
+    let near_left = (p.x - r.left).abs() <= reach
+    let near_right = (p.x - r.right + 1i64).abs() <= reach
+    let near_top = (p.y - r.top).abs() <= reach
+    let near_bottom = (p.y - r.bottom + 1i64).abs() <= reach
+    if near_left && near_top { return .TopLeft }
+    if near_right && near_top { return .TopRight }
+    if near_left && near_bottom { return .BottomLeft }
+    if near_right && near_bottom { return .BottomRight }
+    let level = p.y >= r.top && p.y < r.bottom
+    let upright = p.x >= r.left && p.x < r.right
+    if near_left && level { return .Left }
+    if near_right && level { return .Right }
+    if near_top && upright { return .Top }
+    if near_bottom && upright { return .Bottom }
+    if level && upright { .Inside } else { .None }
+}
+
+/// The selection after its grip was pulled to `p`. `from` is the selection when the pull began,
+/// so passing the opposite edge turns the rectangle over.
+pub fn pull(from: raster.Rect, grip: Grip, p: Place) -> raster.Rect {
+    assert !from.is_empty()
+    let near = Place { x: from.left, y: from.top }
+    let far = Place { x: from.right - 1i64, y: from.bottom - 1i64 }
+    let r = match grip {
+        .TopLeft => between(p, far),
+        .TopRight => between(Place { x: near.x, y: p.y }, Place { x: p.x, y: far.y }),
+        .BottomLeft => between(Place { x: p.x, y: near.y }, Place { x: far.x, y: p.y }),
+        .BottomRight => between(near, p),
+        .Left => between(Place { x: p.x, y: near.y }, far),
+        .Right => between(near, Place { x: p.x, y: far.y }),
+        .Top => between(Place { x: near.x, y: p.y }, far),
+        .Bottom => between(near, Place { x: far.x, y: p.y }),
+        _ => from,
+    }
+    assert !r.is_empty()
+    r
+}
+
+/// Moves a rectangle by an amount, stopping at the edge of `area` without changing its size.
+pub fn shift(r: raster.Rect, by: Place, area: raster.Rect) -> raster.Rect {
+    assert r.meet(area) == r
+    assert !r.is_empty()
+    let x = std.num.max(area.left - r.left, std.num.min(by.x, area.right - r.right))
+    let y = std.num.max(area.top - r.top, std.num.min(by.y, area.bottom - r.bottom))
+    raster.Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }
+}
+
+/// The middle of each visible handle: corners first, then the middle of each side.
+pub fn handle(r: raster.Rect, index: u64) -> Place {
+    assert index < 8u64
+    assert !r.is_empty()
+    let x = [r.left, (r.left + r.right - 1i64) / 2i64, r.right - 1i64]
+    let y = [r.top, (r.top + r.bottom - 1i64) / 2i64, r.bottom - 1i64]
+    let columns: [u64; 8] = [0u64, 2u64, 0u64, 2u64, 0u64, 2u64, 1u64, 1u64]
+    let rows: [u64; 8] = [0u64, 0u64, 2u64, 2u64, 1u64, 1u64, 0u64, 2u64]
+    Place { x: x[columns[index]], y: y[rows[index]] }
+}

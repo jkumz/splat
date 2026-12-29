@@ -1,0 +1,567 @@
+/// The state of the selector and how input changes it.
+///
+/// Everything visible is in `Look`, a plain value. After each input the old and the new look are
+/// compared, and only the difference is painted.
+namespace overlay
+
+/// Buttons, in the order of the icon table and of stock's toolbar.
+@derive(Copy, Eq)
+pub enum Button {
+    Pencil, Line, Arrow, Outline, Box, Ellipse, Marker, Text, Counter, Pixelate, Invert, Undo,
+    Redo, Copy, Save, Exit, Accept
+}
+
+const ALL: [Button; 17] = [
+    Button.Pencil, Button.Line, Button.Arrow, Button.Outline, Button.Box, Button.Ellipse,
+    Button.Marker, Button.Text, Button.Counter, Button.Pixelate, Button.Invert, Button.Undo,
+    Button.Redo, Button.Copy, Button.Save, Button.Exit, Button.Accept,
+]
+pub const TOOLS: u64 = 11u64
+
+pub fn Button.icon(b: Button) -> u64 {
+    assert ALL.len() == 17u64
+    for i in 0u64..17u64 { if ALL[i] == b { return i } }
+    assert false
+}
+
+pub fn Button.is_tool(b: Button) -> bool { b.icon() < TOOLS }
+
+@derive(Copy, Eq)
+pub enum Key { Escape, Enter, Left, Right, Up, Down, Delete, Backspace, Letter(u8), Other }
+
+@derive(Copy)
+pub enum Input {
+    Press { button: u8, at: Place, control: bool }
+    Release { button: u8, at: Place }
+    Motion { at: Place, control: bool }
+    Key { key: Key, control: bool, shift: bool }
+}
+
+/// What the program must do after an input.
+@derive(Copy, Eq)
+pub enum Step {
+    Stay
+    Accept
+    Save
+    Cancel
+    /// Edits, for the program to pass on to the `Editor`.
+    Begin
+    Extend
+    Finish
+    Abandon
+    Undo
+    Redo
+}
+
+@derive(Copy, Eq)
+priv enum Drag {
+    None
+    /// Pressed outside a selection; the first motion starts a new one.
+    Ready
+    New
+    Move
+    Pull(Grip)
+    Draw
+}
+
+@derive(Copy, Eq)
+pub struct Look {
+    /// The monitor being worked on.
+    pub area: raster.Rect
+    pub selected: bool
+    pub box: raster.Rect
+    pub bar: Bar
+    pub bar_shown: bool
+    pub tool: Option<Button>
+    pub hover: Option<u64>
+    pub label: bool
+    /// The size shown in the corner bubble, 0 for none.
+    pub bubble: u32
+    pub wheel: bool
+    pub wheel_at: Place
+    pub pick: u64
+    pub colour: raster.Colour
+    pub help: bool
+    /// Where the tool's dot follows the pointer.
+    pub dot: Option<Place>
+    pub size: u32
+}
+
+pub struct Session {
+    pub look: Look
+    pub scale: f64
+    pub buttons: [Button; 24]
+    pub button_count: u64
+    /// Ends as soon as a selection is made.
+    pub hasty: bool
+    /// Enter ends the session, because an output was asked for.
+    pub can_accept: bool
+    priv drag: Drag
+    pub press: Place
+    pub at: Place
+    priv from: raster.Rect
+    pub locked: bool
+    sizes: [u32; 12]
+    priv label_until: u64
+    priv bubble_until: u64
+    pub now_ms: u64
+}
+
+const LABEL_MS: u64 = 3_000u64
+const BUBBLE_MS: u64 = 600u64
+pub const SIZE_MAX: u32 = 50u32
+/// Thickness for every tool, then for no tool. Stock's defaults.
+const SIZES: [u32; 12] = [
+    3u32, 3u32, 3u32, 3u32, 1u32, 3u32, 5u32, 8u32, 1u32, 2u32, 3u32, 3u32,
+]
+
+/// Stock's palette without its rainbow entry, which opens a panel that does not exist here.
+pub const SWATCHES: u64 = 9u64
+const PALETTE: [u32; 9] = [
+    0x80_0000u32, 0xFF_0000u32, 0xFF_FF00u32, 0x00_FF00u32, 0x00_8000u32, 0x00_FFFFu32,
+    0x00_00FFu32, 0xFF_00FFu32, 0x80_0080u32,
+]
+
+pub fn swatch(index: u64) -> raster.Colour {
+    assert index < SWATCHES
+    let value = PALETTE[index]
+    assert value <= 0xFF_FFFFu32
+    raster.Colour {
+        red: (value >> 16u32).to_u8(), green: ((value >> 8u32) & 255u32).to_u8(),
+        blue: (value & 255u32).to_u8(), alpha: 255u8,
+    }
+}
+
+/// A length in logical pixels, in real ones.
+pub fn scaled(length: i64, scale: f64) -> i64 {
+    assert length >= 0i64
+    assert scale > 0.0
+    std.num.max((length.to_f64() * scale + 0.5).to_i64(), 1i64)
+}
+
+pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> Session {
+    assert scale >= 1.0 && scale <= 4.0
+    assert !area.is_empty()
+    let zero = Place { x: 0i64, y: 0i64 }
+    let none = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let s = Session {
+        look: Look {
+            area: area, selected: false, box: none, bar: Bar.new(scaled(33i64, scale)),
+            bar_shown: false, tool: .None, hover: .None, label: false, bubble: 0u32,
+            wheel: false, wheel_at: zero, pick: 1u64, colour: swatch(1u64), help: true,
+            dot: .None, size: 3u32,
+        },
+        scale: scale, buttons: [Button.Exit; 24], button_count: 0u64, hasty: hasty,
+        can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
+        locked: false, sizes: SIZES, label_until: 0u64, bubble_until: 0u64, now_ms: 0u64,
+    }
+    for i in 0u64..17u64 {
+        let b = ALL[i]
+        // Text comes with its own slice, copying with the resident program.
+        if b == Button.Text || b == Button.Copy { continue }
+        if b == Button.Save && s.can_accept || b == Button.Accept && !s.can_accept { continue }
+        s.buttons[s.button_count] = b
+        s.button_count += 1u64
+    }
+    s
+}
+
+/// Shows a selection from the command line.
+pub fn Session.preset(mut s: Session, box: raster.Rect) {
+    assert !box.is_empty()
+    assert box.meet(s.look.area) == box
+    s.select(box)
+    s.settle()
+    assert s.look.bar_shown
+}
+
+priv fn Session.select(mut s: Session, box: raster.Rect) {
+    assert box.meet(s.look.area) == box
+    assert !box.is_empty()
+    s.look.selected = true
+    s.look.box = box
+    s.look.help = false
+    s.look.label = true
+    s.label_until = s.now_ms + LABEL_MS
+    assert s.label_until > s.now_ms
+}
+
+/// The selection stands still, so the buttons can be placed.
+priv fn Session.settle(mut s: Session) {
+    assert s.look.selected
+    assert s.button_count <= BUTTONS_MAX
+    let bar = s.look.bar
+    bar.place(s.look.box, s.look.area, s.button_count)
+    s.look.bar = bar
+    s.look.bar_shown = true
+    s.look.hover = .None
+    assert s.look.bar.count == s.button_count
+}
+
+priv fn Session.dismiss(mut s: Session) {
+    assert !s.look.area.is_empty()
+    s.look.selected = false
+    s.look.bar_shown = false
+    s.look.label = false
+    s.look.help = true
+    s.look.hover = .None
+    assert !s.look.selected
+}
+
+/// Which area the picture is cut to: the selection, or the whole monitor.
+pub fn Session.result(s: Session) -> raster.Rect {
+    let r = if s.look.selected { s.look.box } else { s.look.area }
+    assert !r.is_empty()
+    assert r.meet(s.look.area) == r
+    r
+}
+
+/// Milliseconds until something must disappear by itself, at most `most`.
+pub fn Session.wait_ms(s: Session, most: u64) -> u64 {
+    let wait = most
+    if s.look.label { wait = std.num.min(wait, s.label_until.saturating_sub(s.now_ms)) }
+    if s.look.bubble > 0u32 { wait = std.num.min(wait, s.bubble_until.saturating_sub(s.now_ms)) }
+    assert wait <= most
+    wait
+}
+
+pub fn Session.tick(mut s: Session, now_ms: u64) {
+    assert now_ms >= s.now_ms
+    s.now_ms = now_ms
+    if s.look.label && now_ms >= s.label_until && s.drag is .None { s.look.label = false }
+    if s.look.bubble > 0u32 && now_ms >= s.bubble_until { s.look.bubble = 0u32 }
+    assert s.now_ms == now_ms
+}
+
+/// Before the first press the work follows the pointer from monitor to monitor.
+pub fn Session.enter(mut s: Session, area: raster.Rect) {
+    assert !s.locked
+    assert !area.is_empty()
+    if area == s.look.area { return }
+    s.dismiss()
+    s.look.area = area
+    s.look.dot = .None
+    assert !s.look.selected
+}
+
+pub fn Session.on(mut s: Session, input: Input) -> Step {
+    assert s.button_count > 0u64
+    assert !s.look.area.is_empty()
+    match input {
+        .Press { button, at, control: _ } => s.on_press(button, at),
+        .Release { button, at } => s.on_release(button, at),
+        .Motion { at, control: _ } => s.on_motion(at),
+        .Key { key, control, shift } => s.on_key(key, control, shift),
+    }
+}
+
+priv fn Session.on_press(mut s: Session, button: u8, at: Place) -> Step {
+    s.at = clamp(at, s.look.area)
+    if button == 4u8 || button == 5u8 {
+        s.resize_tool(if button == 4u8 { 1i32 } else { -1i32 })
+        return Step.Stay
+    }
+    if !(s.drag is .None) { return Step.Stay }
+    s.locked = true
+    if s.look.wheel {
+        if button == 1u8 {
+            s.look.colour = swatch(s.look.pick)
+            s.look.wheel = false
+        }
+        return Step.Stay
+    }
+    if button == 3u8 {
+        s.open_wheel()
+        return Step.Stay
+    }
+    if button != 1u8 { return Step.Stay }
+    if s.look.bar_shown {
+        if s.look.bar.hit(s.at) is .Some(index) { return s.push(s.buttons[index]) }
+    }
+    s.press = s.at
+    if s.look.tool is .Some(_) {
+        s.drag = Drag.Draw
+        s.look.dot = .None
+        return Step.Begin
+    }
+    s.from = s.look.box
+    let grip = if s.look.selected { grip_at(s.look.box, s.at, s.reach()) } else { Grip.None }
+    s.drag = match grip {
+        .None => Drag.Ready,
+        .Inside => Drag.Move,
+        _ => Drag.Pull(grip),
+    }
+    assert !(s.drag is .None)
+    Step.Stay
+}
+
+/// Half the side of a handle's hit area.
+priv fn Session.reach(s: Session) -> i64 { scaled(9i64, s.scale) }
+
+priv fn Session.on_motion(mut s: Session, at: Place) -> Step {
+    let area = s.look.area
+    s.at = clamp(at, area)
+    assert contains(area, s.at)
+    if s.look.wheel {
+        if s.swatch_at(s.at) is .Some(index) { s.look.pick = index }
+        return Step.Stay
+    }
+    match s.drag {
+        .None => {
+            s.look.hover = if s.look.bar_shown { s.look.bar.hit(s.at) } else { .None }
+            let busy = s.look.hover is .Some(_) || s.look.tool is .None
+            s.look.dot = if busy { .None } else { .Some(s.at) }
+        }
+        .Ready => {
+            if s.at == s.press && at == s.press { return Step.Stay }
+            s.drag = Drag.New
+            s.look.bar_shown = false
+            s.select(between(s.press, s.at))
+        }
+        .New => s.select(between(s.press, s.at)),
+        .Move => {
+            let by = Place { x: s.at.x - s.press.x, y: s.at.y - s.press.y }
+            if by == (Place { x: 0i64, y: 0i64 }) && s.look.box == s.from { return Step.Stay }
+            s.look.bar_shown = false
+            s.select(shift(s.from, by, area))
+        }
+        .Pull(grip) => {
+            if s.at == s.press && s.look.box == s.from { return Step.Stay }
+            s.look.bar_shown = false
+            s.select(pull(s.from, grip, s.at))
+        }
+        .Draw => {
+            // The buttons must not hide what is being drawn under them.
+            if s.look.selected { s.look.bar_shown = s.look.bar.hit(s.at) is .None }
+            return Step.Extend
+        }
+    }
+    assert s.drag is .None || s.locked
+    Step.Stay
+}
+
+priv fn Session.on_release(mut s: Session, button: u8, at: Place) -> Step {
+    if button != 1u8 { return Step.Stay }
+    s.at = clamp(at, s.look.area)
+    let drag = s.drag
+    assert drag is .None || s.locked
+    s.drag = Drag.None
+    match drag {
+        .None => Step.Stay,
+        .Draw => {
+            if s.look.selected { s.look.bar_shown = true }
+            Step.Finish
+        }
+        .Ready => {
+            s.dismiss()
+            Step.Stay
+        }
+        .New => {
+            s.settle()
+            if s.hasty { Step.Accept } else { Step.Stay }
+        }
+        _ => {
+            s.settle()
+            Step.Stay
+        }
+    }
+}
+
+/// A button was pressed, or its key.
+priv fn Session.push(mut s: Session, b: Button) -> Step {
+    assert s.drag is .None
+    if b.is_tool() {
+        let same = s.look.tool is .Some(tool) && tool == b
+        s.look.tool = if same { .None } else { .Some(b) }
+        s.look.dot = .None
+        s.look.size = s.sizes[s.size_index()]
+        assert s.look.size >= 1u32
+        return Step.Stay
+    }
+    assert !b.is_tool()
+    match b {
+        .Undo => Step.Undo,
+        .Redo => Step.Redo,
+        .Save => if s.can_accept { Step.Stay } else { Step.Save },
+        .Accept => if s.can_accept { Step.Accept } else { Step.Stay },
+        .Exit => Step.Cancel,
+        _ => Step.Stay,
+    }
+}
+
+priv fn Session.size_index(s: Session) -> u64 {
+    assert s.sizes.len == TOOLS + 1u64
+    let index = if s.look.tool is .Some(tool) { tool.icon() } else { TOOLS }
+    assert index <= TOOLS
+    index
+}
+
+priv fn Session.resize_tool(mut s: Session, by: i32) {
+    assert by == 1i32 || by == -1i32
+    let index = s.size_index()
+    let size = std.num.max(std.num.min(s.sizes[index].to_i32() + by, SIZE_MAX.to_i32()), 1i32)
+    s.sizes[index] = size.to_u32()
+    s.look.size = size.to_u32()
+    s.look.bubble = size.to_u32()
+    s.bubble_until = s.now_ms + BUBBLE_MS
+    assert s.look.size <= SIZE_MAX
+}
+
+/// Radius of the ring of colours, and of one colour, in pixels.
+pub fn wheel_radius(scale: f64) -> i64 { scaled(60i64, scale) }
+pub fn swatch_radius(scale: f64) -> i64 { scaled(10i64, scale) }
+
+priv fn Session.open_wheel(mut s: Session) {
+    let far = wheel_radius(s.scale) + 2i64 * swatch_radius(s.scale)
+    let area = s.look.area
+    s.look.wheel = true
+    s.look.dot = .None
+    // On a monitor smaller than the wheel the left and top edge win.
+    s.look.wheel_at = Place {
+        x: std.num.max(std.num.min(s.at.x, area.right - far), area.left + far),
+        y: std.num.max(std.num.min(s.at.y, area.bottom - far), area.top + far),
+    }
+    for i in 0u64..SWATCHES { if swatch(i) == s.look.colour { s.look.pick = i } }
+    assert s.look.pick < SWATCHES
+}
+
+/// The middle of a colour on the wheel: the first one at the top, then against the clock.
+pub fn swatch_place(centre: Place, index: u64, scale: f64) -> Place {
+    assert index < SWATCHES
+    assert scale > 0.0
+    let angle = index.to_f64() * 6.283185307179586 / SWATCHES.to_f64()
+    let radius = wheel_radius(scale).to_f64()
+    Place {
+        x: centre.x - (radius * angle.sin()).round().to_i64(),
+        y: centre.y - (radius * angle.cos()).round().to_i64(),
+    }
+}
+
+priv fn Session.swatch_at(s: Session, p: Place) -> Option<u64> {
+    assert s.look.wheel
+    let reach = swatch_radius(s.scale)
+    assert reach > 0i64
+    for i in 0u64..SWATCHES {
+        let q = swatch_place(s.look.wheel_at, i, s.scale)
+        if (p.x - q.x).abs() <= reach && (p.y - q.y).abs() <= reach { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Session.on_key(mut s: Session, key: Key, control: bool, shift_held: bool) -> Step {
+    assert s.button_count > 0u64
+    // A key in the middle of a drag would change what the drag means.
+    if !(s.drag is .None) {
+        if key != Key.Escape { return Step.Stay }
+        return s.stop_drag()
+    }
+    match key {
+        .Escape => s.back(),
+        .Enter => if s.can_accept { Step.Accept } else { Step.Stay },
+        .Left => s.nudge(-1i64, 0i64, shift_held),
+        .Right => s.nudge(1i64, 0i64, shift_held),
+        .Up => s.nudge(0i64, -1i64, shift_held),
+        .Down => s.nudge(0i64, 1i64, shift_held),
+        .Backspace => {
+            if control {
+                s.look.tool = .None
+                s.look.dot = .None
+                s.dismiss()
+            }
+            Step.Stay
+        }
+        .Letter(letter) => {
+            if control { s.on_command(letter, shift_held) } else { s.on_letter(letter) }
+        }
+        _ => Step.Stay,
+    }
+}
+
+priv fn Session.stop_drag(mut s: Session) -> Step {
+    let drag = s.drag
+    assert !(drag is .None)
+    s.drag = Drag.None
+    if drag is .Draw {
+        if s.look.selected { s.look.bar_shown = true }
+        return Step.Abandon
+    }
+    if s.look.selected { s.settle() }
+    assert s.drag is .None
+    Step.Stay
+}
+
+/// Escape takes away one layer at a time, and closes when nothing is left.
+priv fn Session.back(mut s: Session) -> Step {
+    assert s.drag is .None
+    if s.look.wheel {
+        s.look.wheel = false
+        return Step.Stay
+    }
+    if s.look.tool is .Some(_) {
+        s.look.tool = .None
+        s.look.dot = .None
+        return Step.Stay
+    }
+    assert !s.look.wheel
+    Step.Cancel
+}
+
+/// Arrow keys move the selection by one pixel, with Shift its right or bottom edge.
+priv fn Session.nudge(mut s: Session, x: i64, y: i64, edge: bool) -> Step {
+    assert x.abs() + y.abs() == 1i64
+    if !s.look.selected { return Step.Stay }
+    let r = s.look.box
+    assert r.meet(s.look.area) == r
+    if edge {
+        r.right = std.num.max(r.left + 1i64, std.num.min(r.right + x, s.look.area.right))
+        r.bottom = std.num.max(r.top + 1i64, std.num.min(r.bottom + y, s.look.area.bottom))
+    } else { r = shift(r, Place { x: x, y: y }, s.look.area) }
+    s.select(r)
+    s.settle()
+    assert s.look.bar_shown
+    Step.Stay
+}
+
+priv fn Session.on_command(mut s: Session, letter: u8, shift_held: bool) -> Step {
+    assert s.drag is .None
+    assert letter >= 32u8
+    match letter {
+        97u8 => {
+            s.select(s.look.area)
+            s.settle()
+            if s.hasty { Step.Accept } else { Step.Stay }
+        }
+        113u8 => Step.Cancel,
+        115u8 => s.push(Button.Save),
+        122u8 => if shift_held { Step.Redo } else { Step.Undo },
+        _ => Step.Stay,
+    }
+}
+
+priv fn Session.on_letter(mut s: Session, letter: u8) -> Step {
+    assert s.drag is .None
+    assert letter >= 32u8
+    let b = match letter {
+        112u8 => Button.Pencil,
+        100u8 => Button.Line,
+        97u8 => Button.Arrow,
+        115u8 => Button.Outline,
+        114u8 => Button.Box,
+        99u8 => Button.Ellipse,
+        109u8 => Button.Marker,
+        98u8 => Button.Pixelate,
+        105u8 => Button.Invert,
+        _ => return Step.Stay,
+    }
+    s.push(b)
+}
+
+/// The shape the pointer should have.
+pub fn Session.grip(s: Session) -> Grip {
+    if s.look.tool is .Some(_) || s.look.wheel || !s.look.selected { return Grip.None }
+    if s.drag is .Pull(grip) { return grip }
+    if s.drag is .Move { return Grip.Inside }
+    assert !s.look.box.is_empty()
+    assert s.reach() > 0i64
+    grip_at(s.look.box, s.at, s.reach())
+}

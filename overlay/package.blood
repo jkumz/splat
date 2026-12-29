@@ -1,0 +1,11 @@
+/// What the selector does and how it looks. No window system code.
+Package {
+    name: "overlay"
+    caps: []
+    deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "outline", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "store", caps: [] },
+    ]
+}
