@@ -36,7 +36,13 @@ pub fn Bus.new() -> Bus {
     }
 }
 
-/// The name the bus gave us at the last login.
+/// Writes the name the bus gave us at the last login.
+pub fn Bus.put_own_name(mut b: Bus) {
+    assert b.name_size > 0u64
+    assert b.name_size <= NAME_MAX
+    b.out.put_text_of(b.name[0u64..b.name_size])
+}
+
 pub fn Bus.own_name(b: Bus) -> [u8] {
     assert b.name_size > 0u64
     assert b.name_size <= NAME_MAX

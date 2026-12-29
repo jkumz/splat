@@ -1,0 +1,417 @@
+/// The icon in the tray and its menu, as calls that a desktop's panel makes.
+///
+/// The names and types are those of the StatusNotifierItem and dbusmenu interfaces. What each
+/// panel really asks for is in docs/reviews/tray.md.
+namespace shot
+
+const SMALL: u64 = 22u64
+const LARGE: u64 = 44u64
+const ICONS_SIZE: u64 = SMALL * SMALL * 4u64 + LARGE * LARGE * 4u64
+const MENU_VERSION: u32 = 2u32
+/// The menu never changes.
+const MENU_REVISION: u32 = 1u32
+const MENU_ENTRIES: u32 = 5u32
+const MENU_LINE: u32 = 4u32
+/// More than any panel asks for at once.
+const IDS_MAX: u64 = 64u64
+const ITEM_PROPERTIES: u64 = 9u64
+const MENU_PROPERTIES: u64 = 4u64
+
+const ROOT_XML: str = "<node>
+<interface name=\"org.flameshot.Flameshot\">
+<method name=\"captureScreen\"/></interface>
+<node name=\"StatusNotifierItem\"/>
+<node name=\"MenuBar\"/></node>"
+
+const ITEM_XML: str = "<node><interface name=\"org.kde.StatusNotifierItem\">
+<property name=\"Category\" type=\"s\" access=\"read\"/>
+<property name=\"Id\" type=\"s\" access=\"read\"/>
+<property name=\"Title\" type=\"s\" access=\"read\"/>
+<property name=\"Status\" type=\"s\" access=\"read\"/>
+<property name=\"IconName\" type=\"s\" access=\"read\"/>
+<property name=\"IconPixmap\" type=\"a(iiay)\" access=\"read\"/>
+<property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>
+<property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/>
+<property name=\"Menu\" type=\"o\" access=\"read\"/>
+<method name=\"Activate\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"i\" direction=\"in\"/>
+</method>
+<method name=\"SecondaryActivate\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"i\" direction=\"in\"/>
+</method>
+<method name=\"ContextMenu\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"i\" direction=\"in\"/>
+</method>
+<method name=\"Scroll\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"s\" direction=\"in\"/>
+</method>
+</interface></node>"
+
+const MENU_XML: str = "<node><interface name=\"com.canonical.dbusmenu\">
+<property name=\"Version\" type=\"u\" access=\"read\"/>
+<property name=\"Status\" type=\"s\" access=\"read\"/>
+<property name=\"TextDirection\" type=\"s\" access=\"read\"/>
+<property name=\"IconThemePath\" type=\"as\" access=\"read\"/>
+<method name=\"GetLayout\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"as\" direction=\"in\"/>
+<arg type=\"u\" direction=\"out\"/>
+<arg type=\"(ia{sv}av)\" direction=\"out\"/>
+</method>
+<method name=\"GetGroupProperties\">
+<arg type=\"ai\" direction=\"in\"/>
+<arg type=\"as\" direction=\"in\"/>
+<arg type=\"a(ia{sv})\" direction=\"out\"/>
+</method>
+<method name=\"Event\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"s\" direction=\"in\"/>
+<arg type=\"v\" direction=\"in\"/>
+<arg type=\"u\" direction=\"in\"/>
+</method>
+<method name=\"AboutToShow\">
+<arg type=\"i\" direction=\"in\"/>
+<arg type=\"b\" direction=\"out\"/>
+</method>
+<signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal>
+</interface></node>"
+
+/// One pixel of the icon, a selection frame around a dot on a coloured tile. Its place is given
+/// in 44ths, so both sizes come from the same drawing.
+priv fn pixel(x: u64, y: u64) -> u32 {
+    assert x < LARGE
+    assert y < LARGE
+    // Distance from the nearest edge, the same on all four sides.
+    let across = std.num.min(x, LARGE - 1u64 - x)
+    let down = std.num.min(y, LARGE - 1u64 - y)
+    if across + down < 6u64 { return 0u32 }
+    let on_side = across >= 8u64 && across < 12u64 && down >= 8u64 && down < 18u64
+    let on_top = down >= 8u64 && down < 12u64 && across >= 8u64 && across < 18u64
+    if on_side || on_top || across >= 18u64 && down >= 18u64 { return 0xFFFF_FFFFu32 }
+    0xFF1F_7A8Cu32
+}
+
+/// Both sizes, as alpha, red, green, blue.
+pub fn draw_icons() -> Vec<u8> {
+    let all = std.Vec.filled<u8>(ICONS_SIZE, 0u8)
+    let at: u64 = 0u64
+    let sizes: [u64; 2] = [SMALL, LARGE]
+    for k in 0u64..2u64 {
+        let scale = LARGE / sizes[k]
+        for i in 0u64..sizes[k] * sizes[k] {
+            let colour = pixel(i % sizes[k] * scale, i / sizes[k] * scale)
+            for shift in 0u32..4u32 {
+                all[at] = ((colour >> (24u32 - shift * 8u32)) & 255u32).to_u8()
+                at += 1u64
+            }
+        }
+    }
+    assert at == ICONS_SIZE
+    assert all.len() == ICONS_SIZE
+    all
+}
+
+/// Answers any call that comes in.
+pub fn Desk.answer(mut d: Desk) -> Wish {
+    let interface = d.link.in.interface
+    let menu = d.link.in.is(d.link.in.path, MENU_PATH)
+    let item = d.link.in.is(d.link.in.path, ITEM_PATH)
+    let root = d.link.in.is(d.link.in.path, "/")
+    assert d.link.in.kind == bus.CALL
+    if d.link.in.is(interface, "org.freedesktop.DBus.Peer") && d.is_member("Ping") {
+        d.done()
+        return Wish.Nothing
+    }
+    if !menu && !item && !root {
+        d.link.refuse(bus.UNKNOWN_OBJECT, "there is no such object")
+        return Wish.Nothing
+    }
+    if d.is_member("Introspect") {
+        let xml = if menu { MENU_XML } else if item { ITEM_XML } else { ROOT_XML }
+        d.reply_text(xml)
+        return Wish.Nothing
+    }
+    if d.link.in.is(interface, PROPERTIES) {
+        d.answer_properties(if menu { MENU } else if item { ITEM } else { STOCK }, menu, item)
+        return Wish.Nothing
+    }
+    // A caller may leave the interface out.
+    let any = d.link.in.is(interface, "")
+    if menu && (any || d.link.in.is(interface, MENU)) { return d.answer_menu() }
+    if item && (any || d.link.in.is(interface, ITEM)) { return d.answer_item() }
+    if root && (any || d.link.in.is(interface, STOCK)) && d.is_member("captureScreen") {
+        d.done()
+        return Wish.Capture
+    }
+    assert d.link.out.is_empty()
+    d.link.refuse(bus.UNKNOWN_METHOD, "there is no such method")
+    Wish.Nothing
+}
+
+priv fn Desk.is_member(d: Desk, name: str) -> bool { d.link.in.is(d.link.in.member, name) }
+
+/// An empty answer.
+priv fn Desk.done(mut d: Desk) {
+    assert d.link.in.kind == bus.CALL
+    if d.link.reply("") { let _ = d.link.out.end() }
+}
+
+priv fn Desk.reply_text(mut d: Desk, text: str) {
+    assert text.len() > 0u64
+    assert text.len() < bus.MESSAGE_MAX / 2u64
+    if !d.link.reply("s") { return }
+    d.link.out.put_text(text)
+    let _ = d.link.out.end()
+}
+
+priv fn Desk.answer_item(mut d: Desk) -> Wish {
+    assert d.link.in.kind == bus.CALL
+    if d.is_member("Activate") {
+        d.done()
+        return Wish.Capture
+    }
+    let harmless = d.is_member("SecondaryActivate") || d.is_member("ContextMenu")
+        || d.is_member("Scroll")
+    if harmless { d.done() } else { d.link.refuse(bus.UNKNOWN_METHOD, "there is no such method") }
+    Wish.Nothing
+}
+
+priv fn property_name(menu: bool, i: u64) -> str {
+    assert ITEM_PROPERTIES > MENU_PROPERTIES
+    assert i < ITEM_PROPERTIES
+    if menu {
+        return match i {
+            0u64 => "Version", 1u64 => "Status", 2u64 => "TextDirection", _ => "IconThemePath",
+        }
+    }
+    match i {
+        0u64 => "Category",
+        1u64 => "Id",
+        2u64 => "Title",
+        3u64 => "Status",
+        4u64 => "IconName",
+        5u64 => "IconPixmap",
+        6u64 => "ToolTip",
+        7u64 => "ItemIsMenu",
+        _ => "Menu",
+    }
+}
+
+/// The type of a property and then its value.
+priv fn Desk.put_property(mut d: Desk, menu: bool, i: u64) {
+    assert i < ITEM_PROPERTIES
+    assert d.icon.len() == ICONS_SIZE
+    if menu {
+        match i {
+            0u64 => {
+                d.link.out.put_signature("u")
+                d.link.out.put32(MENU_VERSION)
+            }
+            1u64 => d.put_variant("s", "normal"),
+            2u64 => d.put_variant("s", "ltr"),
+            _ => {
+                d.link.out.put_signature("as")
+                let none = d.link.out.open(4u64)
+                d.link.out.close(none)
+            }
+        }
+        return
+    }
+    match i {
+        0u64 => d.put_variant("s", "ApplicationStatus"),
+        1u64 => d.put_variant("s", "shot"),
+        2u64 => d.put_variant("s", "Screenshot"),
+        3u64 => d.put_variant("s", "Active"),
+        4u64 => d.put_variant("s", ""),
+        5u64 => d.put_icons(),
+        6u64 => {
+            d.link.out.put_signature("(sa(iiay)ss)")
+            d.link.out.align(8u64)
+            d.link.out.put_text("")
+            let none = d.link.out.open(8u64)
+            d.link.out.close(none)
+            d.link.out.put_text("Take a screenshot")
+            d.link.out.put_text("")
+        }
+        // Said openly, because XFCE and Waybar take it for true otherwise.
+        7u64 => {
+            d.link.out.put_signature("b")
+            d.link.out.put_flag(false)
+        }
+        _ => d.put_variant("o", MENU_PATH),
+    }
+}
+
+priv fn Desk.put_variant(mut d: Desk, signature: str, text: str) {
+    assert signature == "s" || signature == "o"
+    assert text.len() < 256u64
+    d.link.out.put_signature(signature)
+    d.link.out.put_text(text)
+}
+
+priv fn Desk.put_icons(mut d: Desk) {
+    d.link.out.put_signature("a(iiay)")
+    let list = d.link.out.open(8u64)
+    let at: u64 = 0u64
+    let sizes: [u64; 2] = [SMALL, LARGE]
+    for k in 0u64..2u64 {
+        let size = sizes[k] * sizes[k] * 4u64
+        d.link.out.align(8u64)
+        d.link.out.put32(sizes[k].to_u32())
+        d.link.out.put32(sizes[k].to_u32())
+        let pixels = d.link.out.open(1u64)
+        d.link.out.put_bytes(d.icon[at..at + size])
+        d.link.out.close(pixels)
+        at += size
+    }
+    assert at == ICONS_SIZE
+    assert at < bus.MESSAGE_MAX
+    d.link.out.close(list)
+}
+
+/// `Get`, `GetAll` and `Set` for one of our interfaces.
+priv fn Desk.answer_properties(mut d: Desk, interface: str, menu: bool, item: bool) {
+    assert interface.len() > 0u64
+    let asked = d.link.in.get_text() catch {
+        _ => return d.link.refuse(bus.BAD_ARGUMENTS, "an interface name is missing")
+    }
+    if !d.link.in.is(asked, interface) {
+        d.link.refuse(bus.UNKNOWN_INTERFACE, "this object has no such interface")
+        return
+    }
+    let count = if menu { MENU_PROPERTIES } else if item { ITEM_PROPERTIES } else { 0u64 }
+    if d.is_member("GetAll") {
+        if !d.link.reply("a{sv}") { return }
+        let list = d.link.out.open(8u64)
+        for i in 0u64..count {
+            d.link.out.align(8u64)
+            d.link.out.put_text(property_name(menu, i))
+            d.put_property(menu, i)
+        }
+        d.link.out.close(list)
+        let sent = d.link.out.end()
+        assert sent is .Some(_)
+        return
+    }
+    if d.is_member("Set") { return d.link.refuse(bus.READ_ONLY, "nothing can be set") }
+    if !d.is_member("Get") { return d.link.refuse(bus.UNKNOWN_METHOD, "there is no such method") }
+    let name = d.link.in.get_text() catch {
+        _ => return d.link.refuse(bus.BAD_ARGUMENTS, "a property name is missing")
+    }
+    for i in 0u64..count {
+        if !d.link.in.is(name, property_name(menu, i)) { continue }
+        if d.link.reply("v") {
+            d.put_property(menu, i)
+            let _ = d.link.out.end()
+        }
+        return
+    }
+    d.link.refuse(bus.UNKNOWN_PROPERTY, "there is no such property")
+}
+
+priv fn label_of(id: u32) -> str {
+    assert id > 0u32
+    assert id <= MENU_ENTRIES
+    match id {
+        1u32 => "Take screenshot",
+        2u32 => "Copy full screen",
+        3u32 => "Save full screen",
+        5u32 => "Quit",
+        _ => "",
+    }
+}
+
+/// Number and properties of an entry. Entry 0 is the menu itself.
+priv fn Desk.put_entry(mut d: Desk, id: u32) {
+    assert id <= MENU_ENTRIES
+    d.link.out.align(8u64)
+    d.link.out.put32(id)
+    let list = d.link.out.open(8u64)
+    if id == 0u32 { d.link.out.entry_text("children-display", "s", "submenu") }
+    else if id == MENU_LINE { d.link.out.entry_text("type", "s", "separator") }
+    else { d.link.out.entry_text("label", "s", label_of(id)) }
+    d.link.out.close(list)
+    assert MENU_LINE < MENU_ENTRIES
+}
+
+priv fn Desk.answer_menu(mut d: Desk) -> Wish {
+    assert d.link.in.kind == bus.CALL
+    let wish = Wish.Nothing
+    let good = true
+    try {
+        if d.is_member("GetLayout") { d.put_layout()? }
+        else if d.is_member("GetGroupProperties") { d.put_group()? }
+        else if d.is_member("AboutToShow") {
+            if d.link.reply("b") {
+                d.link.out.put_flag(false)
+                let _ = d.link.out.end()
+            }
+        } else if d.is_member("Event") { wish = d.on_event()? }
+        else { d.link.refuse(bus.UNKNOWN_METHOD, "there is no such method") }
+    } catch { _ => { good = false } }
+    if !good { d.link.refuse(bus.BAD_ARGUMENTS, "these arguments make no sense") }
+    assert good || wish == Wish.Nothing
+    wish
+}
+
+/// The whole menu, or one entry of it. Panels may say which properties and how many levels they
+/// want, but sending all of them is allowed and there is only one level.
+priv fn Desk.put_layout(mut d: Desk) fails { bus.Error } {
+    let parent = d.link.in.get32()?
+    if parent > MENU_ENTRIES { fail bus.Error.Malformed }
+    if !d.link.reply("u(ia{sv}av)") { return }
+    d.link.out.put32(MENU_REVISION)
+    d.put_entry(parent)
+    let children = d.link.out.open(4u64)
+    if parent == 0u32 {
+        for id in 1u32..MENU_ENTRIES + 1u32 {
+            d.link.out.put_signature("(ia{sv}av)")
+            d.put_entry(id)
+            let none = d.link.out.open(4u64)
+            d.link.out.close(none)
+        }
+    }
+    d.link.out.close(children)
+    let sent = d.link.out.end()
+    assert sent is .Some(_)
+    assert parent <= MENU_ENTRIES
+}
+
+/// Properties of the entries in a list, or of all if the list is empty.
+priv fn Desk.put_group(mut d: Desk) fails { bus.Error } {
+    let count = d.link.in.open32()?
+    if count > IDS_MAX { fail bus.Error.Malformed }
+    if !d.link.reply("a(ia{sv})") { return }
+    let list = d.link.out.open(8u64)
+    if count == 0u64 { for id in 0u32..MENU_ENTRIES + 1u32 { d.put_entry(id) } }
+    for _ in 0u64..count {
+        // The size was checked before the answer was begun, so this cannot fail halfway.
+        let id = d.link.in.get32() catch { _ => MENU_ENTRIES + 1u32 }
+        if id <= MENU_ENTRIES { d.put_entry(id) }
+    }
+    d.link.out.close(list)
+    let sent = d.link.out.end()
+    assert sent is .Some(_)
+    assert count <= IDS_MAX
+}
+
+priv fn Desk.on_event(mut d: Desk) -> Wish fails { bus.Error } {
+    if !d.link.in.is(d.link.in.signature, "isvu") { fail bus.Error.Malformed }
+    let id = d.link.in.get32()?
+    let what = d.link.in.get_text()?
+    d.done()
+    assert MENU_ENTRIES == 5u32
+    if !d.link.in.is(what, "clicked") { return Wish.Nothing }
+    match id {
+        1u32 => Wish.MenuCapture,
+        2u32 => Wish.MenuCopy,
+        3u32 => Wish.MenuSave,
+        5u32 => Wish.Quit,
+        _ => Wish.Nothing,
+    }
+}

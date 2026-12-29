@@ -3,13 +3,15 @@ namespace shot
 
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
-usage: shot        [--hotkey KEY]
+usage: shot        [--hotkey KEY] [--no-tray] [--no-notifications]
        shot gui    [-c] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
        shot full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
        shot screen [-n NUMBER] [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
   (no command)     stay in the background and start gui with a hotkey
   --hotkey KEY     such as Print (the default), Ctrl+Shift+S, F9, or none
+  --no-tray        no icon in the tray
+  --no-notifications  messages only go to standard error
   gui              select, draw, then copy, save or accept
   full             all monitors in one picture
   screen           one monitor, by default the one under the pointer
@@ -50,6 +52,10 @@ pub struct Options {
     /// Stay in the background.
     pub stay: bool
     pub hotkey: Option<x11.Chord>
+    pub tray: bool
+    pub notices: bool
+    /// Started by the resident, which shows the messages.
+    pub tell: bool
 }
 
 /// Why the command line was refused, in words for the user.
@@ -101,6 +107,11 @@ priv fn parse_resident(args: Vec<str>, mut o: Options) fails { Usage } {
     assert o.hotkey is .Some(_)
     let i: u64 = 0u64
     while i < args.len() {
+        if args[i] == "--no-tray" || args[i] == "--no-notifications" {
+            if args[i] == "--no-tray" { o.tray = false } else { o.notices = false }
+            i += 1u64
+            continue
+        }
         if args[i] != "--hotkey" { fail Usage.Bad("unknown option ${args[i]}") }
         if i + 1u64 == args.len() { fail Usage.Bad("--hotkey needs a key, such as Ctrl+Print") }
         let value = args[i + 1u64]
@@ -112,14 +123,31 @@ priv fn parse_resident(args: Vec<str>, mut o: Options) fails { Usage } {
     }
 }
 
+/// Options without a value. Says if `name` is one.
+priv fn Options.set_switch(mut o: Options, name: str) -> bool {
+    assert !o.stay
+    match name {
+        "-r" | "--raw" => { o.raw = true }
+        "-c" | "--clipboard" => { o.copy = true }
+        "-g" | "--print-geometry" => { o.geometry = true }
+        "-s" | "--accept-on-select" => { o.hasty = true }
+        "-h" | "--help" => { o.help = true }
+        "--tell" => { o.tell = true }
+        _ => return false,
+    }
+    assert name.starts_with("-")
+    true
+}
+
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
         gui: false, geometry: false, hasty: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
         help: false, font: "", copy: false,
         hold: false, stay: false, hotkey: .None,
+        tray: true, notices: true, tell: false,
     }
-    if args.len() == 0u64 || args[0u64] == "--hotkey" {
+    if args.len() == 0u64 || args[0u64].starts_with("--") && args[0u64] != "--help" {
         parse_resident(args, mut o)?
         return o
     }
@@ -138,26 +166,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     while i < args.len() {
         let name = args[i]
         i += 1u64
-        if name == "-r" || name == "--raw" {
-            o.raw = true
-            continue
-        }
-        if name == "-c" || name == "--clipboard" {
-            o.copy = true
-            continue
-        }
-        if name == "-g" || name == "--print-geometry" {
-            o.geometry = true
-            continue
-        }
-        if name == "-s" || name == "--accept-on-select" {
-            o.hasty = true
-            continue
-        }
-        if name == "-h" || name == "--help" {
-            o.help = true
-            continue
-        }
+        if o.set_switch(name) { continue }
         if i == args.len() { fail Usage.Bad("unknown option or missing value: ${name}") }
         let value = args[i]
         i += 1u64

@@ -13,7 +13,9 @@ const AUTHORITY_SIZE_MAX: u64 = 1u64 << 20u64
 
 /// What goes wrong outside the packages.
 pub enum Failure {
-    NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled, Open, NotCopied
+    NoDisplay, NoServer, Monitor { count: u64 }, Outside, Busy, Cancelled, Open
+    /// Where the picture was saved instead, or nothing.
+    NotCopied { path: str }
 }
 
 pub struct Plan { pub area: raster.Rect, pub monitors: [raster.Rect; 16], pub count: u64 }
@@ -279,8 +281,7 @@ priv fn draw(o: Options) -> str
     if copying && !copy_edited(s) {
         // The drawing must not be lost, whatever is wrong with the clipboard.
         if !saving { path = save_edited(s, o)? }
-        std.sys.Stdio.eprintln("shot: the picture is in ${path}")
-        fail Failure.NotCopied
+        fail Failure.NotCopied { path: path }
     }
     if !o.geometry { return path }
     if saving { "${s.geometry()}\n${path}" } else { s.geometry() }
@@ -333,13 +334,16 @@ priv fn shoot(o: Options) -> str
     if o.raw { write_picture(plan, picture.borrow(), 1i32)? }
     let saving = o.path.len() > 0u64 || !o.raw && !o.copy
     let path = if saving { save(plan, picture.borrow(), o)? } else { "" }
-    if o.copy && !copy_picture(plan, picture.borrow()) { fail Failure.NotCopied }
+    if o.copy && !copy_picture(plan, picture.borrow()) {
+        fail Failure.NotCopied { path: path }
+    }
     assert saving == (path.len() > 0u64)
     path
 }
 
-/// Takes the picture and explains any failure in the user's words. Returns the exit status.
-priv fn run(o: Options) -> u8
+/// Takes the picture and explains any failure in the user's words. Gives the exit status, and
+/// the path or the explanation.
+priv fn attempt(o: Options) -> (u8, str)
     needs { host.Sys, host.Spawn, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random, std.sys.Stdio } {
@@ -347,41 +351,82 @@ priv fn run(o: Options) -> u8
     assert !o.raw || o.path.len() == 0u64
     assert o.delay_ms <= 3_600_000u64
     let path = shoot(o) catch {
-        Failure.NoDisplay => return stop("DISPLAY is not set to a local X11 display such as :0"),
-        Failure.NoServer => return stop("no X11 server answers on this DISPLAY"),
+        Failure.NoDisplay => return failed("DISPLAY is not set to a local X11 display such as :0"),
+        Failure.NoServer => return failed("no X11 server answers on this DISPLAY"),
         Failure.Monitor { count } =>
-            return stop("no such monitor, there are ${count}, counted from 0"),
-        Failure.Outside => return stop("the region lies outside the picture"),
-        Failure.Busy => return stop("another program holds the mouse or the keyboard"),
-        Failure.Cancelled => {
-            std.sys.Stdio.eprintln("shot: cancelled")
-            return EXIT_CANCELLED
+            return failed("no such monitor, there are ${count}, counted from 0"),
+        Failure.Outside => return failed("the region lies outside the picture"),
+        Failure.Busy => return failed("another program holds the mouse or the keyboard"),
+        Failure.Cancelled => return (EXIT_CANCELLED, "cancelled"),
+        Failure.Open => return (EXIT_OPEN, "a selector is open already"),
+        Failure.NotCopied { path } => {
+            if path.len() == 0u64 { return failed("the picture could not be copied") }
+            return failed("the picture could not be copied, it is in ${path}")
         }
-        Failure.Open => {
-            let _ = stop("a selector is open already")
-            return EXIT_OPEN
-        }
-        Failure.NotCopied => return stop("the picture could not be copied"),
-        store.Error.NoSpace => return stop("no space left for annotations"),
+        store.Error.NoSpace => return failed("no space left for annotations"),
         store.Error.Disk | store.Error.Corrupt =>
-            return stop("the annotations could not be read back"),
-        x11.Error.Denied => return stop("the X11 server refused the login, check XAUTHORITY"),
-        x11.Error.Silent => return stop("the X11 server does not answer"),
-        x11.Error.Broken => return stop("the connection to the X11 server broke"),
+            return failed("the annotations could not be read back"),
+        x11.Error.Denied => return failed("the X11 server refused the login, check XAUTHORITY"),
+        x11.Error.Silent => return failed("the X11 server does not answer"),
+        x11.Error.Broken => return failed("the connection to the X11 server broke"),
         x11.Error.Refused { code, request } =>
-            return stop("the X11 server refused request ${request} with error ${code}"),
+            return failed("the X11 server refused request ${request} with error ${code}"),
         x11.Error.Format { depth } =>
-            return stop("this screen format is not supported, depth ${depth}"),
-        TargetError.Suffix => return stop("only PNG is written, so the path must end in .png"),
+            return failed("this screen format is not supported, depth ${depth}"),
+        TargetError.Suffix => return failed("only PNG is written, so the path must end in .png"),
         TargetError.Open(code) =>
-            return stop("cannot create the file: ${std.os.Errno { code: code }}"),
-        TargetError.Taken => return stop("too many files with this name exist"),
-        png.Error.Sink | png.Error.Shape => return stop("the picture could not be written"),
-        std.os.Errno { code } => return stop("system error: ${std.os.Errno { code: code }}"),
-        std.sys.IoError { .. } => return stop("the local time is not known"),
+            return failed("cannot create the file: ${reason(code)}"),
+        TargetError.Taken => return failed("too many files with this name exist"),
+        png.Error.Sink | png.Error.Shape => return failed("the picture could not be written"),
+        std.os.Errno { code } => return failed("system error: ${reason(code)}"),
+        std.sys.IoError { .. } => return failed("the local time is not known"),
     }
-    if path.len() == 0u64 { return 0u8 }
-    say(path)
+    (0u8, path)
+}
+
+/// The usual reasons in words.
+priv fn reason(code: i32) -> str {
+    assert code >= 0i32
+    if code == std.os.ENOENT || code == std.os.ENOTDIR { return "the folder does not exist" }
+    if code == std.os.EACCES || code == std.os.EPERM { return "that is not allowed" }
+    if code == std.os.ENOSPC { return "the disk is full" }
+    if code == std.os.EROFS { return "the disk is read-only" }
+    assert code < 4_096i32
+    "error ${code}"
+}
+
+priv fn failed(text: str) -> (u8, str) {
+    assert text.len() > 0u64
+    assert EXIT_FAILED != 0u8
+    (EXIT_FAILED, text.clone())
+}
+
+/// Does what the command line says and reports it: to the resident if that started us, and to
+/// the terminal otherwise.
+priv fn run(o: Options) -> u8
+    needs { host.Sys, host.Spawn, typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Random, std.sys.Stdio } {
+    let (code, text) = attempt(o)
+    assert code == 0u8 || text.len() > 0u64
+    assert code <= EXIT_OPEN
+    if code != 0u8 { std.sys.Stdio.eprintln("shot: ${text}") }
+    if text.len() == 0u64 { return code }
+    if o.tell && code <= EXIT_FAILED {
+        tell_resident(if code == 0u8 { clip.Kind.Saved } else { clip.Kind.Failed }, text)
+    }
+    if code != 0u8 || o.tell { code } else { say(text) }
+}
+
+/// Passes words on for a notification. If nobody is there, nobody needs them.
+priv fn tell_resident(kind: clip.Kind, text: str)
+    needs { host.Sys, x11.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    assert text.len() > 0u64
+    assert kind != clip.Kind.Picture
+    let socket = find_resident() catch { _ => return }
+    let mail = host.Mail.new()
+    clip.send_text(mut mail, socket, kind, text)
+    host.close(socket)
 }
 
 /// Prints one line. If nobody can read it, the exit status says so.

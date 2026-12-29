@@ -194,7 +194,7 @@ def test_keys():
         assert r.starts() == 4 + n, ("second Print key", r.said())
     subprocess.run(["xmodmap", *(w for k in other for w in ("-e", f"keycode {k} = F12"))],
                    check=True)
-    until(lambda: "does not have the hotkey" in r.said(), what="a missing key was not told")
+    until(lambda: "does not have the key" in r.said(), what="a missing key was not told")
     subprocess.run(["setxkbmap", "de"], check=True, stderr=subprocess.DEVNULL)
     time.sleep(0.5)
     c.codes = c.read_codes()
@@ -245,7 +245,7 @@ def test_taken():
 def test_children():
     r = Resident()
     child = r.open()
-    assert words(child) == [b"gui"]
+    assert words(child) == [b"gui", b"--tell"]
     fds = sorted(int(f) for f in os.listdir(f"/proc/{child}/fd"))
     links = [os.readlink(f"/proc/{child}/fd/{f}") for f in fds]
     assert not any("signalfd" in l for l in links), links

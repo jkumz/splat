@@ -271,7 +271,8 @@ print("ok", len(cuts), "cut connections")
 os.makedirs(f"{work}/home", exist_ok=True)
 for f in os.listdir(f"{work}/home"):
     subprocess.run(["rm", "-rf", f"{work}/home/{f}"], check=True)
-for args, text in ((["full", "-n", "1"], "only works"), ([], "say what"), (["x"], "unknown command"),
+for args, text in ((["full", "-n", "1"], "only works"), ([], "connection to the X11 server broke"), 
+                   (["x"], "unknown command"),
                    (["full", "-p"], "missing value"), (["full", "-z", "1"], "unknown option"),
                    (["full", "-d", "-1"], "must be a number"), (["full", "-d", "3600001"], "one hour"),
                    (["full", "-r", "-p", "a.png"], "not both"), (["full", "--region", "1x0+0+0"],

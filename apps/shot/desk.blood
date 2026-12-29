@@ -1,0 +1,292 @@
+/// Our side of the session bus: the tray icon, notifications, and the call that desktop
+/// shortcuts for stock Flameshot use. Without a bus everything else goes on working.
+namespace shot
+
+const ITEM_PATH: str = "/StatusNotifierItem"
+const MENU_PATH: str = "/MenuBar"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const MENU: str = "com.canonical.dbusmenu"
+const STOCK: str = "org.flameshot.Flameshot"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const NOTICES: str = "org.freedesktop.Notifications"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+const DAEMON_NAME: str = "org.freedesktop.DBus"
+/// Do not wait in line for a name that somebody has.
+const NO_QUEUE: u32 = 4u32
+const RETRY_FIRST_MS: u64 = 1_000u64
+const RETRY_MAX_MS: u64 = 60_000u64
+/// The bus itself gives up on a slow notification server after two minutes.
+const NOTICE_MS: u64 = 130_000u64
+const TITLE_MAX: u64 = 128u64
+/// Escaping can make one letter five bytes long.
+const BODY_MAX: u64 = 5_120u64
+
+/// What somebody on the bus wants.
+@derive(Copy, Eq)
+pub enum Wish { Nothing, Capture, MenuCapture, MenuCopy, MenuSave, Quit }
+
+pub struct Desk {
+    priv link: bus.Bus
+    priv address: str
+    priv user: u32
+    priv tray: bool
+    pub notices: bool
+    priv icon: Vec<u8>
+    /// When to look for the bus again, and how long to wait after that.
+    priv retry_at: u64
+    priv retry_wait: u64
+    /// The newest message that was not sent yet.
+    priv title: Vec<u8>
+    priv title_size: u64
+    priv body: Vec<u8>
+    priv body_size: u64
+    priv waiting: bool
+    /// The call that the server has not answered yet, or 0.
+    priv notice_serial: u32
+    priv notice_since: u64
+    /// The number of our last notification, which the next one replaces.
+    priv notice_id: u32
+}
+
+pub fn Desk.new(o: Options) -> Desk needs { std.sys.Env } {
+    let place = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let list = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=${place}/bus"
+    assert BODY_MAX < bus.MESSAGE_MAX / 2u64
+    assert RETRY_FIRST_MS < RETRY_MAX_MS
+    Desk {
+        link: bus.Bus.new(), address: bus.socket_of(list) ?? "", user: user(), tray: o.tray,
+        notices: o.notices, icon: draw_icons(), retry_at: 0u64, retry_wait: RETRY_FIRST_MS,
+        title: std.Vec.filled<u8>(TITLE_MAX, 0u8), title_size: 0u64,
+        body: std.Vec.filled<u8>(BODY_MAX, 0u8), body_size: 0u64, waiting: false,
+        notice_serial: 0u32, notice_since: 0u64, notice_id: 0u32,
+    }
+}
+
+/// Goes to the bus if it is time to. Says if there is a connection.
+pub fn Desk.connect(mut d: Desk, now: u64) -> bool needs { host.Sys, std.os.Libc } {
+    if d.link.is_open() { return true }
+    if d.address.len() == 0u64 || !d.tray && !d.notices || now < d.retry_at { return false }
+    assert d.retry_wait >= RETRY_FIRST_MS
+    assert d.retry_wait <= RETRY_MAX_MS
+    d.link.join(d.address, d.user) catch {
+        _ => {
+            d.retry_at = now + d.retry_wait
+            d.retry_wait = std.num.min(d.retry_wait * 2u64, RETRY_MAX_MS)
+            return false
+        }
+    }
+    d.retry_wait = RETRY_FIRST_MS
+    d.introduce()
+    true
+}
+
+pub fn Desk.close(mut d: Desk) needs { std.os.Libc } {
+    d.link.close()
+    d.notice_serial = 0u32
+    d.notice_id = 0u32
+    assert !d.link.is_open()
+}
+
+/// The first calls after the login. All of them together are far smaller than the buffer.
+priv fn Desk.introduce(mut d: Desk) {
+    assert d.link.is_open()
+    assert d.link.out.is_empty()
+    d.watch_name(WATCHER)
+    d.watch_name(NOTICES)
+    d.link.out.message(bus.CALL, bus.NO_REPLY, bus.DAEMON, "RequestName", "su")
+    d.link.out.put_text(STOCK)
+    d.link.out.put32(NO_QUEUE)
+    let sent = d.link.out.end()
+    assert sent is .Some(_)
+    if d.tray { d.register() }
+}
+
+/// Asks to hear when somebody takes or leaves this name.
+priv fn Desk.watch_name(mut d: Desk, name: str) {
+    d.link.out.message(bus.CALL, bus.NO_REPLY, bus.DAEMON, "AddMatch", "s")
+    let mark = d.link.out.open_text()
+    d.link.out.add_text("type='signal',sender='org.freedesktop.DBus',")
+    d.link.out.add_text("interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='")
+    d.link.out.add_text(name)
+    d.link.out.add_text("'")
+    d.link.out.close_text(mark)
+    let sent = d.link.out.end()
+    assert name.len() > 0u64
+    assert sent is .Some(_)
+}
+
+/// Tells the tray where to find our icon. Without a tray the call fails, which does not matter:
+/// a tray that comes later is announced.
+priv fn Desk.register(mut d: Desk) {
+    assert d.tray
+    let tray = bus.Target { to: WATCHER, path: "/StatusNotifierWatcher", interface: WATCHER }
+    let flags = bus.NO_REPLY | bus.NO_START
+    d.link.out.message(bus.CALL, flags, tray, "RegisterStatusNotifierItem", "s")
+    d.link.put_own_name()
+    let sent = d.link.out.end()
+    assert sent is .Some(_)
+}
+
+/// The descriptor to wait for, and what for. Negative without a connection.
+pub fn Desk.waits(d: Desk) -> std.os.PollFd {
+    let sending = d.link.is_open() && !d.link.out.is_empty()
+    assert bus.MESSAGE_MAX > 0u64
+    let events = if sending { std.os.POLLOUT } else { std.os.POLLIN }
+    std.os.PollFd { fd: d.link.fd, events: events, revents: 0i16 }
+}
+
+/// When `turn` must run even if nothing happens.
+pub fn Desk.deadline(d: Desk) -> u64 {
+    if d.link.is_open() {
+        return if d.notice_serial > 0u32 { d.notice_since + NOTICE_MS } else { NEVER }
+    }
+    let useful = d.address.len() > 0u64 && (d.tray || d.notices)
+    assert d.retry_wait <= RETRY_MAX_MS
+    if useful { d.retry_at } else { NEVER }
+}
+
+/// Handles one message at most, and gives what it asks for. `more` says if another may wait.
+pub fn Desk.turn(mut d: Desk, now: u64, mut more: bool) -> Wish
+    needs { host.Sys, std.os.Libc } {
+    more = false
+    if !d.connect(now) { return Wish.Nothing }
+    let wish = Wish.Nothing
+    let lost = false
+    try {
+        d.link.flush()?
+        // An answer always fits into an empty buffer, so nothing is read before that.
+        if d.link.out.is_empty() && d.link.next(false)? {
+            more = true
+            wish = d.hear()
+            d.link.flush()?
+        }
+        if d.notice_serial > 0u32 && now >= d.notice_since + NOTICE_MS { d.notice_serial = 0u32 }
+        if d.waiting && d.notice_serial == 0u32 && d.link.out.is_empty() {
+            d.send_notice(now)
+            d.link.flush()?
+        }
+    } catch { _ => { lost = true } }
+    if lost {
+        more = false
+        d.close()
+        d.retry_at = now + d.retry_wait
+        assert d.retry_at > now
+    }
+    wish
+}
+
+priv fn Desk.hear(mut d: Desk) -> Wish {
+    let kind = d.link.in.kind
+    assert d.link.out.is_empty()
+    if kind == bus.CALL { return d.answer() }
+    if kind == bus.SIGNAL {
+        d.hear_names() catch { _ => () }
+        return Wish.Nothing
+    }
+    assert d.link.in.reply_to > 0u32 || kind > bus.SIGNAL
+    if d.notice_serial > 0u32 && d.link.in.reply_to == d.notice_serial {
+        d.notice_serial = 0u32
+        // An error only means that nobody saw it.
+        d.notice_id = if kind == bus.REPLY { d.link.in.get32() catch { _ => 0u32 } } else { 0u32 }
+    }
+    Wish.Nothing
+}
+
+/// A tray or a notification server came or went.
+priv fn Desk.hear_names(mut d: Desk) fails { bus.Error } {
+    let known = d.link.in.is(d.link.in.from, DAEMON_NAME)
+        && d.link.in.is(d.link.in.member, "NameOwnerChanged")
+        && d.link.in.is(d.link.in.signature, "sss")
+    if !known { return }
+    let name = d.link.in.get_text()?
+    let _ = d.link.in.get_text()?
+    let new = d.link.in.get_text()?
+    // The next server does not know the numbers of the last one.
+    if d.link.in.is(name, NOTICES) { d.notice_id = 0u32 }
+    let came = d.link.in.is(name, WATCHER) && !d.link.in.is(new, "")
+    assert d.link.out.is_empty()
+    if came && d.tray { d.register() }
+}
+
+/// Keeps a message for the user until the bus can take it. Only the newest is kept. `body` may
+/// hold anything.
+pub fn Desk.notify(mut d: Desk, title: str, body: [u8]) {
+    assert title.len() > 0u64
+    assert title.len() <= TITLE_MAX
+    if !d.notices { return }
+    d.title_size = title.len()
+    for i in 0u64..title.len() { d.title[i] = title.byte(i) }
+    let end = BODY_MAX
+    let part = d.body.slice_mut(0u64, end)
+    d.body_size = clean(body, mut part)
+    d.waiting = true
+    assert d.body_size <= BODY_MAX
+}
+
+priv fn Desk.send_notice(mut d: Desk, now: u64) {
+    assert d.waiting
+    assert d.link.out.is_empty()
+    d.waiting = false
+    let server = bus.Target {
+        to: NOTICES, path: "/org/freedesktop/Notifications", interface: NOTICES,
+    }
+    // The server may have to start first, so the answer can take long.
+    d.link.out.message(bus.CALL, 0u8, server, "Notify", "susssasa{sv}i")
+    d.link.out.put_text("shot")
+    d.link.out.put32(d.notice_id)
+    d.link.out.put_text("")
+    d.link.out.put_text_of(d.title[0u64..d.title_size])
+    d.link.out.put_text_of(d.body[0u64..d.body_size])
+    let actions = d.link.out.open(4u64)
+    d.link.out.close(actions)
+    let hints = d.link.out.open(8u64)
+    d.link.out.entry("urgency", "y")
+    // Normal. Some servers leave urgent ones on the screen until they are clicked.
+    d.link.out.put8(1u8)
+    d.link.out.entry_text("desktop-entry", "s", "shot")
+    d.link.out.close(hints)
+    d.link.out.put32(0xFFFF_FFFFu32)
+    d.notice_serial = d.link.out.end() ?? 0u32
+    d.notice_since = now
+}
+
+/// How many bytes the letter at `at` has. 0 if they are no UTF-8, which the bus would answer by
+/// closing the connection.
+priv fn letter_size(b: [u8], at: u64) -> u64 {
+    assert at < b.len
+    let first = b[at]
+    if first < 128u8 { return if first >= 32u8 && first != 127u8 { 1u64 } else { 0u64 } }
+    let size: u64 = if first >= 0xC2u8 && first < 0xE0u8 { 2u64 }
+        else if first >= 0xE0u8 && first < 0xF0u8 { 3u64 }
+        else if first >= 0xF0u8 && first < 0xF5u8 { 4u64 } else { 0u64 }
+    if size == 0u64 || at + size > b.len { return 0u64 }
+    for i in 1u64..size { if (b[at + i] & 0xC0u8) != 0x80u8 { return 0u64 } }
+    let next = b[at + 1u64]
+    // Longer forms than needed, halves of pairs, and numbers above the last letter.
+    if first == 0xE0u8 && next < 0xA0u8 || first == 0xEDu8 && next >= 0xA0u8 { return 0u64 }
+    if first == 0xF0u8 && next < 0x90u8 || first == 0xF4u8 && next >= 0x90u8 { return 0u64 }
+    assert size <= 4u64
+    size
+}
+
+/// Copies text for a notification, whose server may read markup in it.
+priv fn clean(from: [u8], mut to: [u8]) -> u64 {
+    assert to.len >= 5u64
+    let at: u64 = 0u64
+    let size: u64 = 0u64
+    while at < from.len && size + 5u64 <= to.len {
+        let c = from[at]
+        let step = letter_size(from, at)
+        let word = if c == 38u8 { "&amp;" } else if c == 60u8 { "&lt;" }
+            else if c == 62u8 { "&gt;" } else if step == 0u64 { "?" } else { "" }
+        for i in 0u64..word.len() { to[size + i] = word.byte(i) }
+        if word.len() == 0u64 {
+            for i in 0u64..step { to[size + i] = from[at + i] }
+            size += step
+        }
+        size += word.len()
+        at += std.num.max(step, 1u64)
+    }
+    assert size <= to.len
+    size
+}

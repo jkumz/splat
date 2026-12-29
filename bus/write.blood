@@ -90,6 +90,21 @@ pub fn Writer.put_text_of(mut w: Writer, text: [u8]) {
     assert w.at <= MESSAGE_MAX
 }
 
+/// A string made of several pieces, without joining them in memory first.
+pub fn Writer.open_text(mut w: Writer) -> Array { w.open(1u64) }
+
+pub fn Writer.add_text(mut w: Writer, text: str) {
+    assert w.at >= w.start
+    assert text.len() < MESSAGE_MAX
+    w.put_bytes(std.bytes.of_str(text).view_of())
+}
+
+pub fn Writer.close_text(mut w: Writer, a: Array) {
+    w.close(a)
+    w.put8(0u8)
+    assert w.at >= w.start
+}
+
 pub fn Writer.put_signature(mut w: Writer, text: str) {
     assert text.len() > 0u64
     assert text.len() < 256u64
