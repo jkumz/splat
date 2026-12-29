@@ -27,14 +27,18 @@ pub fn Button.icon(b: Button) -> u64 {
 pub fn Button.is_tool(b: Button) -> bool { b.icon() < TOOLS }
 
 @derive(Copy, Eq)
-pub enum Key { Escape, Enter, Left, Right, Up, Down, Delete, Backspace, Letter(u8), Other }
+pub enum Key {
+    Escape, Enter, Left, Right, Up, Down, Home, End, Delete, Backspace, Letter(u8), Other
+}
 
 @derive(Copy)
 pub enum Input {
-    Press { button: u8, at: Place, control: bool }
+    /// `time_ms` comes from the window system, so a slow repaint cannot split a double click.
+    Press { button: u8, at: Place, time_ms: u32 }
     Release { button: u8, at: Place }
     Motion { at: Place, control: bool }
-    Key { key: Key, control: bool, shift: bool }
+    /// `point` is the character it types, or 0.
+    Key { key: Key, point: u32, control: bool, shift: bool }
 }
 
 /// What the program must do after an input.
@@ -58,6 +62,13 @@ pub enum Step {
     Delete
     Recolour
     Resize
+    /// Type a new text at `press`, or change the selected one.
+    Write
+    Rewrite
+    /// A key for the text that is being typed, with the character it types or 0.
+    Type { key: Key, point: u32 }
+    /// Put the caret at `press`.
+    Point
 }
 
 @derive(Copy, Eq)
@@ -98,7 +109,14 @@ pub struct Look {
     pub size: u32
     /// The selected annotation.
     pub object: Option<Object>
+    /// The text being typed: its box and its caret.
+    pub writing: Option<Writing>
+    /// Typing was tried and cannot work here.
+    pub no_text: bool
 }
+
+@derive(Copy, Eq)
+pub struct Writing { pub box: raster.Rect, pub caret: raster.Rect }
 
 pub struct Session {
     pub look: Look
@@ -116,6 +134,15 @@ pub struct Session {
     /// The handle that was pressed, for `Step.Grasp`.
     pub knob: Option<Knob>
     pub locked: bool
+    /// A text is being typed. The program ends it when this becomes false.
+    pub typing: bool
+    /// For `Step.Rewrite`.
+    pub rewriting: u64
+    /// Size and colour from before a text was changed.
+    priv before: Option<(u32, raster.Colour)>
+    /// The last press that selected a text, to know a double click.
+    priv clicked: Option<(u64, u64, Place)>
+    priv press_ms: u64
     sizes: [u32; 12]
     /// For `Step.Resize`.
     pub wanted_size: u32
@@ -126,6 +153,8 @@ pub struct Session {
 
 const LABEL_MS: u64 = 3_000u64
 const BUBBLE_MS: u64 = 600u64
+/// The longest time between the presses of a double click.
+const DOUBLE_MS: u64 = 400u64
 pub const SIZE_MAX: u32 = 50u32
 /// Thickness for every tool, then for no tool. Stock's defaults.
 const SIZES: [u32; 12] = [
@@ -166,17 +195,19 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
             area: area, selected: false, box: none, bar: Bar.new(scaled(33i64, scale)),
             bar_shown: false, tool: .None, hover: .None, label: false, bubble: 0u32,
             wheel: false, wheel_at: zero, pick: 1u64, colour: swatch(1u64), help: true,
-            dot: .None, size: 3u32, object: .None,
+            dot: .None, size: 3u32, object: .None, writing: .None,
+            no_text: false,
         },
         scale: scale, buttons: [Button.Exit; 24], button_count: 0u64, hasty: hasty,
         can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
-        knob: .None, locked: false, sizes: SIZES, wanted_size: 1u32, label_until: 0u64,
+        knob: .None, locked: false, typing: false, rewriting: 0u64, before: .None, clicked: .None,
+        press_ms: 0u64, sizes: SIZES, wanted_size: 1u32, label_until: 0u64,
         bubble_until: 0u64, now_ms: 0u64,
     }
     for i in 0u64..17u64 {
         let b = ALL[i]
-        // Text comes with its own slice, copying with the resident program.
-        if b == Button.Text || b == Button.Copy { continue }
+        // Copying comes with the resident program.
+        if b == Button.Copy { continue }
         if b == Button.Save && s.can_accept || b == Button.Accept && !s.can_accept { continue }
         s.buttons[s.button_count] = b
         s.button_count += 1u64
@@ -266,10 +297,17 @@ pub fn Session.on(mut s: Session, input: Input) -> Step {
     assert s.button_count > 0u64
     assert !s.look.area.is_empty()
     match input {
-        .Press { button, at, control: _ } => s.on_press(button, at),
+        .Press { button, at, time_ms } => {
+            s.press_ms = time_ms.to_u64()
+            s.on_press(button, at)
+        }
         .Release { button, at } => s.on_release(button, at),
         .Motion { at, control: _ } => s.on_motion(at),
-        .Key { key, control, shift } => s.on_key(key, control, shift),
+        .Key { key, point, control, shift } => {
+            // The wheel of colours takes the keys first.
+            if s.typing && !s.look.wheel { return s.on_typed(key, point, control) }
+            s.on_key(key, control, shift)
+        }
     }
 }
 
@@ -300,7 +338,20 @@ priv fn Session.on_press(mut s: Session, button: u8, at: Place) -> Step {
     }
     if button != 1u8 { return Step.Stay }
     if s.look.bar_shown {
-        if s.look.bar.hit(s.at) is .Some(index) { return s.push(s.buttons[index]) }
+        if s.look.bar.hit(s.at) is .Some(index) {
+            s.stop_typing()
+            return s.push(s.buttons[index])
+        }
+    }
+    if s.typing {
+        if s.look.writing is .Some(w) && contains(w.box, s.at) { return Step.Point }
+        s.stop_typing()
+        return Step.Stay
+    }
+    if s.look.tool == .Some(Button.Text) {
+        s.typing = true
+        s.look.dot = .None
+        return Step.Write
     }
     if s.look.tool is .Some(_) {
         s.drag = Drag.Draw
@@ -350,13 +401,88 @@ pub fn Session.picked(mut s: Session, found: Option<Object>) -> Step {
         s.open_wheel()
         return Step.Stay
     }
-    if found is .Some(_) {
+    if found is .Some(object) {
+        if s.is_double(object) {
+            s.start_rewriting(object)
+            return Step.Rewrite
+        }
         s.knob = .None
         s.drag = Drag.Object
         return Step.Grasp
     }
     s.drag = if s.selection_grip() is .Inside { Drag.Move } else { Drag.Ready }
     Step.Stay
+}
+
+/// A second click on the same text, soon and close by.
+priv fn Session.is_double(mut s: Session, object: Object) -> bool {
+    assert !s.typing
+    assert DOUBLE_MS < 1_000u64
+    if !object.is_text { return false }
+    let last = s.clicked
+    s.clicked = .Some((object.slot, s.press_ms, s.press))
+    let .Some((slot, then, at)) = last else { return false }
+    let near = (at.x - s.press.x).abs() + (at.y - s.press.y).abs() <= scaled(4i64, s.scale)
+    // The clock may have started again in between.
+    let passed = (s.press_ms + (1u64 << 32u64) - then) % (1u64 << 32u64)
+    slot == object.slot && passed <= DOUBLE_MS && near
+}
+
+/// While a text is changed, the tool has its size and colour.
+priv fn Session.start_rewriting(mut s: Session, object: Object) {
+    assert object.is_text
+    assert !s.typing
+    s.before = .Some((s.sizes[Button.Text.icon()], s.look.colour))
+    s.sizes[Button.Text.icon()] = object.width
+    s.look.size = object.width
+    s.look.colour = object.colour
+    s.look.tool = .Some(Button.Text)
+    s.look.object = .None
+    s.clicked = .None
+    s.rewriting = object.slot
+    s.typing = true
+}
+
+/// There is no way to type here.
+pub fn Session.refuse_text(mut s: Session) {
+    assert s.typing
+    s.stop_typing()
+    s.look.tool = .None
+    s.look.no_text = true
+    assert !s.typing
+}
+
+/// Ends typing. The program keeps the text, or removes it if it is empty.
+pub fn Session.stop_typing(mut s: Session) {
+    if !s.typing { return }
+    assert s.drag is .None
+    s.typing = false
+    s.look.writing = .None
+    let .Some((size, colour)) = s.before else { return }
+    s.before = .None
+    s.sizes[Button.Text.icon()] = size
+    s.look.colour = colour
+    s.look.tool = .None
+    s.look.size = s.sizes[s.size_index()]
+    assert s.look.size >= 1u32
+}
+
+/// A key while a text is typed. Only saving and leaving keep their meaning.
+priv fn Session.on_typed(mut s: Session, key: Key, point: u32, control: bool) -> Step {
+    assert s.typing
+    assert s.drag is .None
+    if key == Key.Escape || control && key == Key.Enter {
+        s.stop_typing()
+        return Step.Stay
+    }
+    if control {
+        if key == Key.Letter(113u8) || key == Key.Letter(115u8) {
+            s.stop_typing()
+            return s.on_key(key, true, false)
+        }
+        return Step.Stay
+    }
+    Step.Type { key: key, point: point }
 }
 
 /// The program looked again after an edit.
@@ -649,6 +775,7 @@ priv fn Session.on_letter(mut s: Session, letter: u8) -> Step {
         99u8 => Button.Ellipse,
         109u8 => Button.Marker,
         98u8 => Button.Pixelate,
+        116u8 => Button.Text,
         105u8 => Button.Invert,
         _ => return Step.Stay,
     }

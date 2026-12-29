@@ -22,13 +22,14 @@ pub struct Object {
     pub colour: raster.Colour
     /// The tool size changes how it looks.
     pub has_size: bool
+    pub is_text: bool
 }
 
 /// A handle of the selected annotation.
 @derive(Copy, Eq)
 pub enum Knob { Side(Grip), First, Second }
 
-pub fn object_of(slot: u64, m: core.Mark) -> Object {
+pub fn object_of(slot: u64, m: core.Mark, scale: f64) -> Object {
     assert !m.hidden
     let a = Place { x: m.ax.to_i64(), y: m.ay.to_i64() }
     let b = Place { x: m.bx.to_i64(), y: m.by.to_i64() }
@@ -37,7 +38,13 @@ pub fn object_of(slot: u64, m: core.Mark) -> Object {
         a = Place { x: a.x >> 1i64, y: a.y >> 1i64 }
         b = Place { x: b.x >> 1i64, y: b.y >> 1i64 }
     }
+    if m.kind is .Text {
+        let r = m.text_box(scale)
+        a = Place { x: r.left, y: r.top }
+        b = Place { x: r.right - 1i64, y: r.bottom - 1i64 }
+    }
     let handles = match m.kind {
+        .Text => Handles.Frame,
         .Shape(kind) => match kind {
             .Line | .Arrow | .ArrowCurved | .Marker => Handles.Ends,
             .Counter => if a == b { Handles.Frame } else { Handles.Tip },
@@ -45,11 +52,12 @@ pub fn object_of(slot: u64, m: core.Mark) -> Object {
         },
         _ => Handles.Box,
     }
-    assert a.x.abs() <= 2i64 * FAR
-    assert b.y.abs() <= 2i64 * FAR
+    assert a.x.abs() <= 1i64 << 32i64
+    assert b.y.abs() <= 1i64 << 32i64
     Object {
         slot: slot, handles: handles, a: a, b: b, width: m.width, colour: m.colour,
         has_size: m.kind != core.Kind.Shape(raster.Kind.Invert),
+        is_text: m.kind is .Text,
     }
 }
 
@@ -116,6 +124,12 @@ priv fn limited(value: i64) -> i32 {
 /// The annotation moved by some pixels.
 pub fn moved(from: core.Mark, x: i64, y: i64) -> core.Mark {
     let m = from
+    if m.kind is .Text {
+        // `b` is its size there, not a place.
+        m.ax = limited(m.ax.to_i64() + x)
+        m.ay = limited(m.ay.to_i64() + y)
+        return m
+    }
     let unit = if m.kind is .Stroke { 2i64 } else { 1i64 }
     // Both points move by the same amount, so the shape stays, also at the limit.
     let lowest = -FAR - std.num.min(m.ax, m.bx).to_i64()
@@ -137,6 +151,7 @@ pub fn moved(from: core.Mark, x: i64, y: i64) -> core.Mark {
 pub fn bent(from: core.Mark, knob: Knob, to: Place) -> core.Mark {
     let m = from
     assert !m.hidden
+    assert !(m.kind is .Text)
     match knob {
         .First => {
             m.ax = limited(to.x)
@@ -147,7 +162,7 @@ pub fn bent(from: core.Mark, knob: Knob, to: Place) -> core.Mark {
             m.by = limited(to.y)
         }
         .Side(grip) => {
-            let r = pull(object_of(0u64, from).box(), grip, to)
+            let r = pull(object_of(0u64, from, 1.0).box(), grip, to)
             // Points of a stroke are pixel centres, which are odd half pixels.
             let unit = if m.kind is .Stroke { 2i64 } else { 1i64 }
             let centre = unit - 1i64

@@ -35,6 +35,7 @@ pub struct Selector {
     priv size: raster.Rect
     /// What the windows must show again.
     priv damage: core.Damage
+    writer: Writer
     priv strip: Vec<u8>
     priv tile: raster.Tile
     /// The look that the windows show, once `damage` is painted.
@@ -103,7 +104,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     assert o.gui
     let everything = Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
-        raw: false, delay_ms: 0u64, crop: .None, help: false,
+        raw: false, delay_ms: 0u64, crop: .None, help: false, font: "",
     }
     let (plan, file) = take(mut link, everything)?
     defer { try { std.os.close(move file)? } catch { _ => () } }
@@ -140,7 +141,8 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
         link: move link, screen: screen, keys: move keys, session: session,
         editor: overlay.Editor.new(store.Pool.new(FRAMES, key.view_of()), width, height, scale),
         picture: move picture, size: plan.area, damage: move damage,
-        strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8), tile: raster.Tile.new(), shown: look,
+        writer: Writer.new(o.font.clone()), strip: std.Vec.filled<u8>(x11.STRIP_SIZE, 0u8),
+        tile: raster.Tile.new(), shown: look,
         held: true, covered: false, started_ns: std.perf.now_ns(), active_ms: 0u64,
     }
 }
@@ -154,7 +156,9 @@ priv fn Selector.now_ms(s: Selector) -> u64 {
 
 /// Runs until the user decides.
 pub fn Selector.run(mut s: Selector) -> Verdict
-    needs { x11.Wire, x11.Kernel, store.Disk, std.os.FdAtSys, std.sys.Clock }
+    needs { x11.Wire, x11.Kernel, store.Disk, std.os.FdAtSys, std.sys.Clock, typeset.Dl,
+        typeset.Hb, std.Unsafe,
+        std.sys.Env, std.os.Libc }
     fails { Failure, x11.Error, store.Error, std.os.Errno } {
     assert s.held
     assert !s.covered
@@ -163,6 +167,8 @@ pub fn Selector.run(mut s: Selector) -> Verdict
         x11.keep_alive(ALIVE_SECONDS)
         s.session.tick(s.now_ms())
         let done = s.editor.work(s.picture.view_of(), mut s.damage)?
+        // While a long repaint runs, keys gather and are shown together after it.
+        if done && s.show_text()? { done = s.editor.work(s.picture.view_of(), mut s.damage)? }
         // Work may have caught up with a drag.
         s.look_again()?
         overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
@@ -196,7 +202,8 @@ priv fn take_input(screen: x11.Screen, mut link: x11.Connection)
 /// Handles what the user did. Movement is skipped when newer movement is waiting, except while
 /// a pencil follows it.
 priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
-    needs { x11.Wire, store.Disk } fails { x11.Error, store.Error } {
+    needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<(overlay.Place, u32)> = .None
     assert wait_ms <= WAIT_MS
@@ -222,7 +229,8 @@ priv fn Selector.listen(mut s: Selector, wait_ms: u64) -> Verdict
 }
 
 priv fn Selector.move_to(mut s: Selector, at: overlay.Place, state: u32) -> Verdict
-    needs { store.Disk } fails { store.Error } {
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys } fails { store.Error } {
     assert !s.size.is_empty()
     s.active_ms = s.now_ms()
     assert s.active_ms < 1u64 << 40u64
@@ -233,16 +241,19 @@ priv fn Selector.move_to(mut s: Selector, at: overlay.Place, state: u32) -> Verd
 }
 
 priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
-    needs { x11.Wire, store.Disk } fails { x11.Error, store.Error } {
+    needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     assert !(event is .Motion { .. })
     let state: u32 = 0u32
     let input: Option<overlay.Input> = .None
     match event {
-        .Press { button, x, y, state: held } => {
+        .Press { button, x, y, state: held, time_ms } => {
             state = held
+            // Whether a press is inside the text depends on all the keys before it.
+            let _ = s.show_text()?
             let at = overlay.Place { x: x, y: y }
             if !s.session.locked { s.session.enter(monitor_at(s.screen, at)) }
-            input = .Some(overlay.Input.Press { button: button, at: at, control: false })
+            input = .Some(overlay.Input.Press { button: button, at: at, time_ms: time_ms })
         }
         .Release { button, x, y, state: held } => {
             state = held
@@ -251,8 +262,9 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
         }
         .Key { code, state: held } => {
             state = held
+            let point = if s.session.typing { s.typed_by(code, held) } else { 0u32 }
             input = .Some(overlay.Input.Key {
-                key: s.key_of(code, held), control: (held & STATE_CONTROL) != 0u32,
+                key: s.key_of(code, held), point: point, control: (held & STATE_CONTROL) != 0u32,
                 shift: (held & STATE_SHIFT) != 0u32,
             })
         }
@@ -278,14 +290,19 @@ priv fn Selector.handle(mut s: Selector, event: x11.Event) -> Verdict
 
 /// Carries out what the session asks for.
 priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Verdict
-    needs { store.Disk } fails { store.Error } {
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys } fails { store.Error } {
     assert s.session.look.size > 0u32
     assert s.session.look.size <= overlay.SIZE_MAX
     let step = asked
+    if s.writer.open {
+        if s.session.typing { s.restyle_text() } else { s.end_writing()? }
+    }
     if step == overlay.Step.Probe {
         let found = s.editor.pick(s.session.press, s.session.scale)?
         step = s.session.picked(found)
     }
+    if s.obey_writing(step)? { return Verdict.Open }
     if s.session.look.object is .Some(object) {
         if s.obey_object(step, object)? { return Verdict.Open }
     }
@@ -359,6 +376,8 @@ priv fn key_from(symbol: u32) -> overlay.Key {
         0xFF52u32 | 0xFF97u32 => overlay.Key.Up,
         0xFF53u32 | 0xFF98u32 => overlay.Key.Right,
         0xFF54u32 | 0xFF99u32 => overlay.Key.Down,
+        0xFF50u32 | 0xFF95u32 => overlay.Key.Home,
+        0xFF57u32 | 0xFF9Cu32 => overlay.Key.End,
         0xFFFFu32 | 0xFF9Fu32 => overlay.Key.Delete,
         0xFF08u32 => overlay.Key.Backspace,
         _ => overlay.Key.Other,

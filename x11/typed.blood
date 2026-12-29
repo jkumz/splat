@@ -1,0 +1,65 @@
+/// The character that a key symbol types.
+namespace x11
+
+const DEAD_FIRST: u32 = 0xFE50u32
+const DEAD_COUNT: u64 = 31u64
+/// Combining marks for the keys that wait for a letter, in the order of their symbols.
+const MARKS: [u16; 31] = [
+    0x300u16, 0x301u16, 0x302u16, 0x303u16, 0x304u16, 0x306u16, 0x307u16, 0x308u16, 0x30Au16,
+    0x30Bu16, 0x30Cu16, 0x327u16, 0x328u16, 0x345u16, 0x3099u16, 0x309Au16, 0x323u16, 0x309u16,
+    0x31Bu16, 0x338u16, 0x313u16, 0x314u16, 0x30Fu16, 0x325u16, 0x331u16, 0x32Du16, 0x330u16,
+    0x32Eu16, 0x324u16, 0x311u16, 0x326u16,
+]
+
+/// 0 for keys that type nothing.
+pub fn typed(symbol: u32) -> u32 {
+    if symbol >= 0x20u32 && symbol < 0x7Fu32 || symbol >= 0xA0u32 && symbol <= 0xFFu32 {
+        return symbol
+    }
+    if symbol >= 0x0100_00A0u32 && symbol <= 0x0110_FFFFu32 {
+        let point = symbol - 0x0100_0000u32
+        let half = point >= 0xD800u32 && point <= 0xDFFFu32
+        return if half { 0u32 } else { point }
+    }
+    // The number block repeats ASCII.
+    if symbol == 0xFF80u32 || symbol == 0xFFBDu32 || symbol >= 0xFFAAu32 && symbol <= 0xFFB9u32 {
+        return symbol & 0x7Fu32
+    }
+    let low: u64 = 0u64
+    let high = LETTERS
+    while low < high {
+        let middle = (low + high) / 2u64
+        if TABLE[middle * 2u64].to_u32() < symbol { low = middle + 1u64 } else { high = middle }
+    }
+    assert low <= LETTERS
+    if low == LETTERS || TABLE[low * 2u64].to_u32() != symbol { return 0u32 }
+    let point = TABLE[low * 2u64 + 1u64].to_u32()
+    assert point >= 0x20u32
+    point
+}
+
+/// The mark of a key that waits for a letter, or 0 for other keys.
+pub fn dead_mark(symbol: u32) -> u32 {
+    assert MARKS.len() == DEAD_COUNT
+    if symbol < DEAD_FIRST { return 0u32 }
+    let index = (symbol - DEAD_FIRST).to_u64()
+    if index >= DEAD_COUNT { return 0u32 }
+    let mark = MARKS[index].to_u32()
+    assert mark >= 0x300u32
+    mark
+}
+
+/// What a waiting key types by itself, when a space or the same key follows.
+pub fn dead_alone(mark: u32) -> u32 {
+    assert mark >= 0x300u32
+    assert mark < 0x3100u32
+    match mark {
+        0x300u32 => 0x60u32,
+        0x301u32 => 0x27u32,
+        0x302u32 => 0x5Eu32,
+        0x303u32 => 0x7Eu32,
+        0x308u32 => 0x22u32,
+        0x327u32 => 0x2Cu32,
+        _ => mark,
+    }
+}

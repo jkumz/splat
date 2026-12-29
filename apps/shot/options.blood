@@ -3,7 +3,7 @@ namespace shot
 
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
-usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
+usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y] [--font FAMILY]
        shot full   [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
        shot screen [-n NUMBER] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
@@ -16,6 +16,7 @@ usage: shot gui    [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
   -d, --delay MS   wait this many milliseconds first
   -g, --print-geometry  print the selection as WxH+X+Y (gui)
   -s, --accept-on-select  finish as soon as an area is selected (gui)
+  --font FAMILY    font for typed text, such as 'Noto Serif' (gui)
   --region WxH+X+Y keep only this part of the picture
   -h, --help       show this text
 
@@ -38,6 +39,7 @@ pub struct Options {
     pub delay_ms: u64
     pub crop: Option<Region>
     pub help: bool
+    pub font: str
 }
 
 /// Why the command line was refused, in words for the user.
@@ -85,7 +87,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
         gui: false, geometry: false, hasty: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
-        help: false,
+        help: false, font: "",
     }
     if args.len() == 0u64 { fail Usage.Bad("say what to capture: gui, full or screen") }
     let i: u64 = 1u64
@@ -122,6 +124,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
             "-p" | "--path" => { o.path = value.clone() }
             "-d" | "--delay" => { o.delay_ms = number(value, "the delay")? }
             "-n" | "--number" => { o.monitor = .Some(number(value, "the monitor number")?) }
+            "--font" => { o.font = value.clone() }
             "--region" => { o.crop = .Some(read_crop(value)?) }
             _ => fail Usage.Bad("unknown option ${name}")
         }
@@ -129,6 +132,9 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     if o.delay_ms > DELAY_MAX { fail Usage.Bad("the delay is at most one hour") }
     if o.whole && o.monitor is .Some(_) { fail Usage.Bad("-n only works with screen") }
     if o.gui && o.monitor is .Some(_) { fail Usage.Bad("-n only works with screen") }
+    if !o.gui && o.font.len() > 0u64 || o.font.len() > 255u64 {
+        fail Usage.Bad("--font works with gui and takes a short family name")
+    }
     if !o.gui && (o.geometry || o.hasty) { fail Usage.Bad("-g and -s only work with gui") }
     if o.raw && o.path.len() > 0u64 { fail Usage.Bad("use either -r or -p, not both") }
     assert i >= args.len()

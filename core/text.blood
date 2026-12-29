@@ -58,6 +58,29 @@ priv fn read_header(m: Mark, mut pool: store.Pool) -> TextPlace
     p
 }
 
+/// The size of a text in text units, and how far its ink reaches out to the left and the top.
+@derive(Copy, Eq)
+pub struct TextBox { pub left: i32, pub top: i32, pub width: i32, pub height: i32 }
+
+/// Appends a text's record to the payload, all or nothing.
+pub fn History.append_text(mut h: History, record: [u8])
+    needs { store.Disk } fails { store.Error } {
+    assert record.len >= TEXT_HEADER
+    assert record.len <= TEXT_RECORD_MAX
+    let from = h.pool.length(STREAM_PAYLOAD)
+    let at: u64 = 0u64
+    while at < record.len {
+        let end = std.num.min(at + CHUNK_SIZE, record.len)
+        let _ = h.pool.append(STREAM_PAYLOAD, record[at..end]) catch {
+            error => {
+                h.pool.truncate(STREAM_PAYLOAD, from)
+                fail error
+            }
+        }
+        at = end
+    }
+}
+
 /// Copies the typed text out and returns its size.
 pub fn History.typed(mut h: History, m: Mark, mut to: [u8]) -> u64
     needs { store.Disk } fails { store.Error } {

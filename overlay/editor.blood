@@ -33,6 +33,8 @@ pub struct Editor {
     colour: raster.Colour
     /// Something was edited since the repaint began, so it must begin again.
     priv edited: bool
+    /// The slot of the text being changed, none for a new one.
+    priv written: Option<u64>
     /// Where the pointer went while a repaint was running.
     priv wanted: Option<Place>
 }
@@ -57,6 +59,7 @@ pub fn Editor.new(move pool: store.Pool, width: u64, height: u64, scale: f64) ->
         width: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
         edited: false,
+        written: .None,
         wanted: .None,
     }
 }
@@ -249,6 +252,80 @@ pub fn Editor.grasp(mut e: Editor, slot: u64, knob: Option<Knob>, at: Place)
     e.wanted = .None
 }
 
+/// Starts to type a text: a new one, or the one in a slot.
+pub fn Editor.write(mut e: Editor, slot: Option<u64>, at: Place)
+    needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    e.written = slot
+    e.start = at
+    e.wanted = .None
+    e.sizing = .None
+    e.base = if slot is .Some(index) { e.history.mark(index)? } else { EMPTY }
+    if slot is .None {
+        e.base.hidden = false
+        e.base.kind = core.Kind.Text
+        e.base.ax = at.x.to_i32()
+        e.base.ay = at.y.to_i32()
+    }
+    assert e.base.kind is .Text
+}
+
+/// The top left corner of the text being typed.
+pub fn Editor.written_at(e: Editor) -> Place {
+    assert e.base.kind is .Text
+    assert !e.base.hidden
+    Place { x: e.base.ax.to_i64(), y: e.base.ay.to_i64() }
+}
+
+/// The bytes of the text in the slot that `write` was given.
+pub fn Editor.typed(mut e: Editor, mut to: [u8]) -> u64
+    needs { store.Disk } fails { store.Error } {
+    assert e.written is .Some(_)
+    assert e.base.kind is .Text
+    e.history.typed(e.base, mut to)?
+}
+
+/// Shows the text as it is now, in the place of the last one. It is a step of the history like
+/// any other, so what is seen is what is saved. Gives the box it covers.
+pub fn Editor.rewrite(
+    mut e: Editor, record: [u8], box: core.TextBox, width: u32, colour: raster.Colour,
+) -> raster.Rect needs { store.Disk } fails { store.Error } {
+    assert e.base.kind is .Text
+    assert record.len <= core.TEXT_RECORD_MAX
+    e.take_back()?
+    let m = e.base
+    m.width = width
+    m.colour = colour
+    m.bx = box.width
+    m.by = box.height
+    m.source = core.HalfBox { left: box.left, top: box.top, right: 0i32, bottom: 0i32 }
+    m.chunks = record.len.to_u32()
+    e.history.new_step()
+    e.history.drop_redo()?
+    let from = e.history.pool.length(core.STREAM_PAYLOAD)
+    m.payload_at = from
+    e.history.append_text(record)?
+    if e.written is .Some(slot) {
+        e.history.edit_from(slot, m, from, mut e.canvas.damage)?
+    } else { let _ = e.history.add(m, from, mut e.canvas.damage)? }
+    e.provisional = true
+    e.edited = true
+    m.text_box(e.history.scale())
+}
+
+/// Ends typing. An empty text is removed, and one that did not change leaves no step.
+pub fn Editor.end_writing(mut e: Editor, empty: bool, changed: bool)
+    needs { store.Disk } fails { store.Error } {
+    assert e.base.kind is .Text
+    assert !e.stroking
+    if empty || !changed { e.take_back()? }
+    e.provisional = false
+    if empty && e.written is .Some(slot) { e.delete(slot)? }
+    e.written = .None
+    assert !e.provisional
+}
+
 /// The annotation at a place, looking a little farther if there is none close by.
 pub fn Editor.pick(mut e: Editor, at: Place, scale: f64) -> Option<Object>
     needs { store.Disk } fails { store.Error } {
@@ -269,7 +346,7 @@ pub fn Editor.describe(mut e: Editor, slot: u64) -> Option<Object>
     assert slot != core.NONE
     if slot >= e.history.slots() { return .None }
     let m = e.history.mark(slot)?
-    if m.hidden { .None } else { .Some(object_of(slot, m)) }
+    if m.hidden { .None } else { .Some(object_of(slot, m, e.history.scale())) }
 }
 
 pub fn Editor.delete(mut e: Editor, slot: u64) needs { store.Disk } fails { store.Error } {

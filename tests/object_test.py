@@ -55,10 +55,14 @@ def on_it(o):
         return round(ax + rx + rx * math.cos(0.8)), round(ay + ry + ry * math.sin(0.8))
     if o["kind"] == "stroke":
         (l, t), (r, b) = o["box"]
-        px, py = o["points"][len(o["points"]) // 4]
         fx = (bx - ax) / (r - l)
         fy = (by - ay) / (b - t)
-        return round(ax + (px - l) * fx), round(ay + (py - t) * fy)
+        seen = [(ax + (px - l) * fx, ay + (py - t) * fy) for px, py in o["points"]]
+        seen += [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) for p, q in zip(seen, seen[1:])]
+        knobs = [(u, v) for u in (ax, (ax + bx) / 2, bx) for v in (ay, (ay + by) / 2, by)
+                 if (u, v) != ((ax + bx) / 2, (ay + by) / 2)]
+        far = max(seen, key=lambda p: min(math.dist(p, k) for k in knobs))
+        return round(far[0]), round(far[1])
     if o["kind"] == "counter":
         return ax, ay
     return ax + (bx - ax) // 4, ay + (by - ay) // 4
@@ -80,9 +84,9 @@ def draw():
     o = dict(kind=kind, size=sizes[kind], colour=colour, a=a, b=b, number=0, hidden=False)
     snapshot()
     if kind == "counter":
-        # Its button: the eighth of 14 below the selection, of 33 pixels with gaps of 8.
-        start = LEFT + (RIGHT - LEFT - (14 * 41 - 8)) // 2
-        button = (start + 7 * 41 + 16, BOTTOM - 1 + 8 + 16)
+        # Its button: the ninth of 15 below the selection, of 33 pixels with gaps of 8.
+        start = LEFT + (RIGHT - LEFT - (15 * 41 - 8)) // 2
+        button = (start + 8 * 41 + 16, BOTTOM - 1 + 8 + 16)
         click(button)
         if rng.random() < 0.5:
             o["b"] = b = a
@@ -149,6 +153,8 @@ def bend():
     else:
         to = (left + rng.randrange(36, 45), top + rng.randrange(31, 40))
         side = rng.randrange(3)
+        if to == (ax - 2, ay + 1):    # Back where it began means no change.
+            to = shifted(to, 1, 1)
         if side == 0:
             x.drag((ax - 2, ay + 1), (ax - 5, ay - 9), to)
             o["a"] = to

@@ -1,0 +1,148 @@
+/// The text being typed: its bytes, the caret, and how keys move it.
+namespace typeset
+
+pub struct Typing {
+    priv bytes: Vec<u8>
+    priv size: u64
+    /// Always between two characters.
+    priv caret: u64
+    /// Where up and down want to be, in text units.
+    priv goal: Option<i32>
+}
+
+@derive(Copy, Eq)
+pub enum Go { Left, Right, Up, Down, Home, End }
+
+pub fn Typing.new() -> Typing {
+    assert TEXT_MAX > 0u64
+    assert TEXT_MAX % 4u64 == 0u64
+    Typing {
+        bytes: std.Vec.filled<u8>(TEXT_MAX, 0u8), size: 0u64, caret: 0u64, goal: .None,
+    }
+}
+
+pub fn Typing.text(t: Typing) -> [u8] from { t } {
+    assert t.size <= TEXT_MAX
+    t.bytes[0u64..t.size]
+}
+
+pub fn Typing.caret(t: Typing) -> u64 {
+    assert t.caret <= t.size
+    t.caret
+}
+
+/// Starts again with some text, with the caret at its end.
+pub fn Typing.reset(mut t: Typing, text: [u8]) {
+    assert text.len <= TEXT_MAX
+    t.bytes.copy_from_slice(0u64, text, 0u64, text.len)
+    t.size = text.len
+    t.caret = text.len
+    t.goal = .None
+    assert t.caret <= t.size
+}
+
+/// Puts a character at the caret. A full text takes no more. Says if it changed.
+pub fn Typing.insert(mut t: Typing, point: u32) -> bool {
+    assert point == 10u32 || point >= 32u32
+    let coded: [u8; 4] = [0u8; 4]
+    let count = std.bytes.encode_utf8_at(mut coded, 0u64, point) catch { _ => return false }
+    if t.size + count > TEXT_MAX { return false }
+    let i = t.size
+    while i > t.caret {
+        i -= 1u64
+        t.bytes[i + count] = t.bytes[i]
+    }
+    for k in 0u64..count { t.bytes[t.caret + k] = coded[k] }
+    t.size += count
+    t.caret += count
+    t.goal = .None
+    assert t.size <= TEXT_MAX
+    true
+}
+
+/// Takes away one code point before the caret, so that a wrong accent or vowel sign can be typed
+/// again without its letter, as in Qt.
+pub fn Typing.erase_back(mut t: Typing) -> bool {
+    if t.caret == 0u64 { return false }
+    let from = t.caret - 1u64
+    while from > 0u64 && (t.bytes[from] & 0xC0u8) == 0x80u8 { from -= 1u64 }
+    t.cut(from, t.caret)
+    t.caret = from
+    assert t.caret <= t.size
+    true
+}
+
+/// Takes away the whole character after the caret.
+pub fn Typing.erase_ahead(mut t: Typing) -> bool {
+    if t.caret == t.size { return false }
+    let end = std.text.next_grapheme_bytes(t.text(), t.caret)
+    assert end > t.caret
+    t.cut(t.caret, end)
+    assert t.caret <= t.size
+    true
+}
+
+priv fn Typing.cut(mut t: Typing, from: u64, to: u64) {
+    assert from < to
+    assert to <= t.size
+    for i in to..t.size { t.bytes[from + i - to] = t.bytes[i] }
+    t.size -= to - from
+    t.goal = .None
+}
+
+/// Moves the caret. `s` must have placed this text.
+pub fn Typing.go(mut t: Typing, to: Go, s: Typesetter) {
+    assert s.carets.len() == t.size + 1u64
+    assert t.caret <= t.size
+    let here = s.carets[t.caret]
+    let vertical = to == Go.Up || to == Go.Down
+    let goal = if vertical { t.goal ?? here.x } else { here.x }
+    match to {
+        .Left => { t.caret = std.text.prev_grapheme_bytes(t.text(), t.caret) }
+        .Right => { t.caret = std.text.next_grapheme_bytes(t.text(), t.caret) }
+        .Home => while t.caret > 0u64 && t.bytes[t.caret - 1u64] != 10u8 { t.caret -= 1u64 }
+        .End => while t.caret < t.size && t.bytes[t.caret] != 10u8 { t.caret += 1u64 }
+        .Up => if here.line > 0u32 { t.caret = s.nearest(t.text(), goal, here.line - 1u32) }
+        .Down => {
+            if here.line + 1u32 < s.lines() {
+                t.caret = s.nearest(t.text(), goal, here.line + 1u32)
+            }
+        }
+    }
+    t.goal = if vertical { .Some(goal) } else { .None }
+    assert t.caret <= t.size
+}
+
+/// Puts the caret next to a place inside the text, in text units.
+pub fn Typing.point(mut t: Typing, x: i32, y: i32, s: Typesetter) {
+    assert s.carets.len() == t.size + 1u64
+    let line: u32 = 0u32
+    while line + 1u32 < s.lines() && s.tops[line.to_u64() + 1u64] <= y { line += 1u32 }
+    t.caret = s.nearest(t.text(), x, line)
+    t.goal = .None
+    assert t.caret <= t.size
+}
+
+pub fn Typesetter.lines(t: Typesetter) -> u32 {
+    assert t.tops.len() >= 2u64
+    (t.tops.len() - 1u64).to_u32()
+}
+
+/// The caret place of a line that is nearest to `x`.
+priv fn Typesetter.nearest(t: Typesetter, text: [u8], x: i32, line: u32) -> u64 {
+    assert t.carets.len() == text.len + 1u64
+    assert line < t.lines()
+    let best: u64 = 0u64
+    let distance = std.i32.MAX
+    let at: u64 = 0u64
+    for _ in 0u64..text.len + 1u64 {
+        if t.carets[at].line == line && (t.carets[at].x - x).abs() < distance {
+            best = at
+            distance = (t.carets[at].x - x).abs()
+        }
+        if at == text.len { break }
+        at = std.text.next_grapheme_bytes(text, at)
+    }
+    assert t.carets[best].line == line
+    best
+}

@@ -214,7 +214,8 @@ priv fn write_edited(s: Selector, target: i32) needs { std.os.Libc } fails { png
 
 /// Lets the user select and draw. The connection ends here, which removes the windows.
 priv fn select(o: Options) -> (Selector, Verdict)
-    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Random,
+    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Random,
         std.sys.Clock }
     fails { Failure, x11.Error, store.Error, std.os.Errno } {
     let (address, socket) = connect()?
@@ -239,7 +240,8 @@ priv fn select(o: Options) -> (Selector, Verdict)
 
 /// The whole interactive run. Gives what to print.
 priv fn draw(o: Options) -> str
-    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
@@ -293,7 +295,8 @@ priv fn look(o: Options) -> (Plan, std.os.Fd)
 }
 
 priv fn shoot(o: Options) -> str
-    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
     fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
@@ -312,7 +315,8 @@ priv fn shoot(o: Options) -> str
 
 /// Takes the picture and explains any failure in the user's words. Returns the exit status.
 priv fn run(o: Options) -> u8
-    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+    needs { typeset.Dl, typeset.Hb, std.Unsafe,
+        std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random, std.sys.Stdio } {
     assert !o.help
     assert !o.raw || o.path.len() == 0u64
@@ -381,5 +385,7 @@ pub fn main() -> u8
         let _ = stop("refusing to write a PNG to a terminal, redirect it or use -p")
         return EXIT_USAGE
     }
-    provide { std.os.FdAtSys, x11.Kernel } { run(o) }
+    provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe } {
+        provide { typeset.Hb } { run(o) }
+    }
 }

@@ -39,6 +39,7 @@ pub fn paint(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut 
         if look.label { paint_label(look, s.scale, mut t, area, mut pixels, stride) }
     }
     if look.object is .Some(o) { paint_object(o, s.scale, mut t, area, mut pixels, stride) }
+    if look.writing is .Some(w) { paint_writing(w, look, s.scale, area, mut pixels, stride) }
     if look.bar_shown { paint_bar(look, s, mut t, area, mut pixels, stride) }
     if look.help { paint_help(look, s.scale, mut t, area, mut pixels, stride) }
     if look.bubble > 0u32 { paint_bubble(look, s.scale, mut t, area, mut pixels, stride) }
@@ -155,6 +156,7 @@ priv fn object_box(o: Object, scale: f64) -> raster.Rect {
 priv fn frame_reach(o: Object, scale: f64) -> i64 {
     assert o.width > 0u32
     assert scale > 0.0
+    if o.is_text { return scaled(3i64, scale) }
     ((o.width.to_f64() + 19.0) * scale).to_i64()
 }
 
@@ -166,13 +168,7 @@ priv fn paint_object(
     if object_box(o, scale).meet(area).is_empty() { return }
     if o.handles is .Frame {
         let r = grown(o.box(), frame_reach(o, scale))
-        let sides: [raster.Rect; 4] = [
-            raster.Rect { left: r.left, top: r.top, right: r.right, bottom: r.top + 1i64 },
-            raster.Rect { left: r.left, top: r.bottom - 1i64, right: r.right, bottom: r.bottom },
-            raster.Rect { left: r.left, top: r.top, right: r.left + 1i64, bottom: r.bottom },
-            raster.Rect { left: r.right - 1i64, top: r.top, right: r.right, bottom: r.bottom },
-        ]
-        for i in 0u64..4u64 { fill(sides[i], KNOB_COLOUR, area, mut pixels, stride) }
+        paint_edge(r, KNOB_COLOUR, area, mut pixels, stride)
     }
     let radius = KNOB.to_f64() * scale
     for i in 0u64..o.knobs() {
@@ -181,6 +177,41 @@ priv fn paint_object(
         disc(mut t, point(p), radius + 0.75 * scale, WHITE, area, mut pixels, stride)
         disc(mut t, point(p), radius - 0.75 * scale, KNOB_COLOUR, area, mut pixels, stride)
     }
+}
+
+/// A line one pixel wide along the inside of a box.
+priv fn paint_edge(
+    r: raster.Rect, colour: raster.Colour, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert !r.is_empty()
+    assert stride > 0u64
+    let sides: [raster.Rect; 4] = [
+        raster.Rect { left: r.left, top: r.top, right: r.right, bottom: r.top + 1i64 },
+        raster.Rect { left: r.left, top: r.bottom - 1i64, right: r.right, bottom: r.bottom },
+        raster.Rect { left: r.left, top: r.top, right: r.left + 1i64, bottom: r.bottom },
+        raster.Rect { left: r.right - 1i64, top: r.top, right: r.right, bottom: r.bottom },
+    ]
+    for i in 0u64..4u64 { fill(sides[i], colour, area, mut pixels, stride) }
+}
+
+/// The caret does not blink, so waiting for a key costs nothing.
+priv fn paint_writing(
+    w: Writing, look: Look, scale: f64, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert !w.box.is_empty()
+    assert !w.caret.is_empty()
+    paint_edge(grown(w.box, scaled(3i64, scale)), KNOB_COLOUR, area, mut pixels, stride)
+    let c = look.colour
+    let solid = raster.Colour { red: c.red, green: c.green, blue: c.blue, alpha: 255u8 }
+    fill(w.caret, solid, area, mut pixels, stride)
+}
+
+/// The same box as `paint_writing` touches.
+priv fn mark_writing(w: Option<Writing>, scale: f64, mut d: core.Damage) {
+    assert scale > 0.0
+    let .Some(real) = w else { return }
+    assert !real.box.is_empty()
+    let _ = d.add(grown(real.box.join(real.caret), scaled(3i64, scale) + 1i64))
 }
 
 /// Fills whole pixels with an opaque colour.
@@ -361,18 +392,24 @@ priv fn paint_bar(
         t.paint(colour.contrast(), raster.Blend.Over, mut pixels, stride)
     }
     if look.hover is .Some(index) {
-        let text = TIPS[s.buttons[index].icon()]
+        let text = tip_of(look, s.buttons[index])
         paint_note(
             text, tip_box(look, s, index), ACTIVE, s.scale, mut t, area, mut pixels, stride,
         )
     }
 }
 
+priv fn tip_of(look: Look, b: Button) -> str {
+    assert TIPS.len() == 17u64
+    if b == Button.Text && look.no_text { return "Text needs HarfBuzz 7 and a font" }
+    TIPS[b.icon()]
+}
+
 /// The explanation of a button, below it, or above it at the bottom of the monitor.
 priv fn tip_box(look: Look, s: Session, index: u64) -> raster.Rect {
     assert index < look.bar.count
     let r = look.bar.box(index)
-    let width = note_width(TIPS[s.buttons[index].icon()], s.scale)
+    let width = note_width(tip_of(look, s.buttons[index]), s.scale)
     let height = note_height(s.scale)
     let gap = scaled(4i64, s.scale)
     let left = (r.left + r.right - width) / 2i64
@@ -533,6 +570,10 @@ pub fn changed(old: Look, new: Look, s: Session, mut d: core.Damage) {
     if old.object != new.object {
         if old.object is .Some(o) { let _ = d.add(object_box(o, s.scale)) }
         if new.object is .Some(o) { let _ = d.add(object_box(o, s.scale)) }
+    }
+    if old.writing != new.writing || old.colour != new.colour {
+        mark_writing(old.writing, s.scale, mut d)
+        mark_writing(new.writing, s.scale, mut d)
     }
     mark_dot(old, s, mut d)
     mark_dot(new, s, mut d)

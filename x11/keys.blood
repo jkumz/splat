@@ -146,7 +146,7 @@ pub fn KeyMap.symbol_in(m: KeyMap, code: u8, state: u32, group_wanted: u64) -> u
     if lock_left { upper(symbol) } else { symbol }
 }
 
-/// Capital form of the Latin letters. Other scripts follow with the text tool.
+/// Capital form of the Latin letters. Layouts handle Caps Lock for other scripts themselves.
 priv fn upper(symbol: u32) -> u32 {
     assert symbol != 0xFFFF_FFFFu32
     let latin = symbol >= 97u32 && symbol <= 122u32

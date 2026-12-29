@@ -59,7 +59,8 @@ priv fn Cursor.index(c: Cursor) -> u64 {
 /// Input and changes. Places are desktop pixels.
 @derive(Copy)
 pub enum Event {
-    Press { button: u8, x: i64, y: i64, state: u32 }
+    /// `time_ms` is the server's clock, which starts again after 49 days.
+    Press { button: u8, x: i64, y: i64, state: u32, time_ms: u32 }
     Release { button: u8, x: i64, y: i64, state: u32 }
     Motion { x: i64, y: i64, state: u32 }
     Key { code: u8, state: u32 }
@@ -418,7 +419,9 @@ priv fn input_event(kind: u8, head: [u8]) -> Event {
     match kind {
         2u8 => Event.Key { code: detail, state: state },
         3u8 => Event.KeyUp { code: detail, state: state },
-        4u8 => Event.Press { button: detail, x: x, y: y, state: state },
+        4u8 => Event.Press {
+            button: detail, x: x, y: y, state: state, time_ms: get32(head, 4u64),
+        },
         5u8 => Event.Release { button: detail, x: x, y: y, state: state },
         _ => Event.Motion { x: x, y: y, state: state },
     }

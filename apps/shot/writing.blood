@@ -1,0 +1,211 @@
+/// Typing a text: from keys to letters on the picture.
+namespace shot
+
+const STATE_ALT: u32 = 8u32
+const STATE_SUPER: u32 = 64u32
+
+pub struct Writer {
+    priv typesetter: typeset.Typesetter
+    priv typing: typeset.Typing
+    /// The editor holds a text that is being typed.
+    open: bool
+    /// The picture shows an older state of the text.
+    priv stale: bool
+    /// Something was typed since the text was opened.
+    priv touched: bool
+    /// The mark of a key that waits for its letter, or 0.
+    priv pending: u32
+    /// The mark for the letter that is being typed now, or 0.
+    priv mark: u32
+    /// What the picture shows.
+    priv size: u32
+    priv colour: raster.Colour
+}
+
+pub fn Writer.new(move family: str) -> Writer {
+    assert family.len() < 256u64
+    let w = Writer {
+        typesetter: typeset.Typesetter.new(move family), typing: typeset.Typing.new(),
+        open: false, stale: false, touched: false, pending: 0u32, mark: 0u32,
+        size: 1u32,
+        colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
+    }
+    assert !w.open
+    w
+}
+
+/// The character that a key types while a text is open. A key that waits for a letter types
+/// nothing yet.
+pub fn Selector.typed_by(mut s: Selector, code: u8, state: u32) -> u32 {
+    assert s.session.typing
+    assert s.writer.pending < 0x3100u32
+    if (state & (STATE_CONTROL | STATE_ALT | STATE_SUPER)) != 0u32 { return 0u32 }
+    let symbol = s.keys.symbol(code, state)
+    let mark = x11.dead_mark(symbol)
+    let waiting = s.writer.pending
+    if mark != 0u32 {
+        // Twice the same key gives the sign alone.
+        s.writer.pending = if waiting == mark { 0u32 } else { mark }
+        return if waiting == 0u32 { 0u32 } else { x11.dead_alone(waiting) }
+    }
+    let point = x11.typed(symbol)
+    // Shift and its like arrive as keys too, and must not end the wait for a letter.
+    if point == 0u32 || waiting == 0u32 { return point }
+    s.writer.pending = 0u32
+    if point == 0x20u32 { return x11.dead_alone(waiting) }
+    s.writer.mark = waiting
+    point
+}
+
+/// Steps of typing. Says if this was one.
+pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step) -> bool
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys }
+    fails { store.Error } {
+    assert s.writer.open || !(step is .Type { .. })
+    assert !s.writer.open || s.session.typing
+    match step {
+        .Write => s.start_writing(.None)?,
+        .Rewrite => s.start_writing(.Some(s.session.rewriting))?,
+        .Type { key, point } => s.type_key(key, point),
+        .Point => {
+            let at = s.editor.written_at()
+            let unit = core.text_scale(s.writer.size, s.session.scale)
+            let x = ((s.session.press.x - at.x).to_f64() / unit).to_i32()
+            let y = ((s.session.press.y - at.y).to_f64() / unit).to_i32()
+            assert !s.writer.stale
+            s.writer.typing.point(x, y, s.writer.typesetter)
+            s.writer.stale = true
+        }
+        _ => return false,
+    }
+    true
+}
+
+priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys }
+    fails { store.Error } {
+    assert !s.writer.open
+    assert s.session.typing
+    if !s.writer.typesetter.is_ready() {
+        try { s.writer.typesetter.start()? } catch {
+            _ => {
+                s.session.refuse_text()
+                return
+            }
+        }
+    }
+    s.editor.write(slot, s.session.press)?
+    let old: [u8; 4096] = [0u8; 4096]
+    let size = if slot is .Some(_) { s.editor.typed(mut old)? } else { 0u64 }
+    s.writer.typing.reset(old[0u64..size])
+    s.writer.open = true
+    s.writer.touched = false
+    s.writer.pending = 0u32
+    s.writer.stale = true
+    s.writer.size = s.session.look.size
+    s.writer.colour = s.session.look.colour
+}
+
+/// Places the text again if keys came in since, so that the caret can be moved.
+priv fn Selector.settle_text(mut s: Selector) needs { typeset.Hb, std.Unsafe } {
+    assert s.writer.open
+    assert s.writer.typesetter.is_ready()
+    if s.writer.stale { s.writer.typesetter.set(s.writer.typing.text()) }
+}
+
+priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
+    needs { typeset.Hb, std.Unsafe } {
+    assert s.writer.open
+    let changed = false
+    let go: Option<typeset.Go> = .None
+    match key {
+        .Enter => { changed = s.writer.typing.insert(10u32) }
+        .Backspace => {
+            // With a mark waiting, only the mark goes.
+            if s.writer.pending == 0u32 { changed = s.writer.typing.erase_back() }
+        }
+        .Delete => { changed = s.writer.typing.erase_ahead() }
+        .Left => { go = .Some(typeset.Go.Left) }
+        .Right => { go = .Some(typeset.Go.Right) }
+        .Up => { go = .Some(typeset.Go.Up) }
+        .Down => { go = .Some(typeset.Go.Down) }
+        .Home => { go = .Some(typeset.Go.Home) }
+        .End => { go = .Some(typeset.Go.End) }
+        _ => {
+            if point != 0u32 { changed = s.writer.typing.insert(point) }
+            if changed && s.writer.mark != 0u32 { let _ = s.writer.typing.insert(s.writer.mark) }
+            s.writer.mark = 0u32
+        }
+    }
+    let types = match key { .Letter(_) | .Other => true, _ => false }
+    if !types { s.writer.pending = 0u32 }
+    if go is .Some(to) {
+        s.settle_text()
+        s.writer.typing.go(to, s.writer.typesetter)
+    }
+    s.writer.touched = s.writer.touched || changed
+    s.writer.stale = s.writer.stale || changed || go is .Some(_)
+    assert !(changed && go is .Some(_))
+}
+
+/// The wheel changed the size, or a colour was picked. This is noted at once, because ending the
+/// text gives the tool its old size and colour back.
+pub fn Selector.restyle_text(mut s: Selector) {
+    assert s.writer.open
+    assert s.session.typing
+    let look = s.session.look
+    if look.size == s.writer.size && look.colour == s.writer.colour { return }
+    s.writer.size = look.size
+    s.writer.colour = look.colour
+    s.writer.touched = true
+    s.writer.stale = true
+}
+
+/// Brings the text on the picture up to date. Says if anything changed.
+pub fn Selector.show_text(mut s: Selector) -> bool
+    needs { store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
+    if !s.writer.open { return false }
+    if !s.writer.stale { return false }
+    let look = s.session.look
+    assert look.size == s.writer.size
+    s.writer.stale = false
+    s.writer.typesetter.set(s.writer.typing.text())
+    let t = s.writer.typesetter
+    let size = core.TextBox { left: t.left, top: t.top, width: t.width, height: t.height }
+    let box = s.editor.rewrite(t.record.view_of(), size, look.size, look.colour)?
+    let caret = t.carets[s.writer.typing.caret()]
+    let unit = core.text_scale(look.size, s.session.scale)
+    let at = s.editor.written_at()
+    let line = caret.line.to_u64()
+    let left = at.x + (caret.x.to_f64() * unit).round().to_i64()
+    let top = at.y + (t.tops[line].to_f64() * unit).round().to_i64()
+    s.session.look.writing = .Some(overlay.Writing {
+        box: box,
+        caret: raster.Rect {
+            left: left, top: top, right: left + overlay.scaled(2i64, s.session.scale),
+            bottom: at.y + (t.tops[line + 1u64].to_f64() * unit).round().to_i64(),
+        },
+    })
+    assert s.session.typing
+    assert !box.is_empty()
+    true
+}
+
+/// The session stopped typing, so the text becomes an annotation like the others.
+pub fn Selector.end_writing(mut s: Selector)
+    needs { store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
+    assert s.writer.open
+    assert !s.session.typing
+    s.writer.open = false
+    if s.writer.stale {
+        s.writer.typesetter.set(s.writer.typing.text())
+        let t = s.writer.typesetter
+        let size = core.TextBox { left: t.left, top: t.top, width: t.width, height: t.height }
+        let _ = s.editor.rewrite(t.record.view_of(), size, s.writer.size, s.writer.colour)?
+        s.writer.stale = false
+    }
+    let empty = s.writer.typing.text().len == 0u64
+    s.editor.end_writing(empty, s.writer.touched)?
+}
