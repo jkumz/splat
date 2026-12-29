@@ -1,0 +1,183 @@
+/// Points, small polygons, curves and stroking. Nothing here keeps a list of points.
+namespace raster
+
+/// Whole-picture position in pixels.
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+
+/// Largest distance between a curve and the straight pieces that replace it, in pixels.
+const CURVE_ERROR: f64 = 0.03
+const CURVE_STEPS_MAX: u64 = 4_096u64
+
+priv fn units(value: f64) -> i64 { (value * 256.0 + 0.5).floor().to_i64() }
+
+pub fn Tile.line(mut t: Tile, a: Point, b: Point) {
+    t.edge(units(a.x), units(a.y), units(b.x), units(b.y))
+}
+
+/// Adds a four-sided polygon. Repeat a corner for a triangle.
+pub fn Tile.quad(mut t: Tile, a: Point, b: Point, c: Point, d: Point) {
+    t.line(a, b)
+    t.line(b, c)
+    t.line(c, d)
+    t.line(d, a)
+}
+
+/// Even number of straight pieces for a full turn of this radius, divisible by four so that
+/// the four extremes are always vertices.
+pub fn turn_steps(radius: f64) -> u64 {
+    assert radius >= 0.0
+    // A chord of angle s strays from its arc by r * s * s / 8.
+    let angle = (8.0 * CURVE_ERROR / std.f64.max(radius, 1.0)).sqrt()
+    let quarter = (std.f64.PI / 2.0 / angle).to_u64() + 1u64
+    std.num.min(quarter * 4u64, CURVE_STEPS_MAX)
+}
+
+/// Point `step` of `steps` on an axis-aligned ellipse.
+pub fn turn_point(centre: Point, rx: f64, ry: f64, step: u64, steps: u64) -> Point {
+    assert steps >= 4u64
+    assert steps % 4u64 == 0u64
+    let angle = 2.0 * std.f64.PI * (step % steps).to_f64() / steps.to_f64()
+    Point { x: centre.x + rx * angle.cos(), y: centre.y + ry * angle.sin() }
+}
+
+pub fn Tile.disc(mut t: Tile, centre: Point, radius: f64) {
+    let steps = turn_steps(radius)
+    for i in 0u64..steps {
+        let from = turn_point(centre, radius, radius, i, steps)
+        t.line(from, turn_point(centre, radius, radius, i + 1u64, steps))
+    }
+}
+
+/// Adds a rectangle with quarter-circle corners. The radius is capped at half the short side.
+pub fn Tile.round_box(mut t: Tile, from: Point, to: Point, radius_wanted: f64) {
+    assert from.x <= to.x
+    assert from.y <= to.y
+    let short = std.f64.min(to.x - from.x, to.y - from.y)
+    let radius = std.f64.min(radius_wanted, short / 2.0)
+    let steps = turn_steps(radius)
+    let quarter = steps / 4u64
+    let last = Point { x: to.x, y: from.y + radius }
+    for corner in 0u64..4u64 {
+        let centre = Point {
+            x: if corner == 0u64 || corner == 3u64 { to.x - radius } else { from.x + radius },
+            y: if corner < 2u64 { to.y - radius } else { from.y + radius },
+        }
+        for i in 0u64..quarter + 1u64 {
+            let next = turn_point(centre, radius, radius, corner * quarter + i, steps)
+            t.line(last, next)
+            last = next
+        }
+    }
+    t.line(last, Point { x: to.x, y: from.y + radius })
+}
+
+/// Adds a quadratic curve as straight pieces, evenly split.
+pub fn Tile.curve(mut t: Tile, a: Point, control: Point, b: Point) {
+    let bend_x = a.x - 2.0 * control.x + b.x
+    let bend_y = a.y - 2.0 * control.y + b.y
+    let bend = (bend_x * bend_x + bend_y * bend_y).sqrt()
+    let steps = std.num.min((bend / (4.0 * CURVE_ERROR)).sqrt().to_u64() + 1u64, 256u64)
+    assert steps > 0u64
+    let last = a
+    for i in 1u64..steps + 1u64 {
+        let v = i.to_f64() / steps.to_f64()
+        let u = 1.0 - v
+        let next = if i == steps { b } else {
+            Point {
+                x: u * u * a.x + 2.0 * u * v * control.x + v * v * b.x,
+                y: u * u * a.y + 2.0 * u * v * control.y + v * v * b.y,
+            }
+        }
+        t.line(last, next)
+        last = next
+    }
+}
+
+/// Strokes a polyline that arrives one point at a time: a quad per piece, a triangle on the
+/// outer side of each joint. All pieces turn the same way, so overlap adds and never cancels.
+@derive(Copy)
+pub struct Pen {
+    priv half: f64
+    priv first: Point
+    priv last: Point
+    priv first_dir: Point
+    priv last_dir: Point
+    priv started: bool
+    priv moved: bool
+}
+
+pub fn Pen.new(width: f64) -> Pen {
+    assert width > 0.0
+    let zero = Point { x: 0.0, y: 0.0 }
+    Pen {
+        half: width / 2.0,
+        first: zero,
+        last: zero,
+        first_dir: zero,
+        last_dir: zero,
+        started: false,
+        moved: false,
+    }
+}
+
+pub fn Pen.to(mut p: Pen, mut t: Tile, next: Point) {
+    if !p.started {
+        p.started = true
+        p.first = next
+        p.last = next
+        return
+    }
+    let dx = next.x - p.last.x
+    let dy = next.y - p.last.y
+    let length = (dx * dx + dy * dy).sqrt()
+    if length == 0.0 { return }
+    let dir = Point { x: dx / length, y: dy / length }
+    if p.moved { p.joint(mut t, p.last, p.last_dir, dir) } else { p.first_dir = dir }
+    p.piece(mut t, p.last, next, dir)
+    p.last = next
+    p.last_dir = dir
+    p.moved = true
+}
+
+/// Ends an open stroke with square caps. A stroke that never moved becomes a square dot.
+pub fn Pen.end_square(mut p: Pen, mut t: Tile) {
+    if !p.started { return }
+    if !p.moved {
+        let across = Point { x: 1.0, y: 0.0 }
+        let from = Point { x: p.last.x - p.half, y: p.last.y }
+        p.piece(mut t, from, Point { x: p.last.x + p.half, y: p.last.y }, across)
+        p.started = false
+        return
+    }
+    let a = p.first_dir
+    let b = p.last_dir
+    let before = Point { x: p.first.x - a.x * p.half, y: p.first.y - a.y * p.half }
+    p.piece(mut t, before, p.first, a)
+    let after = Point { x: p.last.x + b.x * p.half, y: p.last.y + b.y * p.half }
+    p.piece(mut t, p.last, after, b)
+    p.started = false
+    p.moved = false
+}
+
+/// One straight piece with flat ends.
+pub fn Pen.piece(p: Pen, mut t: Tile, a: Point, b: Point, dir: Point) {
+    let nx = -dir.y * p.half
+    let ny = dir.x * p.half
+    t.quad(
+        Point { x: a.x + nx, y: a.y + ny },
+        Point { x: a.x - nx, y: a.y - ny },
+        Point { x: b.x - nx, y: b.y - ny },
+        Point { x: b.x + nx, y: b.y + ny },
+    )
+}
+
+/// Fills the gap on the outer side of a turn with one triangle, which is a bevel.
+priv fn Pen.joint(p: Pen, mut t: Tile, at: Point, before: Point, after: Point) {
+    let turn = before.x * after.y - before.y * after.x
+    if turn == 0.0 { return }
+    let side = if turn > 0.0 { p.half } else { -p.half }
+    let a = Point { x: at.x + side * before.y, y: at.y - side * before.x }
+    let b = Point { x: at.x + side * after.y, y: at.y - side * after.x }
+    if turn > 0.0 { t.quad(at, a, b, at) } else { t.quad(at, b, a, at) }
+}

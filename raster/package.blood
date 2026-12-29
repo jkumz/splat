@@ -1,0 +1,5 @@
+/// Exact-area shape rasteriser with one fixed coverage buffer.
+Package {
+    name: "raster"
+    caps: []
+}

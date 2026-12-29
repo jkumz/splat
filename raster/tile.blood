@@ -1,0 +1,295 @@
+/// Coverage accumulation for one rectangle of at most 512 x 512 pixels.
+///
+/// Why this method: edges stream straight into a fixed buffer, so memory does not grow with the
+/// length of a stroke. Why integers: every crossing is computed from whole-picture coordinates
+/// in 1/256 pixel, so splitting a picture into tiles gives the same bytes as drawing it whole.
+namespace raster
+
+pub const TILE_SIZE: u64 = 512u64
+/// Vertex coordinates are whole-picture pixels times this.
+const UNITS: i64 = 256i64
+/// Two spare columns: a cell adds to itself and to its right neighbour.
+const COLUMNS: u64 = TILE_SIZE + 2u64
+/// Accumulated value of one fully covered pixel.
+const FULL: i64 = 65_536i64
+/// Far beyond any picture, and small enough that no product below can overflow.
+const REACH_MAX: i64 = 1i64 << 28i64
+
+@derive(Copy, Eq)
+pub struct Colour { pub red: u8, pub green: u8, pub blue: u8, pub alpha: u8 }
+
+@derive(Copy, Eq)
+pub enum Blend {
+    /// Normal painting over what is there.
+    Over
+    /// The marker: multiply at 35% strength.
+    Marker
+}
+
+/// Half-open pixel rectangle in whole-picture coordinates.
+@derive(Copy, Eq)
+pub struct Rect { pub left: i64, pub top: i64, pub right: i64, pub bottom: i64 }
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.left >= r.right || r.top >= r.bottom }
+
+pub fn Rect.meet(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: std.num.max(a.left, b.left),
+        top: std.num.max(a.top, b.top),
+        right: std.num.min(a.right, b.right),
+        bottom: std.num.min(a.bottom, b.bottom),
+    }
+}
+
+/// Smallest rectangle holding both. An empty side adds nothing.
+pub fn Rect.join(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Rect {
+        left: std.num.min(a.left, b.left),
+        top: std.num.min(a.top, b.top),
+        right: std.num.max(a.right, b.right),
+        bottom: std.num.max(a.bottom, b.bottom),
+    }
+}
+
+pub struct Tile {
+    priv cover: Vec<i32>
+    /// First touched column per row, and one past the last. Low above high means untouched.
+    priv low: Vec<u32>
+    priv high: Vec<u32>
+    priv area: Rect
+}
+
+pub fn Tile.new() -> Tile {
+    Tile {
+        cover: std.Vec.filled<i32>(COLUMNS * TILE_SIZE, 0i32),
+        low: std.Vec.filled<u32>(TILE_SIZE, COLUMNS.to_u32()),
+        high: std.Vec.filled<u32>(TILE_SIZE, 0u32),
+        area: Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 },
+    }
+}
+
+pub fn Tile.memory_bytes(t: Tile) -> u64 {
+    (t.cover.len() + t.low.len() + t.high.len()) * 4u64
+}
+
+/// Aims the buffer at a rectangle of the picture. The buffer is already clear, because
+/// `Tile.paint` clears what it reads.
+pub fn Tile.begin(mut t: Tile, area: Rect) {
+    assert !area.is_empty()
+    assert area.right - area.left <= TILE_SIZE.to_i64()
+    assert area.bottom - area.top <= TILE_SIZE.to_i64()
+    assert area.left >= -REACH_MAX && area.right <= REACH_MAX
+    t.area = area
+}
+
+pub fn Tile.area(t: Tile) -> Rect { t.area }
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    assert b != 0i64
+    let q = a / b
+    if a % b != 0i64 && (a < 0i64) != (b < 0i64) { q - 1i64 } else { q }
+}
+
+/// Adds one polygon edge, in 1/256 pixel. The caller closes its polygons.
+pub fn Tile.edge(mut t: Tile, from_x: i64, from_y: i64, to_x: i64, to_y: i64) {
+    if from_y == to_y { return }
+    // Always walk downwards, so an edge and its reverse cancel exactly.
+    let down = from_y < to_y
+    let x0 = if down { from_x } else { to_x }
+    let y0 = if down { from_y } else { to_y }
+    let x1 = if down { to_x } else { from_x }
+    let y1 = if down { to_y } else { from_y }
+    let sign = if down { 1i64 } else { -1i64 }
+    assert std.num.max(x0.abs(), x1.abs()) <= REACH_MAX
+    assert std.num.max(y0.abs(), y1.abs()) <= REACH_MAX
+    let top = t.area.top * UNITS
+    let bottom = t.area.bottom * UNITS
+    if y1 <= top || y0 >= bottom { return }
+    if std.num.min(x0, x1) >= t.area.right * UNITS { return }
+    let first = std.num.max(floor_div(y0, UNITS), t.area.top)
+    let last = std.num.min(floor_div(y1 - 1i64, UNITS), t.area.bottom - 1i64)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    for row in first..last + 1i64 {
+        let ya = std.num.max(y0, row * UNITS)
+        let yb = std.num.min(y1, (row + 1i64) * UNITS)
+        let xa = if ya == y0 { x0 } else { x0 + floor_div((ya - y0) * dx, dy) }
+        let xb = if yb == y1 { x1 } else { x0 + floor_div((yb - y0) * dx, dy) }
+        t.edge_in_row((row - t.area.top).to_u64(), xa, ya, xb, yb, sign)
+    }
+}
+
+/// Splits an edge that stays inside one pixel row at the column borders it crosses.
+priv fn Tile.edge_in_row(
+    mut t: Tile, row: u64, xa: i64, ya: i64, xb: i64, yb: i64, sign: i64,
+) {
+    assert ya < yb
+    assert yb - ya <= UNITS
+    let rising = xa <= xb
+    let x_min = if rising { xa } else { xb }
+    let x_max = if rising { xb } else { xa }
+    let y_at_min = if rising { ya } else { yb }
+    let y_at_max = if rising { yb } else { ya }
+    let left = t.area.left * UNITS
+    // Everything left of the tile covers the whole row, so it lands in the first column.
+    if x_min < left {
+        let y_left = if x_max <= left { y_at_max }
+            else { ya + floor_div((left - xa) * (yb - ya), xb - xa) }
+        t.cell(row, 0u64, (y_left - y_at_min).abs(), 0i64, sign)
+        if x_max <= left { return }
+    }
+    let first = std.num.max(floor_div(x_min, UNITS), t.area.left)
+    let last = std.num.min(floor_div(x_max, UNITS), t.area.right - 1i64)
+    for column in first..last + 1i64 {
+        let border = column * UNITS
+        let next = border + UNITS
+        let x_from = std.num.max(x_min, border)
+        let x_to = std.num.min(x_max, next)
+        let y_from = if x_min >= border { y_at_min }
+            else { ya + floor_div((border - xa) * (yb - ya), xb - xa) }
+        let y_to = if x_max <= next { y_at_max }
+            else { ya + floor_div((next - xa) * (yb - ya), xb - xa) }
+        let offset = (x_from - border) + (x_to - border)
+        t.cell(row, (column - t.area.left).to_u64(), (y_to - y_from).abs(), offset, sign)
+    }
+}
+
+/// Adds `height` rows of 1/256 whose mean distance from the pixel's left side is `offset / 512`.
+@inline(always)
+priv fn Tile.cell(mut t: Tile, row: u64, column: u64, height: i64, offset: i64, sign: i64) {
+    let here = (height * (2i64 * UNITS - offset)) >> 1i64
+    let next = height * UNITS - here
+    let at = row * COLUMNS + column
+    // Wrapping, because many thousand overlapping layers may pass the i32 limit.
+    t.cover[at] = t.cover[at].wrapping_add((sign * here).to_i32())
+    t.cover[at + 1u64] = t.cover[at + 1u64].wrapping_add((sign * next).to_i32())
+    if column.to_u32() < t.low[row] { t.low[row] = column.to_u32() }
+    if column.to_u32() + 2u32 > t.high[row] { t.high[row] = column.to_u32() + 2u32 }
+}
+
+/// Paints the collected coverage and clears it.
+/// `pixels` starts at the area's first pixel, RGBA, with `stride` bytes per row.
+pub fn Tile.paint(mut t: Tile, colour: Colour, blend: Blend, mut pixels: [u8], stride: u64) {
+    let width = (t.area.right - t.area.left).to_u64()
+    let height = (t.area.bottom - t.area.top).to_u64()
+    assert stride >= width * 4u64
+    assert pixels.len >= (height - 1u64) * stride + width * 4u64
+    for row in 0u64..height {
+        if t.high[row] == 0u32 { continue }
+        let start = row * stride
+        paint_row(mut t, row, width, colour, blend, mut pixels[start..start + width * 4u64])
+        for x in t.low[row].to_u64()..t.high[row].to_u64() {
+            t.cover[row * COLUMNS + x] = 0i32
+        }
+        t.low[row] = COLUMNS.to_u32()
+        t.high[row] = 0u32
+    }
+}
+
+priv fn paint_row(
+    mut t: Tile, row: u64, width: u64, colour: Colour, blend: Blend, mut pixels: [u8],
+) {
+    let base = row * COLUMNS
+    let high = std.num.min(t.high[row].to_u64(), width)
+    let x = t.low[row].to_u64()
+    let sum: i32 = 0i32
+    assert high <= width
+    assert x < COLUMNS
+    while x < width {
+        if x < high { sum = sum.wrapping_add(t.cover[base + x]) }
+        // Coverage stays the same until the next non-zero entry.
+        let end = x + 1u64
+        while end < high && t.cover[base + end] == 0i32 { end += 1u64 }
+        if end >= high { end = if x + 1u64 >= high { width } else { high } }
+        let covered = std.num.min(sum.to_i64().abs(), FULL)
+        let level = ((covered * 255i64 + FULL / 2i64) / FULL).to_u32()
+        if level > 0u32 { wash(mut pixels, x, end, level, colour, blend) }
+        x = end
+    }
+}
+
+/// `a * b / 255`, rounded, for values up to 255.
+@inline(always)
+priv fn scale(a: u32, b: u32) -> u32 {
+    let product = a * b + 128u32
+    (product + (product >> 8u32)) >> 8u32
+}
+
+/// Both blends are "multiply, then add" per channel. Returns what to add and what to keep.
+priv fn factors(level: u32, value: u8, alpha: u8, blend: Blend) -> (u32, u32) {
+    assert level <= 255u32
+    let strength = scale(level, alpha.to_u32())
+    match blend {
+        .Over => (scale(value.to_u32(), strength), 255u32 - strength),
+        .Marker => {
+            let lost = (strength * 35u32 * (255u32 - value.to_u32()) + 12_750u32) / 25_500u32
+            (0u32, 255u32 - lost)
+        }
+    }
+}
+
+/// Blends one colour at one strength over pixels `from` to `to` of a row.
+@overflow(wrap)
+priv fn wash(
+    mut pixels: [u8], from: u64, to: u64, level: u32, colour: Colour, blend: Blend,
+) {
+    assert from < to
+    assert to * 4u64 <= pixels.len
+    let (add_r, keep_r) = factors(level, colour.red, colour.alpha, blend)
+    let (add_g, keep_g) = factors(level, colour.green, colour.alpha, blend)
+    let (add_b, keep_b) = factors(level, colour.blue, colour.alpha, blend)
+    let at = from
+    if to - from >= 8u64 {
+        let low = std.simd.u32x8.splat(255u32)
+        let half = std.simd.u32x8.splat(128u32)
+        let kr = std.simd.u32x8.splat(keep_r)
+        let kg = std.simd.u32x8.splat(keep_g)
+        let kb = std.simd.u32x8.splat(keep_b)
+        let add = std.simd.u32x8.splat(
+            add_r | (add_g << 8u32) | (add_b << 16u32) | 0xFF00_0000u32,
+        )
+        while at + 8u64 <= to {
+            let old = std.simd.u32x8.load(pixels, at * 4u64)
+            let r = (old & low) * kr + half
+            let g = ((old >> 8u32) & low) * kg + half
+            let b = ((old >> 16u32) & low) * kb + half
+            let kept = ((r + (r >> 8u32)) >> 8u32)
+                | (((g + (g >> 8u32)) >> 8u32) << 8u32)
+                | (((b + (b >> 8u32)) >> 8u32) << 16u32)
+            std.simd.u32x8.store(kept + add, mut pixels, at * 4u64)
+            at += 8u64
+        }
+    }
+    while at < to {
+        let i = at * 4u64
+        pixels[i] = (scale(pixels[i].to_u32(), keep_r) + add_r).to_u8()
+        pixels[i + 1u64] = (scale(pixels[i + 1u64].to_u32(), keep_g) + add_g).to_u8()
+        pixels[i + 2u64] = (scale(pixels[i + 2u64].to_u32(), keep_b) + add_b).to_u8()
+        pixels[i + 3u64] = 255u8
+        at += 1u64
+    }
+}
+
+/// Flips every colour channel inside `box`. Same pixel layout as `Tile.paint`, for `area`.
+pub fn invert(area: Rect, box: Rect, mut pixels: [u8], stride: u64) {
+    let r = area.meet(box)
+    if r.is_empty() { return }
+    assert stride >= (area.right - area.left).to_u64() * 4u64
+    let flip = std.simd.u32x8.splat(0x00FF_FFFFu32)
+    for y in r.top..r.bottom {
+        let row = (y - area.top).to_u64() * stride
+        let at = row + (r.left - area.left).to_u64() * 4u64
+        let end = row + (r.right - area.left).to_u64() * 4u64
+        assert end <= pixels.len
+        while at + 32u64 <= end {
+            std.simd.u32x8.store(std.simd.u32x8.load(pixels, at) ^ flip, mut pixels, at)
+            at += 32u64
+        }
+        while at < end {
+            for channel in 0u64..3u64 { pixels[at + channel] = 255u8 - pixels[at + channel] }
+            at += 4u64
+        }
+    }
+}

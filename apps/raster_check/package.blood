@@ -1,0 +1,7 @@
+/// Test program: draws shapes from a text list over a white or given picture.
+Package {
+    name: "raster_check"
+    entry: "raster_check.main"
+    deps: [Dep { name: "raster", caps: [] }]
+    ffi: Ffi {}
+}

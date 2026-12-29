@@ -1,0 +1,272 @@
+/// The drawing tools that need nothing but two points, a width and a colour.
+///
+/// Sizes follow stock Flameshot. They are given in logical pixels and multiplied by the display
+/// scale here, while the end points are already in device pixels.
+namespace raster
+
+pub const WIDTH_MAX: u32 = 1_024u32
+
+@derive(Copy, Eq)
+pub enum Kind { Line, Arrow, ArrowCurved, Outline, Box, Ellipse, Marker, Counter, Invert }
+
+@derive(Copy)
+pub struct Shape {
+    pub kind: Kind
+    /// The tool size the user chose, in logical pixels.
+    pub width: u32
+    pub colour: Colour
+    pub ax: i32
+    pub ay: i32
+    pub bx: i32
+    pub by: i32
+    pub scale: f64
+}
+
+const ARROW_HEAD_LENGTH: f64 = 18.0
+const ARROW_HEAD_HALF: f64 = 5.0
+const MARKER_EXTRA: f64 = 14.0
+const COUNTER_RADIUS: f64 = 15.0
+/// The counter's ring sits this far outside its disc.
+const COUNTER_RING: f64 = 2.0
+
+const WHITE: Colour = Colour { red: 255u8, green: 255u8, blue: 255u8, alpha: 255u8 }
+const BLACK: Colour = Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 }
+
+priv fn Shape.tail(s: Shape) -> Point { Point { x: s.ax.to_f64(), y: s.ay.to_f64() } }
+priv fn Shape.tip(s: Shape) -> Point { Point { x: s.bx.to_f64(), y: s.by.to_f64() } }
+
+/// Pixels between the two points, both included, as stock's `QRect(p1, p2)`.
+priv fn Shape.frame(s: Shape) -> Rect {
+    Rect {
+        left: std.num.min(s.ax, s.bx).to_i64(),
+        top: std.num.min(s.ay, s.by).to_i64(),
+        right: std.num.max(s.ax, s.bx).to_i64() + 1i64,
+        bottom: std.num.max(s.ay, s.by).to_i64() + 1i64,
+    }
+}
+
+/// How far painted pixels can lie outside `frame`, in pixels, rounded up.
+priv fn Shape.margin(s: Shape) -> i64 {
+    let t = std.num.max(s.width, 1u32).to_f64()
+    let reach = match s.kind {
+        .Invert => return 0i64,
+        // The corner of a square cap is half the width times the square root of two away.
+        .Line => t * 0.7072,
+        .Marker => (t + MARKER_EXTRA) * 0.7072,
+        .Arrow => std.f64.max(t * 0.7072, ARROW_HEAD_HALF + t) + 1.0,
+        .ArrowCurved => ARROW_HEAD_HALF + t + 1.0,
+        .Outline => t / 2.0,
+        .Ellipse => t / 2.0,
+        .Box => t / 2.0 + 1.0,
+        .Counter => t + COUNTER_RADIUS + COUNTER_RING + 1.0,
+    }
+    (reach * s.scale).to_i64() + 2i64
+}
+
+/// Every pixel the shape can change lies inside this rectangle.
+pub fn Shape.bounds(s: Shape) -> Rect {
+    let f = s.frame()
+    let m = s.margin()
+    assert !f.is_empty()
+    assert m >= 0i64
+    Rect { left: f.left - m, top: f.top - m, right: f.right + m, bottom: f.bottom + m }
+}
+
+/// Paints the shape's part of `area`. `pixels` starts at the area's first pixel.
+pub fn Shape.draw(s: Shape, mut t: Tile, area: Rect, mut pixels: [u8], stride: u64) {
+    assert s.width <= WIDTH_MAX
+    assert s.scale > 0.0 && s.scale <= 16.0
+    if s.bounds().meet(area).is_empty() { return }
+    t.begin(area)
+    let width = std.num.max(s.width, 1u32).to_f64() * s.scale
+    let blend = if s.kind is .Marker { Blend.Marker } else { Blend.Over }
+    match s.kind {
+        .Line => straight(mut t, s.tail(), s.tip(), width),
+        .Marker => straight(
+            mut t, s.tail(), s.tip(), (s.width.to_f64() + MARKER_EXTRA) * s.scale,
+        ),
+        .Outline => s.outline(mut t, width),
+        .Box => s.box(mut t),
+        .Ellipse => s.ellipse(mut t, width),
+        .Arrow => s.arrow(mut t, mut pixels, stride),
+        .ArrowCurved => s.arrow_curved(mut t, mut pixels, stride),
+        .Counter => s.counter(mut t, mut pixels, stride),
+        .Invert => invert(area, s.frame(), mut pixels, stride),
+    }
+    t.paint(s.colour, blend, mut pixels, stride)
+}
+
+priv fn straight(mut t: Tile, a: Point, b: Point, width: f64) {
+    let pen = Pen.new(width)
+    pen.to(mut t, a)
+    pen.to(mut t, b)
+    pen.end_square(mut t)
+}
+
+/// A frame with sharp corners: the outer box, then the inner box turning the other way.
+priv fn Shape.outline(s: Shape, mut t: Tile, width: f64) {
+    let f = s.frame()
+    let half = width / 2.0
+    let l = f.left.to_f64()
+    let u = f.top.to_f64()
+    let r = f.right.to_f64()
+    let d = f.bottom.to_f64()
+    t.round_box(Point { x: l - half, y: u - half }, Point { x: r + half, y: d + half }, 0.0)
+    if r - l <= width || d - u <= width { return }
+    t.quad(
+        Point { x: l + half, y: u + half },
+        Point { x: l + half, y: d - half },
+        Point { x: r - half, y: d - half },
+        Point { x: r - half, y: u + half },
+    )
+}
+
+/// The filled box grows by half the size, rounded as stock does with integers.
+priv fn Shape.box(s: Shape, mut t: Tile) {
+    let grow = if s.width <= 1u32 { 1.0 } else { (s.width / 2u32 + 1u32).to_f64() }
+    let g = grow * s.scale
+    let f = s.frame()
+    // Stock measures this box without the extra pixel that frames have.
+    let from = Point { x: f.left.to_f64() - g, y: f.top.to_f64() - g }
+    let to = Point { x: (f.right - 1i64).to_f64() + g, y: (f.bottom - 1i64).to_f64() + g }
+    t.round_box(from, to, s.width.to_f64() * s.scale)
+}
+
+/// The outer edge of the band, minus the inner edge. Both are drawn as one curve, because a chain
+/// of short pieces overlaps on its inner side and darkens the edge pixels there.
+priv fn Shape.ellipse(s: Shape, mut t: Tile, width: f64) {
+    let f = s.frame()
+    let half = width / 2.0
+    let rx = (f.right - f.left).to_f64() / 2.0
+    let ry = (f.bottom - f.top).to_f64() / 2.0
+    assert rx > 0.0
+    assert ry > 0.0
+    let centre = Point { x: f.left.to_f64() + rx, y: f.top.to_f64() + ry }
+    let steps = turn_steps(std.f64.max(rx, ry) + half) * 2u64
+    // No inner point is further from the edge than the short radius, so then there is no hole.
+    let hole = half < std.f64.min(rx, ry)
+    let outer = beside_ellipse(centre, rx, ry, half, 0u64, steps)
+    let inner = beside_ellipse(centre, rx, ry, -half, 0u64, steps)
+    for i in 1u64..steps + 1u64 {
+        let outer_next = beside_ellipse(centre, rx, ry, half, i, steps)
+        t.line(outer, outer_next)
+        outer = outer_next
+        if !hole { continue }
+        // Where the band is wider than the curve is round, the inner edge folds over itself.
+        // The fold turns the other way, so it adds cover instead of cutting a hole.
+        let inner_next = beside_ellipse(centre, rx, ry, -half, i, steps)
+        t.line(inner_next, inner)
+        inner = inner_next
+    }
+}
+
+/// The point `away` pixels outside the ellipse, measured at right angles to it.
+priv fn beside_ellipse(
+    centre: Point, rx: f64, ry: f64, away: f64, step: u64, steps: u64,
+) -> Point {
+    let unit = turn_point(Point { x: 0.0, y: 0.0 }, 1.0, 1.0, step, steps)
+    let nx = unit.x * ry
+    let ny = unit.y * rx
+    let length = (nx * nx + ny * ny).sqrt()
+    assert length > 0.0
+    Point {
+        x: centre.x + unit.x * rx + nx / length * away,
+        y: centre.y + unit.y * ry + ny / length * away,
+    }
+}
+
+/// Lengths of an arrow along its axis, in device pixels from the tail.
+@derive(Copy)
+priv struct Arrow { length: f64, dir: Point, base: f64, shaft: f64, half: f64 }
+
+priv fn Shape.arrow_sizes(s: Shape) -> Arrow {
+    let a = s.tail()
+    let b = s.tip()
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = (dx * dx + dy * dy).sqrt()
+    let t = s.width.to_f64()
+    let logical = length / s.scale
+    let full = ARROW_HEAD_LENGTH + 4.0 * t
+    let short = logical < full - 2.0 * t
+    let head = if short { (logical + 2.0 * t).floor() } else { full }
+    let base = logical + 2.0 * t - head
+    // Stock keeps a tiny shaft on short arrows so that they keep their direction.
+    let shaft = if short { (s.width / 4u32).to_f64() } else { base }
+    assert base >= 0.0
+    assert shaft >= 0.0
+    Arrow {
+        length: length,
+        dir: if length > 0.0 { Point { x: dx / length, y: dy / length } }
+            else { Point { x: 0.0, y: 0.0 } },
+        base: base * s.scale,
+        shaft: shaft * s.scale,
+        half: (ARROW_HEAD_HALF + t) * s.scale,
+    }
+}
+
+priv fn Point.along(p: Point, dir: Point, ahead: f64, aside: f64) -> Point {
+    Point { x: p.x + dir.x * ahead - dir.y * aside, y: p.y + dir.y * ahead + dir.x * aside }
+}
+
+/// Two fills, shaft then head, as in stock. The caller paints the head.
+priv fn Shape.arrow(s: Shape, mut t: Tile, mut pixels: [u8], stride: u64) {
+    let a = s.arrow_sizes()
+    let tail = s.tail()
+    let width = std.num.max(s.width, 1u32).to_f64() * s.scale
+    straight(mut t, tail, tail.along(a.dir, a.shaft, 0.0), width)
+    if a.length == 0.0 { return }
+    t.paint(s.colour, Blend.Over, mut pixels, stride)
+    let left = tail.along(a.dir, a.base, a.half)
+    let right = tail.along(a.dir, a.base, -a.half)
+    t.quad(s.tip(), left, right, s.tip())
+}
+
+/// The head has a concave back, so the flat-ended shaft runs one pixel into it.
+priv fn Shape.arrow_curved(s: Shape, mut t: Tile, mut pixels: [u8], stride: u64) {
+    let a = s.arrow_sizes()
+    if a.length == 0.0 { return }
+    let tail = s.tail()
+    let width = std.num.max(s.width, 1u32).to_f64() * s.scale
+    let base = tail.along(a.dir, a.shaft, 0.0)
+    let notch = std.f64.min(std.num.max(a.length - a.shaft, 0.0) * 0.45, a.half)
+    let pen = Pen.new(width)
+    pen.piece(mut t, tail, base.along(a.dir, notch + s.scale, 0.0), a.dir)
+    t.paint(s.colour, Blend.Over, mut pixels, stride)
+    let left = base.along(a.dir, 0.0, a.half)
+    let right = base.along(a.dir, 0.0, -a.half)
+    let back = base.along(a.dir, notch, 0.0)
+    t.line(s.tip(), left)
+    t.curve(left, base.along(a.dir, 0.0, a.half * 0.25), back)
+    t.curve(back, base.along(a.dir, 0.0, -a.half * 0.25), right)
+    t.line(right, s.tip())
+}
+
+/// Black on light colours, white on dark ones, by stock's brightness formula.
+pub fn Colour.contrast(c: Colour) -> Colour {
+    let luma = c.red.to_u32() * 30u32 + c.green.to_u32() * 59u32 + c.blue.to_u32() * 11u32
+    if luma * 2u32 <= 25_500u32 { WHITE } else { BLACK }
+}
+
+/// The bubble without its number: pointer, contrast rings, disc. The caller paints the disc.
+priv fn Shape.counter(s: Shape, mut t: Tile, mut pixels: [u8], stride: u64) {
+    let radius = (s.width.to_f64() + COUNTER_RADIUS) * s.scale
+    let centre = s.tail()
+    let a = s.arrow_sizes()
+    if a.length > radius {
+        let left = centre.along(a.dir, 0.0, radius)
+        let right = centre.along(a.dir, 0.0, -radius)
+        t.quad(s.tip(), left, right, s.tip())
+        t.paint(s.colour, Blend.Over, mut pixels, stride)
+    }
+    let ring = s.colour.contrast()
+    let outer = radius + COUNTER_RING * s.scale
+    t.disc(centre, outer + s.scale / 2.0)
+    t.paint(ring, Blend.Over, mut pixels, stride)
+    t.disc(centre, outer - s.scale / 2.0)
+    t.paint(ring.contrast(), Blend.Over, mut pixels, stride)
+    // Stock leaves its one pixel pen on, so the coloured disc has a thin ring as well.
+    t.disc(centre, radius + s.scale / 2.0)
+    t.paint(ring, Blend.Over, mut pixels, stride)
+    t.disc(centre, radius - s.scale / 2.0)
+}
