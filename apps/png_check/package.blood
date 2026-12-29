@@ -1,0 +1,7 @@
+/// Test program: raw RGBA file in, PNG file out, with timing and allocation counts.
+Package {
+    name: "png_check"
+    entry: "png_check.main"
+    deps: [Dep { name: "png", caps: [] }]
+    ffi: Ffi {}
+}

@@ -1,0 +1,243 @@
+/// Writes one DEFLATE block in whichever of the three forms is smallest.
+namespace png
+
+/// Ends the open block, writes it, and starts the next one.
+priv fn write_block(mut e: png.Encoder, last: bool) needs { png.Sink } fails { png.Error } {
+    assert e.flate.literal_uses[END_OF_BLOCK] == 0u32
+    assert e.flate.token_count <= TOKENS_MAX
+    e.flate.literal_uses[END_OF_BLOCK] = 1u32
+    let plan = e.flate.plan()
+    let dynamic_bits = e.flate.dynamic_cost(plan)
+    let fixed_bits = e.flate.fixed_cost()
+    let stored_bits = e.flate.stored_cost()
+    let final_bit = if last { 1u64 } else { 0u64 }
+    if stored_bits <= dynamic_bits && stored_bits <= fixed_bits {
+        write_stored(mut e, final_bit)?
+    } else if fixed_bits <= dynamic_bits {
+        put_bits(mut e, final_bit | 2u64, 3u64)?
+        e.flate.codes.set_fixed()
+        write_tokens(mut e)?
+    } else {
+        put_bits(mut e, final_bit | 4u64, 3u64)?
+        write_lengths(mut e, plan)?
+        write_tokens(mut e)?
+    }
+    e.flate.start_block()
+    assert e.flate.block_size == 0u64
+}
+
+pub fn Deflate.start_block(mut d: Deflate) {
+    assert d.at <= d.limit
+    for i in 0u64..LITERALS { d.literal_uses[i] = 0u32 }
+    for i in 0u64..DISTANCES { d.distance_uses[i] = 0u32 }
+    d.token_count = 0u64
+    d.block_at = d.at
+    d.block_size = 0u64
+    d.block_cut = false
+}
+
+/// Builds the best codes for the block and the run-length form of their lengths.
+pub fn Deflate.plan(mut d: Deflate) -> Plan {
+    build_lengths(
+        d.literal_uses[0u64..LITERALS_USED], CODE_BITS_MAX, mut d.codes.sorted.view_of_mut(),
+        mut d.codes.depths.view_of_mut(), mut d.codes.literal_bits.view_of_mut(),
+    )
+    build_lengths(
+        d.distance_uses.view_of(), CODE_BITS_MAX, mut d.codes.sorted.view_of_mut(),
+        mut d.codes.depths.view_of_mut(), mut d.codes.distance_bits.view_of_mut(),
+    )
+    let literals = LITERALS_USED
+    while literals > END_OF_BLOCK + 1u64 && d.codes.literal_bits[literals - 1u64] == 0u8 { literals -= 1u64 }
+    let distances = DISTANCES
+    while distances > 1u64 && d.codes.distance_bits[distances - 1u64] == 0u8 { distances -= 1u64 }
+    let runs = d.codes.find_runs(literals, distances)
+    build_lengths(
+        d.codes.run_uses.view_of(), LENGTH_CODE_BITS_MAX, mut d.codes.sorted.view_of_mut(),
+        mut d.codes.depths.view_of_mut(), mut d.codes.run_bits.view_of_mut(),
+    )
+    let lengths = LENGTH_CODES
+    while lengths > 4u64 && d.codes.run_bits[LENGTH_CODE_ORDER[lengths - 1u64].to_u64()] == 0u8 { lengths -= 1u64 }
+    assert literals > END_OF_BLOCK
+    assert runs <= RUNS_MAX
+    Plan { literals, distances, lengths, runs }
+}
+
+/// The length of code `i`, counting distance codes after the literal codes.
+@inline
+pub fn Codes.length_at(c: Codes, literals: u64, i: u64) -> u8 {
+    if i < literals { c.literal_bits[i] } else { c.distance_bits[i - literals] }
+}
+
+pub fn Codes.push_run(mut c: Codes, at: u64, symbol: u8, extra: u64) -> u64 {
+    assert at < RUNS_MAX
+    assert symbol < 19u8
+    c.run_symbols[at] = symbol
+    c.run_extras[at] = extra.to_u8()
+    c.run_uses[symbol.to_u64()] += 1u32
+    at + 1u64
+}
+
+/// Codes 16, 17 and 18 mean "repeat the last length", "some zeros" and "many zeros".
+pub fn Codes.find_runs(mut c: Codes, literals: u64, distances: u64) -> u64 {
+    for i in 0u64..LENGTH_CODES { c.run_uses[i] = 0u32 }
+    let total = literals + distances
+    assert total <= RUNS_MAX
+    let runs: u64 = 0u64
+    let i: u64 = 0u64
+    while i < total {
+        let value = c.length_at(literals, i)
+        let count: u64 = 1u64
+        while i + count < total && c.length_at(literals, i + count) == value { count += 1u64 }
+        i += count
+        if value == 0u8 {
+            while count >= 11u64 {
+                let size = std.num.min(count, 138u64)
+                runs = c.push_run(runs, 18u8, size - 11u64)
+                count -= size
+            }
+            if count >= 3u64 {
+                runs = c.push_run(runs, 17u8, count - 3u64)
+                count = 0u64
+            }
+        } else {
+            runs = c.push_run(runs, value, 0u64)
+            count -= 1u64
+            while count >= 3u64 {
+                let size = std.num.min(count, 6u64)
+                runs = c.push_run(runs, 16u8, size - 3u64)
+                count -= size
+            }
+        }
+        for _ in 0u64..count { runs = c.push_run(runs, value, 0u64) }
+    }
+    assert i == total
+    runs
+}
+
+@inline
+priv fn run_extra_bits(symbol: u8) -> u64 {
+    match symbol { 16u8 => 2u64, 17u8 => 3u64, 18u8 => 7u64, _ => 0u64 }
+}
+
+@inline
+priv fn literal_extra_bits(symbol: u64) -> u64 {
+    if symbol <= END_OF_BLOCK { 0u64 } else { LENGTH_EXTRA[symbol - END_OF_BLOCK - 1u64].to_u64() }
+}
+
+pub fn Deflate.dynamic_cost(d: Deflate, plan: Plan) -> u64 {
+    assert plan.lengths >= 4u64
+    assert plan.literals <= LITERALS_USED
+    let bits = 17u64 + 3u64 * plan.lengths
+    for i in 0u64..LENGTH_CODES {
+        bits += d.codes.run_uses[i].to_u64()
+            * (d.codes.run_bits[i].to_u64() + run_extra_bits(i.to_u8()))
+    }
+    for i in 0u64..LITERALS_USED {
+        bits += d.literal_uses[i].to_u64()
+            * (d.codes.literal_bits[i].to_u64() + literal_extra_bits(i))
+    }
+    for i in 0u64..DISTANCES {
+        bits += d.distance_uses[i].to_u64()
+            * (d.codes.distance_bits[i].to_u64() + distance_extra(i))
+    }
+    bits
+}
+
+@inline
+priv fn fixed_bits(symbol: u64) -> u8 {
+    if symbol < 144u64 { 8u8 } else if symbol < 256u64 { 9u8 } else if symbol < 280u64 { 7u8 } else { 8u8 }
+}
+
+pub fn Deflate.fixed_cost(d: Deflate) -> u64 {
+    let bits: u64 = 3u64
+    for i in 0u64..LITERALS_USED {
+        bits += d.literal_uses[i].to_u64() * (fixed_bits(i).to_u64() + literal_extra_bits(i))
+    }
+    for i in 0u64..DISTANCES {
+        bits += d.distance_uses[i].to_u64() * (5u64 + distance_extra(i))
+    }
+    assert bits >= 10u64
+    bits
+}
+
+/// Impossibly dear when the block is too long, or has partly left the window.
+pub fn Deflate.stored_cost(d: Deflate) -> u64 {
+    if d.block_cut || d.block_size > STORED_MAX { return std.u64.MAX }
+    assert d.block_at + d.block_size == d.at
+    (d.block_size + 4u64) * 8u64 + 10u64
+}
+
+pub fn Codes.set_fixed(mut c: Codes) {
+    for i in 0u64..LITERALS { c.literal_bits[i] = fixed_bits(i) }
+    for i in 0u64..DISTANCES { c.distance_bits[i] = 5u8 }
+    assert c.literal_bits[END_OF_BLOCK] == 7u8
+    assert c.literal_bits[LITERALS - 1u64] == 8u8
+}
+
+priv fn write_stored(mut e: png.Encoder, final_bit: u64) needs { png.Sink } fails { png.Error } {
+    let size = e.flate.block_size
+    assert size <= STORED_MAX
+    put_bits(mut e, final_bit, 3u64)?
+    align_byte(mut e)?
+    put_bits(mut e, size, 16u64)?
+    put_bits(mut e, size ^ STORED_MAX, 16u64)?
+    assert e.bits_count == 0u64
+    for i in 0u64..size { put_byte(mut e, e.flate.window[e.flate.block_at + i])? }
+}
+
+/// Sends the code lengths that a dynamic block starts with.
+priv fn write_lengths(mut e: png.Encoder, plan: Plan) needs { png.Sink } fails { png.Error } {
+    assert plan.literals >= 257u64
+    assert plan.distances >= 1u64
+    put_bits(mut e, plan.literals - 257u64, 5u64)?
+    put_bits(mut e, plan.distances - 1u64, 5u64)?
+    put_bits(mut e, plan.lengths - 4u64, 4u64)?
+    build_codes(e.flate.codes.run_bits.view_of(), mut e.flate.codes.run_codes.view_of_mut())
+    for i in 0u64..plan.lengths {
+        put_bits(mut e, e.flate.codes.run_bits[LENGTH_CODE_ORDER[i].to_u64()].to_u64(), 3u64)?
+    }
+    for i in 0u64..plan.runs {
+        let symbol = e.flate.codes.run_symbols[i]
+        let code = e.flate.codes.run_codes[symbol.to_u64()].to_u64()
+        put_bits(mut e, code, e.flate.codes.run_bits[symbol.to_u64()].to_u64())?
+        put_bits(mut e, e.flate.codes.run_extras[i].to_u64(), run_extra_bits(symbol))?
+    }
+}
+
+priv fn write_tokens(mut e: png.Encoder) needs { png.Sink } fails { png.Error } {
+    build_codes(e.flate.codes.literal_bits.view_of(), mut e.flate.codes.literal_codes.view_of_mut())
+    build_codes(e.flate.codes.distance_bits.view_of(), mut e.flate.codes.distance_codes.view_of_mut())
+    assert e.flate.codes.literal_bits[END_OF_BLOCK] > 0u8
+    let count = e.flate.token_count
+    assert count <= TOKENS_MAX
+    for i in 0u64..count {
+        let token = e.flate.tokens[i]
+        if token < MATCH_FLAG {
+            put_literal(mut e, token.to_u64())?
+        } else {
+            put_match(mut e, (token & 255u32).to_u64(), (token >> DISTANCE_SHIFT).to_u64())?
+        }
+    }
+    put_literal(mut e, END_OF_BLOCK)?
+}
+
+@inline
+priv fn put_literal(mut e: png.Encoder, symbol: u64) needs { png.Sink } fails { png.Error } {
+    let code = e.flate.codes.literal_codes[symbol].to_u64()
+    put_bits(mut e, code, e.flate.codes.literal_bits[symbol].to_u64())?
+}
+
+/// At most 15 + 5 + 15 + 13 = 48 bits, so everything goes out in one call.
+@inline
+priv fn put_match(mut e: png.Encoder, size_code: u64, distance: u64)
+    needs { png.Sink } fails { png.Error } {
+    let symbol = LENGTH_SYMBOL[size_code].to_u64()
+    put_literal(mut e, END_OF_BLOCK + 1u64 + symbol)?
+    let extra = LENGTH_EXTRA[symbol].to_u64()
+    let bits = size_code - LENGTH_FIRST[symbol].to_u64()
+    let far = distance_symbol(distance)
+    bits |= e.flate.codes.distance_codes[far].to_u64() << extra
+    let count = extra + e.flate.codes.distance_bits[far].to_u64()
+    bits |= (distance - 1u64 - distance_first(far)) << count
+    put_bits(mut e, bits, count + distance_extra(far))?
+}

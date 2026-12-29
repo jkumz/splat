@@ -1,0 +1,190 @@
+/// PNG container: signature, header, row filtering, IDAT chunks, checksums.
+///
+/// Why streaming: a 4K picture is 33 MB, so rows go in one at a time and bytes leave in chunks of
+/// at most 32 KiB. All memory is taken in `Encoder.new` and never grows.
+namespace png
+
+/// The widest row accepted. X11 and Wayland screens stop at 16,384 pixels on current GPUs.
+pub const WIDTH_MAX: u64 = 16_384u64
+pub const HEIGHT_MAX: u64 = 65_536u64
+/// Compressed bytes held before one IDAT chunk is written.
+const CHUNK_DATA_MAX: u64 = 32_768u64
+/// A chunk is length (4), type (4), data, checksum (4).
+const CHUNK_SIZE_MAX: u64 = CHUNK_DATA_MAX + 12u64
+const CHUNK_DATA_AT: u64 = 8u64
+
+pub enum Error {
+    /// The destination refused bytes.
+    Sink
+    /// A size is zero, too large, or a row does not match the header.
+    Shape
+}
+
+/// Where encoded bytes go. Each call must take every byte or fail.
+pub service Sink {
+    fn write(bytes: [u8]) fails { png.Error }
+}
+
+/// The colour written: opaque pictures drop the fourth byte.
+@derive(Copy, Eq)
+pub enum Colour { Rgb, Rgba }
+
+pub struct Encoder {
+    priv flate: Deflate
+    priv above: Vec<u8>
+    priv filtered: Vec<u8>
+    priv chunk: Vec<u8>
+    priv chunk_len: u64
+    priv bits: u64
+    priv bits_count: u64
+    priv adler: u32
+    priv width: u64
+    priv rows_left: u64
+    priv colour: png.Colour
+    priv filter: u8
+}
+
+/// Takes all the memory the encoder will ever use, for rows up to `width_max` pixels.
+pub fn Encoder.new(width_max: u64) -> png.Encoder {
+    assert width_max > 0u64
+    assert width_max <= WIDTH_MAX
+    png.Encoder {
+        flate: Deflate.new(),
+        above: std.Vec.filled<u8>(width_max * 4u64, 0u8),
+        filtered: std.Vec.filled<u8>(width_max * 4u64 + 1u64, 0u8),
+        chunk: std.Vec.filled<u8>(CHUNK_SIZE_MAX, 0u8),
+        chunk_len: 0u64,
+        bits: 0u64,
+        bits_count: 0u64,
+        adler: 1u32,
+        width: 0u64,
+        rows_left: 0u64,
+        colour: png.Colour.Rgb,
+        filter: 1u8,
+    }
+}
+
+/// Bytes the encoder holds, for the memory budget check.
+pub fn Encoder.memory_bytes(e: png.Encoder) -> u64 {
+    e.flate.memory_bytes() + e.above.len() + e.filtered.len() + e.chunk.len()
+}
+
+/// Starts a picture. An unfinished earlier picture is abandoned, so an error never wedges us.
+pub fn Encoder.begin(mut e: png.Encoder, width: u64, height: u64, colour: png.Colour)
+    needs { png.Sink } fails { png.Error } {
+    if width == 0u64 || width * 4u64 > e.above.len() { fail png.Error.Shape }
+    if height == 0u64 || height > HEIGHT_MAX { fail png.Error.Shape }
+    e.flate.reset()
+    e.chunk_len = 0u64
+    e.bits = 0u64
+    e.bits_count = 0u64
+    e.adler = 1u32
+    e.width = width
+    e.rows_left = height
+    e.colour = colour
+    e.filter = 1u8
+    for i in 0u64..width * 4u64 { e.above[i] = 0u8 }
+    png.Sink.write([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])?
+    let at = CHUNK_DATA_AT
+    store_be32(mut e.chunk, at, width.to_u32())
+    store_be32(mut e.chunk, at + 4u64, height.to_u32())
+    e.chunk[at + 8u64] = 8u8
+    e.chunk[at + 9u64] = if colour is .Rgb { 2u8 } else { 6u8 }
+    e.chunk[at + 10u64] = 0u8
+    e.chunk[at + 11u64] = 0u8
+    e.chunk[at + 12u64] = 0u8
+    write_chunk(mut e, b"IHDR", 13u64)?
+    // zlib header: deflate, 32 KiB window, no dictionary.
+    put_byte(mut e, 120u8)?
+    put_byte(mut e, 1u8)?
+    assert e.chunk_len == 2u64
+}
+
+/// Adds the next row, as `width` RGBA pixels.
+pub fn Encoder.row(mut e: png.Encoder, rgba: [u8]) needs { png.Sink } fails { png.Error } {
+    if e.rows_left == 0u64 || rgba.len != e.width * 4u64 { fail png.Error.Shape }
+    let rgb = e.colour is .Rgb
+    let size = e.width * (if rgb { 3u64 } else { 4u64 }) + 1u64
+    assert size <= e.filtered.len()
+    e.filter = image.png.filter_row_hint(
+        rgba, e.above[0u64..rgba.len], rgb, e.filter, mut std.Vec.slice_mut(mut e.filtered, 0u64, size),
+    )
+    assert e.filter <= 4u8
+    e.adler = std.compress.deflate.adler32_from(e.adler, e.filtered[0u64..size])
+    let at: u64 = 0u64
+    while at < size {
+        if e.flate.is_full() { deflate(mut e, false)? }
+        let taken = e.flate.take(e.filtered[at..size])
+        assert taken > 0u64
+        at += taken
+    }
+    e.above.copy_from_slice(0u64, rgba, 0u64, rgba.len)
+    e.rows_left -= 1u64
+}
+
+/// Ends the picture. Fails if rows are missing, so a truncated picture is never called complete.
+pub fn Encoder.finish(mut e: png.Encoder) needs { png.Sink } fails { png.Error } {
+    if e.rows_left != 0u64 || e.width == 0u64 { fail png.Error.Shape }
+    deflate(mut e, true)?
+    align_byte(mut e)?
+    for shift in [24u32, 16u32, 8u32, 0u32] { put_byte(mut e, ((e.adler >> shift) & 255u32).to_u8())? }
+    flush_data(mut e)?
+    write_chunk(mut e, b"IEND", 0u64)?
+    assert e.chunk_len == 0u64
+    assert e.bits_count == 0u64
+    e.width = 0u64
+}
+
+priv fn store_be32(mut to: Vec<u8>, at: u64, value: u32) {
+    assert at + 4u64 <= to.len()
+    to[at] = (value >> 24u32).to_u8()
+    to[at + 1u64] = ((value >> 16u32) & 255u32).to_u8()
+    to[at + 2u64] = ((value >> 8u32) & 255u32).to_u8()
+    to[at + 3u64] = (value & 255u32).to_u8()
+}
+
+/// Writes the chunk whose `size` data bytes already sit at `CHUNK_DATA_AT`.
+priv fn write_chunk(mut e: png.Encoder, kind: [u8], size: u64)
+    needs { png.Sink } fails { png.Error } {
+    assert kind.len == 4u64
+    assert size <= CHUNK_DATA_MAX
+    store_be32(mut e.chunk, 0u64, size.to_u32())
+    for i in 0u64..4u64 { e.chunk[4u64 + i] = kind[i] }
+    let check = std.hash.crc32(e.chunk[4u64..CHUNK_DATA_AT + size])
+    store_be32(mut e.chunk, CHUNK_DATA_AT + size, check)
+    png.Sink.write(e.chunk[0u64..size + 12u64])?
+}
+
+priv fn flush_data(mut e: png.Encoder) needs { png.Sink } fails { png.Error } {
+    assert e.chunk_len <= CHUNK_DATA_MAX
+    if e.chunk_len == 0u64 { return }
+    let size = e.chunk_len
+    e.chunk_len = 0u64
+    write_chunk(mut e, b"IDAT", size)?
+}
+
+@inline
+priv fn put_byte(mut e: png.Encoder, value: u8) needs { png.Sink } fails { png.Error } {
+    if e.chunk_len == CHUNK_DATA_MAX { flush_data(mut e)? }
+    e.chunk[CHUNK_DATA_AT + e.chunk_len] = value
+    e.chunk_len += 1u64
+}
+
+/// Appends up to 48 bits, lowest bit first, as DEFLATE wants.
+@inline
+priv fn put_bits(mut e: png.Encoder, value: u64, count: u64)
+    needs { png.Sink } fails { png.Error } {
+    e.bits |= value << e.bits_count
+    e.bits_count += count
+    while e.bits_count >= 8u64 {
+        put_byte(mut e, (e.bits & 255u64).to_u8())?
+        e.bits >>= 8u64
+        e.bits_count -= 8u64
+    }
+}
+
+priv fn align_byte(mut e: png.Encoder) needs { png.Sink } fails { png.Error } {
+    assert e.bits_count < 8u64
+    if e.bits_count > 0u64 { put_bits(mut e, 0u64, 8u64 - e.bits_count)? }
+    assert e.bits_count == 0u64
+}

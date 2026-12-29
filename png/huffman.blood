@@ -1,0 +1,246 @@
+/// Huffman code lengths, and the three DEFLATE block forms.
+namespace png
+
+/// Symbols 0 to 285 are used. Two more exist only in the fixed code.
+const LITERALS: u64 = 288u64
+const LITERALS_USED: u64 = 286u64
+const DISTANCES: u64 = 30u64
+const END_OF_BLOCK: u64 = 256u64
+const LENGTH_CODES: u64 = 19u64
+const CODE_BITS_MAX: u64 = 15u64
+const LENGTH_CODE_BITS_MAX: u64 = 7u64
+const STORED_MAX: u64 = 65_535u64
+const RUNS_MAX: u64 = LITERALS + DISTANCES
+
+const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+/// First length of each symbol, minus 3.
+const LENGTH_FIRST: [u8; 29] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128,
+    160, 192, 224, 255,
+]
+const LENGTH_SYMBOL: [u8; 256] = length_symbols()
+/// The order in which DEFLATE sends the lengths of the length codes.
+const LENGTH_CODE_ORDER: [u8; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+/// Working space for building one block's codes.
+pub struct Codes {
+    literal_bits: Vec<u8>
+    distance_bits: Vec<u8>
+    literal_codes: Vec<u16>
+    distance_codes: Vec<u16>
+    /// Sorted `use count << 16 | symbol`, then tree depths.
+    sorted: Vec<u64>
+    depths: Vec<u64>
+    run_symbols: Vec<u8>
+    run_extras: Vec<u8>
+    run_uses: Vec<u32>
+    run_bits: Vec<u8>
+    run_codes: Vec<u16>
+}
+
+/// A block's shape once its codes are chosen.
+@derive(Copy)
+pub struct Plan { literals: u64, distances: u64, lengths: u64, runs: u64 }
+
+pub fn Codes.new() -> Codes {
+    Codes {
+        literal_bits: std.Vec.filled<u8>(LITERALS, 0u8),
+        distance_bits: std.Vec.filled<u8>(DISTANCES, 0u8),
+        literal_codes: std.Vec.filled<u16>(LITERALS, 0u16),
+        distance_codes: std.Vec.filled<u16>(DISTANCES, 0u16),
+        sorted: std.Vec.filled<u64>(LITERALS, 0u64),
+        depths: std.Vec.filled<u64>(LITERALS, 0u64),
+        run_symbols: std.Vec.filled<u8>(RUNS_MAX, 0u8),
+        run_extras: std.Vec.filled<u8>(RUNS_MAX, 0u8),
+        run_uses: std.Vec.filled<u32>(LENGTH_CODES, 0u32),
+        run_bits: std.Vec.filled<u8>(LENGTH_CODES, 0u8),
+        run_codes: std.Vec.filled<u16>(LENGTH_CODES, 0u16),
+    }
+}
+
+pub fn Codes.memory_bytes(c: Codes) -> u64 {
+    c.literal_bits.len() + c.distance_bits.len() + c.run_symbols.len() + c.run_extras.len()
+        + c.run_bits.len()
+        + (c.literal_codes.len() + c.distance_codes.len() + c.run_codes.len()) * 2u64
+        + c.run_uses.len() * 4u64 + (c.sorted.len() + c.depths.len()) * 8u64
+}
+
+priv fn length_symbols() -> [u8; 256] {
+    let table = [0u8; 256]
+    for symbol in 0u64..29u64 {
+        let first = LENGTH_FIRST[symbol].to_u64()
+        let count = 1u64 << LENGTH_EXTRA[symbol].to_u64()
+        for i in first..std.num.min(first + count, 256u64) { table[i] = symbol.to_u8() }
+    }
+    table
+}
+
+@inline
+priv fn distance_symbol(distance: u64) -> u64 {
+    let zero_based = distance - 1u64
+    if zero_based < 4u64 { return zero_based }
+    let top = 63u64 - zero_based.leading_zeros()
+    2u64 * top + ((zero_based >> (top - 1u64)) & 1u64)
+}
+
+@inline
+priv fn distance_extra(symbol: u64) -> u64 { if symbol < 4u64 { 0u64 } else { symbol / 2u64 - 1u64 } }
+
+@inline
+priv fn distance_first(symbol: u64) -> u64 {
+    if symbol < 4u64 { symbol } else { (2u64 + (symbol & 1u64)) << (symbol / 2u64 - 1u64) }
+}
+
+/// Code lengths for `uses`, none above `bits_max`. Always gives at least two codes, because some
+/// decoders refuse a single one.
+priv fn build_lengths(uses: [u32], bits_max: u64, mut sorted: [u64], mut tree: [u64], mut bits: [u8]) {
+    assert uses.len <= bits.len
+    assert uses.len <= sorted.len
+    let count: u64 = 0u64
+    for symbol in 0u64..uses.len {
+        bits[symbol] = 0u8
+        if uses[symbol] > 0u32 {
+            sorted[count] = (uses[symbol].to_u64() << 16u64) | symbol
+            count += 1u64
+        }
+    }
+    if count < 2u64 {
+        let only = if count == 1u64 { sorted[0u64] & 65_535u64 } else { 0u64 }
+        bits[only] = 1u8
+        bits[if only == 0u64 { 1u64 } else { 0u64 }] = 1u8
+        return
+    }
+    sort(mut sorted, count)
+    for i in 0u64..count { tree[i] = sorted[i] >> 16u64 }
+    tree_parents(mut tree, count)
+    let per_length = tree_level_counts(mut tree, count, bits_max)
+    // The rarest symbols come first in `sorted`, so they take the longest codes.
+    let next: u64 = 0u64
+    for back in 0u64..bits_max {
+        let length = bits_max - back
+        for _ in 0u32..per_length[length] {
+            bits[sorted[next] & 65_535u64] = length.to_u8()
+            next += 1u64
+        }
+    }
+    assert next == count
+}
+
+/// Insertion sort: at most 288 items that are often nearly in order, and no extra memory.
+priv fn sort(mut items: [u64], count: u64) {
+    assert count <= items.len
+    assert count <= LITERALS
+    for i in 1u64..count {
+        let item = items[i]
+        let to = i
+        while to > 0u64 && items[to - 1u64] > item {
+            items[to] = items[to - 1u64]
+            to -= 1u64
+        }
+        items[to] = item
+    }
+}
+
+/// Moffat and Katajainen's in-place Huffman build: sorted weights become parent indexes.
+priv fn tree_parents(mut tree: [u64], count: u64) {
+    assert count >= 2u64
+    assert count <= tree.len
+    tree[0u64] += tree[1u64]
+    let root: u64 = 0u64
+    let leaf: u64 = 2u64
+    for next in 1u64..count - 1u64 {
+        let sum: u64 = 0u64
+        for _ in 0u64..2u64 {
+            if leaf >= count || (root < next && tree[root] < tree[leaf]) {
+                sum += tree[root]
+                tree[root] = next
+                root += 1u64
+            } else {
+                sum += tree[leaf]
+                leaf += 1u64
+            }
+        }
+        tree[next] = sum
+    }
+}
+
+/// Number of codes per length, with lengths above `bits_max` folded back so the code stays full.
+priv fn tree_level_counts(mut tree: [u64], count: u64, bits_max: u64) -> [u32; 16] {
+    assert bits_max <= CODE_BITS_MAX
+    tree[count - 2u64] = 0u64
+    for back in 3u64..count + 1u64 {
+        let i = count - back
+        tree[i] = tree[tree[i]] + 1u64
+    }
+    let per_length = [0u32; 16]
+    let open: u64 = 1u64
+    let depth: u64 = 0u64
+    let inner = count - 1u64
+    let placed: u64 = 0u64
+    while open > 0u64 {
+        let used: u64 = 0u64
+        while inner > 0u64 && tree[inner - 1u64] == depth {
+            used += 1u64
+            inner -= 1u64
+        }
+        let leaves = std.num.min(open - used, count - placed)
+        per_length[std.num.min(depth, bits_max)] += leaves.to_u32()
+        placed += leaves
+        open = 2u64 * used
+        depth += 1u64
+    }
+    assert placed == count
+    limit_lengths(mut per_length, bits_max)
+    per_length
+}
+
+/// Restores the Kraft sum after folding: shorten one longest code, lengthen a shorter one.
+priv fn limit_lengths(mut per_length: [u32; 16], bits_max: u64) {
+    let full = 1u64 << bits_max
+    let sum: u64 = 0u64
+    for length in 1u64..bits_max + 1u64 {
+        sum += per_length[length].to_u64() << (bits_max - length)
+    }
+    while sum > full {
+        per_length[bits_max] -= 1u32
+        for back in 1u64..bits_max {
+            let length = bits_max - back
+            if per_length[length] > 0u32 {
+                per_length[length] -= 1u32
+                per_length[length + 1u64] += 2u32
+                break
+            }
+        }
+        sum -= 1u64
+    }
+    assert sum == full
+}
+
+/// Canonical codes for `bits`, already reversed because DEFLATE sends the high bit first.
+priv fn build_codes(bits: [u8], mut codes: [u16]) {
+    assert bits.len == codes.len
+    let next = [0u32; 17]
+    for symbol in 0u64..bits.len {
+        assert bits[symbol] <= 15u8
+        if bits[symbol] > 0u8 { next[bits[symbol].to_u64() + 1u64] += 1u32 }
+    }
+    let code: u32 = 0u32
+    for length in 1u64..17u64 {
+        code = (code + next[length]) << 1u32
+        next[length] = code
+    }
+    for symbol in 0u64..bits.len {
+        let length = bits[symbol].to_u64()
+        if length > 0u64 {
+            let value = next[length]
+            next[length] += 1u32
+            let turned: u32 = 0u32
+            for i in 0u32..length.to_u32() { turned |= ((value >> i) & 1u32) << (length.to_u32() - 1u32 - i) }
+            codes[symbol] = turned.to_u16()
+        }
+    }
+}

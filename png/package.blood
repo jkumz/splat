@@ -1,0 +1,6 @@
+/// Streaming PNG encoder in fixed memory: rows in, bounded chunks out.
+Package {
+    name: "png"
+    caps: []
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+}

@@ -1,0 +1,36 @@
+namespace png_check
+
+/// Writes to standard output's replacement: one open file.
+pub layer png.Sink.File(fd: i32): png.Sink needs { std.os.Libc } {
+    fn write(bytes: [u8]) fails { png.Error } {
+        std.os.write_raw_all(fd, bytes) catch { std.os.Errno { .. } => fail png.Error.Sink }
+    }
+}
+
+/// Arguments: input file, width, height, output file, `rgb` or `rgba`.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, png.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    assert args.len() == 5u64
+    let width = std.text.parse_u64(args[1u64])?
+    let height = std.text.parse_u64(args[2u64])?
+    let colour = if args[4u64] == "rgb" { png.Colour.Rgb } else { png.Colour.Rgba }
+    let pixels = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
+    assert pixels.len() == width * height * 4u64
+    let encoder = png.Encoder.new(png.WIDTH_MAX)
+    let out = std.os.open_bytes(args[3u64], std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 384u32)?
+    defer { try { std.os.close(move out)? } catch { _ => () } }
+    let allocations = std.perf.heap_allocs()
+    let started = std.perf.now_ns()
+    provide { png.Sink.File(out.borrow().raw_fd()) } {
+        encoder.begin(width, height, colour)?
+        for y in 0u64..height {
+            encoder.row(pixels.view_of()[y * width * 4u64..(y + 1u64) * width * 4u64])?
+        }
+        encoder.finish()?
+    }
+    let elapsed = (std.perf.now_ns() - started) / 1000u64
+    let made = std.perf.heap_allocs() - allocations
+    let held = encoder.memory_bytes()
+    std.sys.Stdio.eprintln("us=${elapsed} allocations=${made} buffers=${held}")
+}

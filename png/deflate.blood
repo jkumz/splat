@@ -1,0 +1,258 @@
+/// LZ77 matching over a sliding window, with short hash chains and one-step lazy matching.
+///
+/// Why these settings: on the test pictures they match zlib level 6 for size in a third of the
+/// time. See docs/reviews/png.md for the options that were measured.
+namespace png
+
+const HISTORY: u64 = 32_768u64
+const WINDOW: u64 = 2u64 * HISTORY
+/// Eight-byte loads may read past the last filled byte.
+const WINDOW_SLACK: u64 = 16u64
+const HASH_BITS: u64 = 14u64
+const HASH_SIZE: u64 = 1u64 << HASH_BITS
+const TOKENS_MAX: u64 = 16_384u64
+const MATCH_MAX: u64 = 258u64
+/// Two RGB pixels. Shorter matches cost more bits than they save on filtered rows.
+const MATCH_MIN: u64 = 6u64
+/// Compression stops this far before the end of the data so that a match can still grow.
+const LOOKAHEAD: u64 = MATCH_MAX + 4u64
+const CHAIN_DEPTH: u64 = 16u64
+const MATCH_NICE: u64 = 64u64
+const MATCH_LAZY: u64 = 32u64
+const HASH_BYTES: u64 = 8u64
+/// A run of this many misses marks data that does not compress, so searching gets sparser.
+const MISSES_SPARSE: u64 = 256u64
+const SKIP_MAX: u64 = 8u64
+/// Token layout: a literal is its byte. A match is `MATCH_FLAG + length - 3`, distance above it.
+const MATCH_FLAG: u32 = 256u32
+const DISTANCE_SHIFT: u32 = 9u32
+
+pub struct Deflate {
+    window: Vec<u8>
+    head: Vec<u16>
+    chain: Vec<u16>
+    tokens: Vec<u32>
+    literal_uses: Vec<u32>
+    distance_uses: Vec<u32>
+    codes: Codes
+    token_count: u64
+    /// Next byte to encode, and the end of the bytes held.
+    at: u64
+    limit: u64
+    /// Where the open block starts, and how many bytes it covers.
+    block_at: u64
+    block_size: u64
+    /// The block's first bytes have left the window, so it cannot be stored raw.
+    block_cut: bool
+    misses: u64
+}
+
+/// A match found in the window. Length 0 means none.
+@derive(Copy)
+pub struct Match { length: u64, distance: u64 }
+
+pub fn Deflate.new() -> Deflate {
+    assert WINDOW <= 65_536u64
+    assert LOOKAHEAD < HISTORY
+    Deflate {
+        window: std.Vec.filled<u8>(WINDOW + WINDOW_SLACK, 0u8),
+        head: std.Vec.filled<u16>(HASH_SIZE, 0u16),
+        chain: std.Vec.filled<u16>(HISTORY, 0u16),
+        tokens: std.Vec.filled<u32>(TOKENS_MAX, 0u32),
+        literal_uses: std.Vec.filled<u32>(LITERALS, 0u32),
+        distance_uses: std.Vec.filled<u32>(DISTANCES, 0u32),
+        codes: Codes.new(),
+        token_count: 0u64,
+        at: 0u64,
+        limit: 0u64,
+        block_at: 0u64,
+        block_size: 0u64,
+        block_cut: false,
+        misses: 0u64,
+    }
+}
+
+pub fn Deflate.memory_bytes(d: Deflate) -> u64 {
+    d.window.len() + (d.head.len() + d.chain.len()) * 2u64
+        + (d.tokens.len() + d.literal_uses.len() + d.distance_uses.len()) * 4u64
+        + d.codes.memory_bytes()
+}
+
+pub fn Deflate.reset(mut d: Deflate) {
+    // The chain needs no clearing: only entries reached from `head` are read.
+    for i in 0u64..HASH_SIZE { d.head[i] = 0u16 }
+    for i in 0u64..LITERALS { d.literal_uses[i] = 0u32 }
+    for i in 0u64..DISTANCES { d.distance_uses[i] = 0u32 }
+    d.token_count = 0u64
+    d.at = 0u64
+    d.limit = 0u64
+    d.block_at = 0u64
+    d.block_size = 0u64
+    d.block_cut = false
+    d.misses = 0u64
+}
+
+pub fn Deflate.is_full(d: Deflate) -> bool { d.limit == WINDOW }
+
+/// Copies as much of `bytes` as fits and returns how much that was.
+pub fn Deflate.take(mut d: Deflate, bytes: [u8]) -> u64 {
+    assert d.limit <= WINDOW
+    let size = std.num.min(bytes.len, WINDOW - d.limit)
+    d.window.copy_from_slice(d.limit, bytes, 0u64, size)
+    d.limit += size
+    assert d.at <= d.limit
+    size
+}
+
+/// Encodes what the window holds. `last` also ends the stream, otherwise room is made for more.
+priv fn deflate(mut e: png.Encoder, last: bool) needs { png.Sink } fails { png.Error } {
+    let stop = if last { e.flate.limit } else { e.flate.limit.saturating_sub(LOOKAHEAD) }
+    assert stop <= WINDOW
+    while e.flate.at < stop {
+        e.flate.step(stop)
+        // One step adds at most a literal and a match, or a run of skipped literals.
+        if e.flate.token_count + SKIP_MAX + 2u64 > TOKENS_MAX { write_block(mut e, false)? }
+    }
+    if last { write_block(mut e, true)? } else { e.flate.slide() }
+    assert e.flate.limit < WINDOW || last
+}
+
+/// Encodes one position: a match, or a literal that lets a longer match start one byte later.
+@inline
+pub fn Deflate.step(mut d: Deflate, stop: u64) {
+    let left = d.limit - d.at
+    if left < HASH_BYTES + 1u64 {
+        d.literal()
+        return
+    }
+    let slot = d.hash(d.at)
+    let found = d.find(d.at, slot, MATCH_MIN - 1u64, CHAIN_DEPTH)
+    d.insert(d.at, slot)
+    if found.length < MATCH_MIN {
+        d.literal()
+        d.misses += 1u64
+        if d.misses > MISSES_SPARSE { d.skip(stop) }
+        return
+    }
+    if found.length < MATCH_LAZY {
+        let depth = if found.length >= 16u64 { CHAIN_DEPTH / 4u64 } else { CHAIN_DEPTH / 2u64 }
+        let next = d.find(d.at + 1u64, d.hash(d.at + 1u64), found.length, depth + 1u64)
+        if next.length > found.length {
+            d.literal()
+            return
+        }
+    }
+    d.misses = 0u64
+    d.take_match(found)
+}
+
+@inline
+pub fn Deflate.literal(mut d: Deflate) {
+    let value = d.window[d.at]
+    d.tokens[d.token_count] = value.to_u32()
+    d.token_count += 1u64
+    d.literal_uses[value.to_u64()] += 1u32
+    d.block_size += 1u64
+    d.at += 1u64
+}
+
+/// Emits literals without searching, more of them the longer nothing has matched.
+pub fn Deflate.skip(mut d: Deflate, stop: u64) {
+    let count = std.num.min(d.misses / MISSES_SPARSE, SKIP_MAX)
+    assert count > 0u64
+    assert d.at <= stop
+    for _ in 0u64..std.num.min(count, stop - d.at) { d.literal() }
+}
+
+pub fn Deflate.take_match(mut d: Deflate, found: Match) {
+    assert found.length >= MATCH_MIN && found.length <= MATCH_MAX
+    assert found.distance >= 1u64 && found.distance <= HISTORY
+    let size_code = found.length - 3u64
+    d.tokens[d.token_count] =
+        MATCH_FLAG + size_code.to_u32() + (found.distance.to_u32() << DISTANCE_SHIFT)
+    d.token_count += 1u64
+    d.literal_uses[END_OF_BLOCK + 1u64 + LENGTH_SYMBOL[size_code].to_u64()] += 1u32
+    d.distance_uses[distance_symbol(found.distance)] += 1u32
+    d.block_size += found.length
+    let end = d.at + found.length
+    d.at += 1u64
+    // Later text may match the middle of this match, so every position is remembered.
+    let hashed = std.num.min(end, d.limit - HASH_BYTES)
+    for p in d.at..std.num.max(hashed, d.at) {
+        let slot = d.hash(p)
+        d.insert(p, slot)
+    }
+    d.at = end
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Deflate.hash(d: Deflate, p: u64) -> u64 {
+    let six = std.bytes.load_u64_le(d.window.view_of(), p) << 16u64
+    (six * 0x9E37_79B1_85EB_CA87u64) >> (64u64 - HASH_BITS)
+}
+
+/// Positions are stored plus one, so that zero means empty.
+@inline(always)
+pub fn Deflate.insert(mut d: Deflate, p: u64, slot: u64) {
+    d.chain[p & (HISTORY - 1u64)] = d.head[slot]
+    d.head[slot] = (p + 1u64).to_u16()
+}
+
+/// The longest earlier copy of the bytes at `p` that beats `best`, following at most `depth` links.
+@inline
+pub fn Deflate.find(d: Deflate, p: u64, slot: u64, best: u64, depth: u64) -> Match {
+    let window: [u8] = d.window.view_of()
+    let most = std.num.min(d.limit - p, MATCH_MAX)
+    let oldest = p.saturating_sub(HISTORY)
+    let found = Match { length: 0u64, distance: 0u64 }
+    let length = best
+    let link = d.head[slot].to_u64()
+    for _ in 0u64..depth {
+        if link == 0u64 || length >= most { break }
+        let q = link - 1u64
+        // An entry not older than `p`, or too old, is left over from before a slide.
+        if q < oldest || q >= p { break }
+        if window[q + length] == window[p + length] {
+            let size = match_size(window, q, p, most)
+            if size > length {
+                length = size
+                found = Match { length: size, distance: p - q }
+                if size >= MATCH_NICE { break }
+            }
+        }
+        link = d.chain[q & (HISTORY - 1u64)].to_u64()
+    }
+    found
+}
+
+/// How many bytes agree at `a` and `b`, up to `most`.
+@inline
+priv fn match_size(window: [u8], a: u64, b: u64, most: u64) -> u64 {
+    let size: u64 = 0u64
+    while size + 8u64 <= most {
+        let differ = std.bytes.load_u64_le(window, a + size)
+            ^ std.bytes.load_u64_le(window, b + size)
+        if differ != 0u64 { return size + (differ.trailing_zeros() >> 3u64) }
+        size += 8u64
+    }
+    while size < most && window[a + size] == window[b + size] { size += 1u64 }
+    size
+}
+
+/// Drops the older half of the window once it is encoded, and moves every position with it.
+pub fn Deflate.slide(mut d: Deflate) {
+    assert d.at >= HISTORY
+    assert d.limit == WINDOW
+    d.window.copy_within(0u64, HISTORY, HISTORY)
+    d.at -= HISTORY
+    d.limit -= HISTORY
+    if d.block_at < HISTORY { d.block_cut = true }
+    d.block_at = d.block_at.saturating_sub(HISTORY)
+    for i in 0u64..HASH_SIZE { d.head[i] = older(d.head[i]) }
+    for i in 0u64..HISTORY { d.chain[i] = older(d.chain[i]) }
+}
+
+/// A stored position after a slide. Those that left the window become empty.
+@inline(always)
+priv fn older(entry: u16) -> u16 { if entry > 32_768u16 { entry - 32_768u16 } else { 0u16 } }
