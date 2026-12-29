@@ -159,42 +159,26 @@ priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
     provide { png.Sink.File(target) } { encode(plan, picture)? }
 }
 
-pub fn new_target(o: Options) -> Target
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock } fails { TargetError, std.sys.IoError } {
+pub fn new_target(o: Options) -> files.Target
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
     let now = std.time.local(std.sys.Clock.wall())?
-    let target = create(if o.path.len() > 0u64 { o.path } else { o.folder }, home, now)?
+    let target = files.create(if o.path.len() > 0u64 { o.path } else { o.folder }, home, now)?
     assert target.path.ends_with(".png")
     assert target.file.borrow().raw_fd() >= 0i32
     target
 }
 
-/// Closes the file and gives its path, or removes it if writing failed.
-pub fn close_target(move target: Target, failed: bool) -> str
-    needs { std.os.Libc } fails { png.Error } {
-    let path = target.path.clone()
-    assert path.len() > 0u64
-    let broken = failed
-    // Some disks only report a failed write when the file is closed.
-    try { std.os.close(move target.file)? } catch { _ => { broken = true } }
-    if broken {
-        try { std.os.unlink_bytes(path)? } catch { _ => () }
-        fail png.Error.Sink
-    }
-    assert !broken
-    path
-}
-
 /// Makes the file, fills it, and removes it again if that fails.
 priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
-    fails { png.Error, TargetError, std.sys.IoError } {
+    fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
     try { write_picture(plan, picture, target.file.borrow().raw_fd())? } catch {
         _ => { failed = true }
     }
-    close_target(move target, failed)?
+    target.finish(failed)?
 }
 
 /// Compresses the selected part of the edited picture.
@@ -218,13 +202,13 @@ pub fn encode_edited(s: select.Selector) needs { png.Sink, core.Original } fails
 /// Makes a new file with the edited picture and gives its path.
 priv fn save_edited(s: select.Selector, o: Options) -> str
     needs { core.Original, std.os.Libc, std.sys.Env, std.sys.Clock }
-    fails { png.Error, TargetError, std.sys.IoError } {
+    fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
         encode_edited(s) catch { _ => { failed = true } }
     }
-    let path = close_target(move target, failed)?
+    let path = target.finish(failed)?
     assert !failed
     assert path.len() > 0u64
     path
@@ -264,7 +248,7 @@ priv fn draw(o: Options) -> str
     needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
-    fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
+    fails { Failure, files.Error, png.Error, x11.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
     assert o.gui
     let (s, desktop, verdict) = interact(o)?
@@ -282,7 +266,7 @@ priv fn draw(o: Options) -> str
 priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
     needs { core.Original, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, x11.Kernel,
         std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
-    fails { Failure, TargetError, png.Error, std.sys.IoError } {
+    fails { Failure, files.Error, png.Error, std.sys.IoError } {
     if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
     let copying = verdict == select.Verdict.Copy || o.copy
     let pinning = verdict == select.Verdict.Pin || o.pin
@@ -337,7 +321,7 @@ priv fn shoot(o: Options) -> str
     needs { host.Sys, host.Spawn, std.sys.Stdio, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
         std.sys.Random }
-    fails { Failure, TargetError, png.Error, x11.Error, store.Error, std.os.Errno,
+    fails { Failure, files.Error, png.Error, x11.Error, store.Error, std.os.Errno,
         std.sys.IoError } {
     assert o.delay_ms <= 3_600_000u64
     if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
@@ -392,10 +376,11 @@ priv fn attempt(o: Options) -> (u8, str)
             return failed("the X11 server refused request ${request} with error ${code}"),
         x11.Error.Format { depth } =>
             return failed("this screen format is not supported, depth ${depth}"),
-        TargetError.Suffix => return failed("only PNG is written, so the path must end in .png"),
-        TargetError.Open(code) =>
+        files.Error.Suffix => return failed("only PNG is written, so the path must end in .png"),
+        files.Error.Open(code) =>
             return failed("cannot create the file: ${reason(code)}"),
-        TargetError.Taken => return failed("too many files with this name exist"),
+        files.Error.Write => return failed("the picture could not be written"),
+        files.Error.Taken => return failed("too many files with this name exist"),
         png.Error.Sink | png.Error.Shape => return failed("the picture could not be written"),
         std.os.Errno { code } => return failed("system error: ${reason(code)}"),
         std.sys.IoError { .. } => return failed("the local time is not known"),

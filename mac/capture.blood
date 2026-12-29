@@ -7,9 +7,14 @@ pub const DISPLAYS_MAX: u64 = 16u64
 pub const SIDE_MAX: u64 = 16_384u64
 const ROW_SLACK_MAX: u64 = 4_096u64
 const ANSWER_MS: i32 = 5_000i32
+/// Real ones have 0.5 to 4 KiB.
+const PROFILE_SIZE_MAX: u64 = 1_048_576u64
 
 @derive(Copy)
 @repr(C) pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+@derive(Copy)
+@repr(C) pub struct Point { pub x: f64, pub y: f64 }
 
 @target(os: "macos")
 pub shareable extern service Shots {
@@ -44,6 +49,10 @@ pub shareable extern service Shots {
     @indirect fn kind(f: u64, of: Object) -> u32
     @indirect fn lock(f: u64, of: Object, how: u32, seed: u64) -> i32
     @indirect fn base(f: u64, of: Object) -> u64
+    @indirect fn colours(f: u64, display: u32) -> Option<Object>
+    @indirect fn event(f: u64, source: u64) -> Option<Object>
+    @indirect fn place(f: u64, event: Object) -> Point
+    @objc("frame") fn frame(display: Object) -> Rect
 }
 
 /// A captured picture. Its pixels belong to the system until `Surface.lock`.
@@ -79,19 +88,62 @@ pub fn main_display() -> u32 needs { System, Shots } fails { Error } {
     number
 }
 
-priv fn display_named(number: u32) -> Object needs { System, Shots, Blocks } fails { Error } {
-    assert number != 0u32
+/// The displays that can be captured. The system's list is ours until `Displays.drop`.
+pub struct Displays { priv content: Object, pub count: u64 }
+
+pub fn displays() -> Displays needs { System, Shots, Blocks } fails { Error } {
+    let _ = open_framework("ScreenCaptureKit")?
     let question = Question.new()?
     Shots.ask_content(class(c"SCShareableContent")?, false, true, question.block())
     let content = question.wait(ANSWER_MS)?
-    defer Shots.drop(content)
-    let displays = Shots.displays(content)
-    let count = Shots.count(displays)
-    if count > DISPLAYS_MAX { fail Error.NoDisplay }
+    let count = Shots.count(Shots.displays(content))
+    if count == 0u64 || count > DISPLAYS_MAX {
+        Shots.drop(content)
+        fail Error.NoDisplay
+    }
     assert count <= DISPLAYS_MAX
-    for i in 0u64..count {
-        let one = Shots.item(displays, i)
-        if Shots.number(one) == number { return Shots.keep(one) }
+    Displays { content: content, count: count }
+}
+
+pub fn Displays.number(d: Displays, i: u64) -> u32 needs { Shots } {
+    assert i < d.count
+    assert d.count <= DISPLAYS_MAX
+    Shots.number(Shots.item(Shots.displays(d.content), i))
+}
+
+/// The display under the pointer, or the first one.
+pub fn Displays.under_pointer(d: Displays) -> u64 needs { System, Shots } fails { Error } {
+    assert d.count > 0u64
+    let graphics = open_framework("CoreGraphics")?
+    let .Some(event) = Shots.event(symbol(graphics, c"CGEventCreate")?, 0u64) else {
+        return 0u64
+    }
+    defer Shots.drop(event)
+    let at = Shots.place(symbol(graphics, c"CGEventGetLocation")?, event)
+    for i in 0u64..d.count {
+        let area = Shots.frame(Shots.item(Shots.displays(d.content), i))
+        let across = at.x >= area.x && at.x < area.x + area.width
+        if across && at.y >= area.y && at.y < area.y + area.height { return i }
+    }
+    assert d.count <= DISPLAYS_MAX
+    0u64
+}
+
+pub fn Displays.drop(move d: Displays) needs { Shots } {
+    assert d.count > 0u64
+    assert d.content.raw != 0u64
+    Shots.drop(d.content)
+}
+
+priv fn display_named(number: u32) -> Object needs { System, Shots, Blocks } fails { Error } {
+    assert number != 0u32
+    let all = displays()?
+    defer { all.drop() }
+    assert all.count <= DISPLAYS_MAX
+    for i in 0u64..all.count {
+        if all.number(i) == number {
+            return Shots.keep(Shots.item(Shots.displays(all.content), i))
+        }
     }
     fail Error.NoDisplay
 }
@@ -111,7 +163,6 @@ pub fn capture(number: u32, depth: i64) -> Surface needs { System, Shots, Blocks
     fails { Error } {
     assert depth >= 1i64
     assert depth <= 8i64
-    let _ = open_framework("ScreenCaptureKit")?
     let display = display_named(number)?
     defer Shots.drop(display)
     let none = Shots.no_items(class(c"NSArray")?)
@@ -162,23 +213,44 @@ priv fn surface_in(sample: Object) -> Surface needs { System, Shots } fails { Er
     Surface { object: Shots.keep(object), width: width, height: height, stride: stride }
 }
 
-/// Reads every row once, as the export will, and gives the sum of all bytes.
-pub fn Surface.sum(s: Surface) -> u64 needs { System, Shots } fails { Error } {
+/// Lets the processor read the pixels, and gives their address. `Surface.unlock` must follow.
+pub fn Surface.lock(s: Surface) -> u64 needs { System, Shots } fails { Error } {
     let surfaces = open_framework("IOSurface")?
     let lock = symbol(surfaces, c"IOSurfaceLock")?
-    let unlock = symbol(surfaces, c"IOSurfaceUnlock")?
+    let base = symbol(surfaces, c"IOSurfaceGetBaseAddress")?
     if Shots.lock(lock, s.object, LOCK_READ_ONLY, 0u64) != 0i32 { fail Error.BadPicture }
-    let from = Shots.base(symbol(surfaces, c"IOSurfaceGetBaseAddress")?, s.object)
+    let from = Shots.base(base, s.object)
     assert from != 0u64
+    assert s.width * 4u64 <= s.stride
+    from
+}
+
+pub fn Surface.unlock(s: Surface) needs { System, Shots } fails { Error } {
+    assert s.object.raw != 0u64
+    let unlock = symbol(open_framework("IOSurface")?, c"IOSurfaceUnlock")?
+    assert unlock != 0u64
+    let _ = Shots.lock(unlock, s.object, LOCK_READ_ONLY, 0u64)
+}
+
+/// Copies one row as it is: blue, green, red and a byte that does not count.
+pub fn Surface.row(s: Surface, from: u64, y: u64, mut to: [u8]) needs { System } {
+    assert y < s.height
+    assert to.len == s.width * 4u64
+    let _ = System.copy_out(mut to, from + y * s.stride, std.ffi.CSize.from_u64(to.len))
+}
+
+/// Reads every row once, as the export will, and gives the sum of all bytes.
+pub fn Surface.sum(s: Surface) -> u64 needs { System, Shots } fails { Error } {
+    let from = s.lock()?
     let size = s.width * 4u64
     assert size <= s.stride
     let row = std.Vec.filled<u8>(size, 0u8)
     let sum = 0u64
     for y in 0u64..s.height {
-        let _ = System.copy_out(mut row, from + y * s.stride, std.ffi.CSize.from_u64(size))
+        s.row(from, y, mut row.slice_mut(0u64, size))
         for i in 0u64..size { sum += row[i].to_u64() }
     }
-    let _ = Shots.lock(unlock, s.object, LOCK_READ_ONLY, 0u64)
+    s.unlock()?
     sum
 }
 
@@ -196,4 +268,24 @@ pub fn capture_old(number: u32) -> Object needs { System, Shots } fails { Error 
     let .Some(image) = Shots.image(make, number) else { fail Error.Refused(0u64) }
     assert image.raw != 0u64
     image
+}
+
+/// The display's colour profile. `None` if it has none, or one that is too large to be real.
+pub fn profile_of(number: u32) -> Option<Vec<u8>> needs { System, Shots } fails { Error } {
+    assert number != 0u32
+    let graphics = open_framework("CoreGraphics")?
+    let core = open_framework("CoreFoundation")?
+    let space_of = symbol(graphics, c"CGDisplayCopyColorSpace")?
+    let data_of = symbol(graphics, c"CGColorSpaceCopyICCData")?
+    let .Some(space) = Shots.colours(space_of, number) else { return .None }
+    defer Shots.drop(space)
+    let .Some(data) = Shots.get(data_of, space) else { return .None }
+    defer Shots.drop(data)
+    let size = Shots.amount(symbol(core, c"CFDataGetLength")?, data)
+    if size == 0u64 || size > PROFILE_SIZE_MAX { return .None }
+    let from = Shots.base(symbol(core, c"CFDataGetBytePtr")?, data)
+    assert from != 0u64
+    let bytes = std.Vec.filled<u8>(size, 0u8)
+    let _ = System.copy_out(mut bytes, from, std.ffi.CSize.from_u64(size))
+    .Some(move bytes)
 }

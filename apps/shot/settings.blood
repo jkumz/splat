@@ -21,7 +21,7 @@ pub fn read_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Lib
     let b = data.view_of()
     assert b.len <= ini.FILE_MAX
     if ini.find(b, "savePath") is .Some(folder) {
-        if folder.starts_with("/") && is_folder(folder) { o.folder = folder }
+        if folder.starts_with("/") && files.is_folder(folder) { o.folder = folder }
     }
     if ini.find(b, "fontFamily") is .Some(font) {
         if o.gui && o.font.len() == 0u64 && font.len() < 256u64 { o.font = font }

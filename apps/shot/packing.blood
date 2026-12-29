@@ -270,14 +270,14 @@ priv fn copy_pinned(look: pin.Look, from: i32, secret: [u8]) -> bool
 /// Saves into the folder from the settings and gives the path.
 priv fn save_pinned(look: pin.Look, from: i32, secret: [u8], o: Options) -> str
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
-    fails { png.Error, TargetError, std.sys.IoError } {
+    fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
     assert from >= 0i32
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
         encode_pinned(look, from, secret) catch { _ => { failed = true } }
     }
-    let path = close_target(move target, failed)?
+    let path = target.finish(failed)?
     assert path.len() > 0u64
     path
 }

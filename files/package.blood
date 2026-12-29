@@ -1,0 +1,6 @@
+/// Names and makes the files that pictures are saved to.
+Package {
+    name: "files"
+    caps: []
+    ffi: Ffi {}
+}

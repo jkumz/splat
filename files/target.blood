@@ -1,9 +1,10 @@
 /// Where the picture goes: a new file whose name is not taken, or standard output.
-namespace shot
+namespace files
 
 const TAKEN_MAX: u64 = 10_000u64
 
-pub enum TargetError { Suffix, Open(i32), Taken }
+/// `Write` means that the file could not be filled. It is gone again.
+pub enum Error { Suffix, Open(i32), Taken, Write }
 
 pub struct Target { pub file: std.os.Fd, pub path: str }
 
@@ -19,7 +20,7 @@ pub fn is_folder(path: str) -> bool needs { std.os.Libc } {
 
 /// The path without `.png`: the user's, or a folder plus the date and time as stock names it.
 priv fn stem(wanted: str, home: str, now: std.time.DateTime) -> str
-    needs { std.os.Libc } fails { TargetError } {
+    needs { std.os.Libc } fails { Error } {
     let folder = wanted.clone()
     if wanted.len() == 0u64 {
         folder = "${home}/Pictures"
@@ -40,13 +41,13 @@ priv fn stem(wanted: str, home: str, now: std.time.DateTime) -> str
         if folder.byte(i) == 47u8 { name_at = i + 1u64 }
         if folder.byte(i) == 46u8 { dot_at = i }
     }
-    if dot_at > name_at { fail TargetError.Suffix }
+    if dot_at > name_at { fail Error.Suffix }
     folder
 }
 
 /// Creates the file. An existing file is never touched: the name gets `_1`, `_2` and so on.
 pub fn create(wanted: str, home: str, now: std.time.DateTime) -> Target
-    needs { std.os.Libc } fails { TargetError } {
+    needs { std.os.Libc } fails { Error } {
     let base = stem(wanted, home, now)?
     assert base.len() > 0u64
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL
@@ -56,10 +57,26 @@ pub fn create(wanted: str, home: str, now: std.time.DateTime) -> Target
         let file = std.os.open_bytes(path, flags, 420u32) catch {
             std.os.Errno { code } => {
                 if code == std.os.EEXIST { continue }
-                fail TargetError.Open(code)
+                fail Error.Open(code)
             }
         }
         return Target { file: move file, path: path }
     }
-    fail TargetError.Taken
+    fail Error.Taken
+}
+
+/// Closes the file and gives its path, or removes it if writing failed.
+pub fn Target.finish(move t: Target, failed: bool) -> str
+    needs { std.os.Libc } fails { Error } {
+    let path = t.path.clone()
+    assert path.len() > 0u64
+    let broken = failed
+    // Some disks only report a failed write when the file is closed.
+    try { std.os.close(move t.file)? } catch { _ => { broken = true } }
+    if broken {
+        try { std.os.unlink_bytes(path)? } catch { _ => () }
+        fail Error.Write
+    }
+    assert !broken
+    path
 }

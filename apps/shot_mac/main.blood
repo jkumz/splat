@@ -1,0 +1,194 @@
+namespace shot_mac
+
+const HELP: str = "Take a screenshot on macOS.
+
+usage: shot full   [-p PATH] [-r] [-d MS]
+       shot screen [-n NUMBER] [-p PATH] [-r] [-d MS]
+
+  full             every display, each in a file of its own
+  screen           one display, by default the one under the pointer
+  -n, --number N   which display, counted from 0
+  -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
+  -r, --raw        write the PNG to standard output (one display only)
+  -d, --delay MS   wait this many milliseconds first
+  -h, --help       show this text
+
+Pictures keep the display's own colours and carry its colour profile.
+Exit status: 0 done, 1 error"
+const PERMISSION: str = "macOS does not let this program see the screen yet. Allow it in System
+Settings, Privacy & Security, Screen & System Audio Recording, then run it again. When it is
+started from a terminal, the terminal needs the permission."
+const DELAY_MAX: u64 = 3_600_000u64
+/// Every part has its own limit. This one ends the program if the system hangs elsewhere.
+const ALARM_SECONDS: u32 = 60u32
+
+enum Usage { Bad(str) }
+
+enum Failure { Permission, Several, Missing { count: u64 } }
+
+struct Options {
+    full: bool
+    number: Option<u64>
+    path: str
+    raw: bool
+    delay_ms: u64
+    help: bool
+}
+
+priv fn number_from(text: str, most: u64) -> u64 fails { Usage } {
+    assert most > 0u64
+    let value = std.text.parse_u64(text) catch {
+        _ => fail Usage.Bad("not a number: ${text}")
+    }
+    if value > most { fail Usage.Bad("too large: ${text}") }
+    assert value <= most
+    value
+}
+
+priv fn parse(args: Vec<str>) -> Options fails { Usage } {
+    let o = Options { full: false, number: .None, path: "", raw: false, delay_ms: 0u64,
+        help: false }
+    if args.len() == 0u64 { fail Usage.Bad("say full or screen") }
+    match args[0u64] {
+        "full" => { o.full = true }
+        "screen" => {}
+        "-h" | "--help" => { o.help = true }
+        _ => fail Usage.Bad("unknown command ${args[0u64]}"),
+    }
+    let i: u64 = 1u64
+    while i < args.len() {
+        let name = args[i]
+        i += 1u64
+        if name == "-r" || name == "--raw" { o.raw = true } else {
+            if name == "-h" || name == "--help" { o.help = true } else {
+                if i == args.len() { fail Usage.Bad("${name} is unknown or needs a value") }
+                let value = args[i]
+                i += 1u64
+                match name {
+                    "-p" | "--path" => { o.path = value.clone() }
+                    "-d" | "--delay" => { o.delay_ms = number_from(value, DELAY_MAX)? }
+                    "-n" | "--number" => { o.number = .Some(number_from(value, 1_000u64)?) }
+                    _ => fail Usage.Bad("unknown option ${name}"),
+                }
+            }
+        }
+    }
+    if o.full && o.number is .Some(_) { fail Usage.Bad("-n goes with screen") }
+    assert o.delay_ms <= DELAY_MAX
+    o
+}
+
+/// Compresses the surface row by row, so only one row is ever copied.
+priv fn encode(s: mac.Surface, profile: Option<Vec<u8>>)
+    needs { png.Sink, mac.System, mac.Shots } fails { png.Error, mac.Error } {
+    let size = s.width * 4u64
+    assert size > 0u64
+    let encoder = png.Encoder.new(s.width)
+    let shown = std.Vec.filled<u8>(size, 0u8)
+    let row = std.Vec.filled<u8>(size, 0u8)
+    encoder.begin(s.width, s.height, png.Colour.Rgb)?
+    if profile is .Some(p) { encoder.profile(p.view_of())? }
+    let from = s.lock()?
+    for y in 0u64..s.height {
+        s.row(from, y, mut shown.slice_mut(0u64, size))
+        core.turn(shown.view_of(), mut row.slice_mut(0u64, size))
+        encoder.row(row.view_of())?
+    }
+    s.unlock()?
+    encoder.finish()?
+    assert row.len() == size
+}
+
+/// Takes one display and saves it. Gives the path, or nothing for standard output.
+priv fn shoot(number: u32, o: Options) -> str
+    needs { mac.System, mac.Shots, mac.Blocks, std.os.Libc, std.sys.Env, std.sys.Clock }
+    fails { mac.Error, png.Error, files.Error, std.sys.IoError } {
+    assert number != 0u32
+    let surface = mac.capture(number, 1i64)?
+    defer { surface.drop() }
+    let profile = mac.profile_of(number)?
+    if o.raw {
+        provide { png.Sink.File(1i32) } { encode(surface, profile)? }
+        return ""
+    }
+    let now = std.time.local(std.sys.Clock.wall())?
+    let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
+    let failed = false
+    provide { png.Sink.File(target.file.borrow().raw_fd()) } {
+        encode(surface, profile) catch { _ => { failed = true } }
+    }
+    let path = target.finish(failed)?
+    assert path.len() > 0u64
+    path
+}
+
+priv fn run(o: Options)
+    needs { mac.System, mac.Shots, mac.Blocks, std.os.Libc, std.sys.Env, std.sys.Clock,
+        std.sys.Stdio }
+    fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
+    assert o.delay_ms <= DELAY_MAX
+    if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
+    // A refused capture can show only the wallpaper, so this comes before each one.
+    if !mac.may_capture()? { fail Failure.Permission }
+    let _ = mac.System.alarm(ALARM_SECONDS)
+    let all = mac.displays()?
+    defer { all.drop() }
+    if o.full && o.raw && all.count > 1u64 { fail Failure.Several }
+    let first: u64 = 0u64
+    let end = all.count
+    if !o.full {
+        first = if o.number is .Some(n) { n } else { all.under_pointer()? }
+        if first >= all.count { fail Failure.Missing { count: all.count } }
+        end = first + 1u64
+    }
+    assert first < end
+    for i in first..end {
+        let path = shoot(all.number(i), o)?
+        if path.len() > 0u64 {
+            // The picture is saved, whoever has closed our output.
+            std.sys.Stdio.write_out("${path}\n") catch { _ => () }
+        }
+    }
+}
+
+priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
+    assert text.len() > 0u64
+    std.sys.Stdio.eprintln("shot: ${text}")
+    1u8
+}
+
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let o = parse(std.os.args()) catch {
+        Usage.Bad(text) => return stop("${text} (see shot --help)")
+    }
+    if o.help {
+        std.sys.Stdio.write_out("${HELP}\n") catch { _ => return 1u8 }
+        return 0u8
+    }
+    if o.raw && std.sys.Stdio.is_tty(1i32) {
+        return stop("refusing to write a PNG to a terminal, redirect it or use -p")
+    }
+    provide { std.Unsafe } {
+        provide { mac.System, mac.Shots, mac.Blocks } {
+            run(o) catch {
+                Failure.Permission => return stop(PERMISSION),
+                Failure.Several => return stop("-r takes one display, use screen"),
+                Failure.Missing { count } => return stop("there are ${count} displays, from 0 on"),
+                files.Error.Suffix => return stop("only PNG is written, end the path in .png"),
+                files.Error.Open(code) => return stop("cannot make the file, error ${code}"),
+                files.Error.Taken => return stop("too many files with this name exist"),
+                files.Error.Write => return stop("the picture could not be written"),
+                png.Error.Sink | png.Error.Shape =>
+                    return stop("the picture could not be written"),
+                std.sys.IoError { .. } => return stop("the clock could not be read"),
+                mac.Error.Refused(code) => return stop("macOS refused, code ${code}"),
+                mac.Error.NoFramework | mac.Error.NoSymbol | mac.Error.Memory =>
+                    return stop("this macOS lacks something that is needed"),
+                mac.Error.NoAnswer => return stop("macOS did not answer"),
+                mac.Error.NoDisplay => return stop("no such display"),
+                mac.Error.BadPicture => return stop("macOS gave an unexpected picture"),
+            }
+        }
+    }
+    0u8
+}
