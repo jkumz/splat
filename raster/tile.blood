@@ -62,6 +62,8 @@ pub struct Tile {
 }
 
 pub fn Tile.new() -> Tile {
+    assert COLUMNS > TILE_SIZE
+    assert FULL == UNITS * UNITS
     Tile {
         cover: std.Vec.filled<i32>(COLUMNS * TILE_SIZE, 0i32),
         low: std.Vec.filled<u32>(TILE_SIZE, COLUMNS.to_u32()),
@@ -80,13 +82,15 @@ pub fn Tile.begin(mut t: Tile, area: Rect) {
     assert !area.is_empty()
     assert area.right - area.left <= TILE_SIZE.to_i64()
     assert area.bottom - area.top <= TILE_SIZE.to_i64()
-    assert area.left >= -REACH_MAX && area.right <= REACH_MAX
+    assert area.left >= -REACH_MAX
+    assert area.right <= REACH_MAX
     t.area = area
 }
 
 pub fn Tile.area(t: Tile) -> Rect { t.area }
 
 priv fn floor_div(a: i64, b: i64) -> i64 {
+    assert a.abs() <= 1i64 << 62i64
     assert b != 0i64
     let q = a / b
     if a % b != 0i64 && (a < 0i64) != (b < 0i64) { q - 1i64 } else { q }
@@ -159,6 +163,10 @@ priv fn Tile.edge_in_row(
 /// Adds `height` rows of 1/256 whose mean distance from the pixel's left side is `offset / 512`.
 @inline(always)
 priv fn Tile.cell(mut t: Tile, row: u64, column: u64, height: i64, offset: i64, sign: i64) {
+    assert column + 1u64 < COLUMNS
+    assert height >= 0i64
+    assert height <= UNITS
+    assert offset <= 2i64 * UNITS
     let here = (height * (2i64 * UNITS - offset)) >> 1i64
     let next = height * UNITS - here
     let at = row * COLUMNS + column
@@ -180,9 +188,9 @@ pub fn Tile.paint(mut t: Tile, colour: Colour, blend: Blend, mut pixels: [u8], s
         if t.high[row] == 0u32 { continue }
         let start = row * stride
         paint_row(mut t, row, width, colour, blend, mut pixels[start..start + width * 4u64])
-        for x in t.low[row].to_u64()..t.high[row].to_u64() {
-            t.cover[row * COLUMNS + x] = 0i32
-        }
+        let low = row * COLUMNS + t.low[row].to_u64()
+        let high = row * COLUMNS + t.high[row].to_u64()
+        std.slice.fill(mut t.cover.slice_mut(low, high), 0i32)
         t.low[row] = COLUMNS.to_u32()
         t.high[row] = 0u32
     }
@@ -200,8 +208,7 @@ priv fn paint_row(
     while x < width {
         if x < high { sum = sum.wrapping_add(t.cover[base + x]) }
         // Coverage stays the same until the next non-zero entry.
-        let end = x + 1u64
-        while end < high && t.cover[base + end] == 0i32 { end += 1u64 }
+        let end = skip_zeros(t.cover[base..base + high], x + 1u64)
         if end >= high { end = if x + 1u64 >= high { width } else { high } }
         let covered = std.num.min(sum.to_i64().abs(), FULL)
         let level = ((covered * 255i64 + FULL / 2i64) / FULL).to_u32()
@@ -210,9 +217,32 @@ priv fn paint_row(
     }
 }
 
+/// The first index from `from` whose value is not zero, or the length.
+@inline
+priv fn skip_zeros(values: [i32], from: u64) -> u64 {
+    assert from > 0u64
+    assert from <= values.len + 1u64
+    let zero = std.simd.i32x8.splat(0i32)
+    let at = from
+    // One by one first: most entries near an edge are not zero.
+    while at < values.len && at < from + 4u64 {
+        if values[at] != 0i32 { return at }
+        at += 1u64
+    }
+    while at + 8u64 <= values.len {
+        let other = (std.simd.i32x8.load_slice(values, at) != zero).bitmask()
+        if other != 0u32 { return at + other.trailing_zeros().to_u64() }
+        at += 8u64
+    }
+    while at < values.len && values[at] == 0i32 { at += 1u64 }
+    at
+}
+
 /// `a * b / 255`, rounded, for values up to 255.
 @inline(always)
 priv fn scale(a: u32, b: u32) -> u32 {
+    assert a <= 255u32
+    assert b <= 255u32
     let product = a * b + 128u32
     (product + (product >> 8u32)) >> 8u32
 }
@@ -250,6 +280,12 @@ priv fn wash(
         let add = std.simd.u32x8.splat(
             add_r | (add_g << 8u32) | (add_b << 16u32) | 0xFF00_0000u32,
         )
+        if (keep_r | keep_g | keep_b) == 0u32 {
+            while at + 8u64 <= to {
+                std.simd.u32x8.store(add, mut pixels, at * 4u64)
+                at += 8u64
+            }
+        }
         while at + 8u64 <= to {
             let old = std.simd.u32x8.load(pixels, at * 4u64)
             let r = (old & low) * kr + half

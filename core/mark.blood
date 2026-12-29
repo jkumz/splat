@@ -1,0 +1,198 @@
+/// One annotation, and its 64-byte stored form.
+namespace core
+
+pub const VERSION_SIZE: u64 = 64u64
+pub const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// The numbers are stored, so they never change.
+const CODE_STROKE: u8 = 9u8
+const CODE_PIXELATE: u8 = 10u8
+const FLAG_HIDDEN: u8 = 1u8
+
+@derive(Copy, Eq)
+pub enum Kind { Shape(raster.Kind), Stroke, Pixelate }
+
+/// A rectangle in half pixels, the unit of stroke points.
+@derive(Copy, Eq)
+pub struct HalfBox { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+@derive(Copy)
+pub struct Mark {
+    pub kind: Kind
+    /// Deleted. The record stays, so that undo needs no special case.
+    pub hidden: bool
+    pub width: u32
+    pub colour: raster.Colour
+    pub object: u32
+    /// End points in pixels. For a stroke, its box in half pixels, which may be stretched.
+    pub ax: i32
+    pub ay: i32
+    pub bx: i32
+    pub by: i32
+    /// A stroke's points: where its chunks start and how many there are.
+    pub payload_at: u64
+    pub chunks: u32
+    /// The number in a counter bubble.
+    pub number: u32
+    /// The box the stored points were drawn in.
+    pub source: HalfBox
+}
+
+priv const SHAPES: [raster.Kind; 9] = [
+    raster.Kind.Line, raster.Kind.Arrow, raster.Kind.ArrowCurved, raster.Kind.Outline,
+    raster.Kind.Box, raster.Kind.Ellipse, raster.Kind.Marker, raster.Kind.Counter,
+    raster.Kind.Invert,
+]
+
+priv fn Kind.code(k: Kind) -> u8 {
+    assert SHAPES.len() == CODE_STROKE.to_u64()
+    match k {
+        .Stroke => CODE_STROKE,
+        .Pixelate => CODE_PIXELATE,
+        .Shape(shape) => {
+            for i in 0u64..9u64 { if SHAPES[i] == shape { return i.to_u8() } }
+            assert false
+        }
+    }
+}
+
+priv fn kind_of(code: u8) -> Kind {
+    assert code <= CODE_PIXELATE
+    if code == CODE_STROKE { return Kind.Stroke }
+    if code == CODE_PIXELATE { return Kind.Pixelate }
+    assert code < CODE_STROKE
+    Kind.Shape(SHAPES[code.to_u64()])
+}
+
+/// `payload_mark` is the payload stream's length before this version, for dropping redo.
+pub fn Mark.encode(m: Mark, payload_mark: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    assert m.width <= raster.WIDTH_MAX
+    out[0u64] = m.kind.code()
+    out[1u64] = if m.hidden { FLAG_HIDDEN } else { 0u8 }
+    put(mut out, 2u64, 2u64, m.width.to_u64())
+    out[4u64] = m.colour.red
+    out[5u64] = m.colour.green
+    out[6u64] = m.colour.blue
+    out[7u64] = m.colour.alpha
+    put(mut out, 8u64, 4u64, m.object.to_u64())
+    put_signed(mut out, 12u64, m.ax)
+    put_signed(mut out, 16u64, m.ay)
+    put_signed(mut out, 20u64, m.bx)
+    put_signed(mut out, 24u64, m.by)
+    put(mut out, 28u64, 4u64, m.chunks.to_u64())
+    put(mut out, 32u64, 8u64, m.payload_at)
+    put(mut out, 40u64, 8u64, payload_mark)
+    put(mut out, 48u64, 4u64, m.number.to_u64())
+    for i in 0u64..4u64 {
+        let side = [m.source.left, m.source.top, m.source.right, m.source.bottom][i]
+        assert side >= -32_768i32
+        assert side <= 32_767i32
+        put(mut out, 52u64 + i * 2u64, 2u64, (side + 32_768i32).to_u64())
+    }
+    out
+}
+
+pub fn decode(from: [u8]) -> Mark {
+    assert from.len == VERSION_SIZE
+    assert from[1u64] <= FLAG_HIDDEN
+    Mark {
+        kind: kind_of(from[0u64]),
+        hidden: from[1u64] == FLAG_HIDDEN,
+        width: get(from, 2u64, 2u64).to_u32(),
+        colour: raster.Colour {
+            red: from[4u64], green: from[5u64], blue: from[6u64], alpha: from[7u64],
+        },
+        object: get(from, 8u64, 4u64).to_u32(),
+        ax: get_signed(from, 12u64),
+        ay: get_signed(from, 16u64),
+        bx: get_signed(from, 20u64),
+        by: get_signed(from, 24u64),
+        chunks: get(from, 28u64, 4u64).to_u32(),
+        payload_at: get(from, 32u64, 8u64),
+        number: get(from, 48u64, 4u64).to_u32(),
+        source: HalfBox {
+            left: get(from, 52u64, 2u64).to_i32() - 32_768i32,
+            top: get(from, 54u64, 2u64).to_i32() - 32_768i32,
+            right: get(from, 56u64, 2u64).to_i32() - 32_768i32,
+            bottom: get(from, 58u64, 2u64).to_i32() - 32_768i32,
+        },
+    }
+}
+
+pub fn payload_mark_of(from: [u8]) -> u64 {
+    assert from[0u64] <= CODE_PIXELATE
+    assert from.len == VERSION_SIZE
+    get(from, 40u64, 8u64)
+}
+
+/// Little-endian number of `size` bytes.
+pub fn put(mut to: [u8], at: u64, size: u64, value: u64) {
+    assert size <= 8u64
+    assert at + size <= to.len
+    for i in 0u64..size { to[at + i] = ((value >> (8u64 * i)) & 255u64).to_u8() }
+}
+
+pub fn get(from: [u8], at: u64, size: u64) -> u64 {
+    assert size <= 8u64
+    assert at + size <= from.len
+    let value: u64 = 0u64
+    for i in 0u64..size { value |= from[at + i].to_u64() << (8u64 * i) }
+    value
+}
+
+priv fn put_signed(mut to: [u8], at: u64, value: i32) {
+    put(mut to, at, 4u64, (value.to_i64() + 2_147_483_648i64).to_u64())
+}
+
+priv fn get_signed(from: [u8], at: u64) -> i32 {
+    (get(from, at, 4u64).to_i64() - 2_147_483_648i64).to_i32()
+}
+
+pub fn Mark.shape(m: Mark, kind: raster.Kind, scale: f64) -> raster.Shape {
+    assert m.chunks == 0u32
+    assert !m.hidden
+    raster.Shape {
+        kind: kind, width: m.width, colour: m.colour, ax: m.ax, ay: m.ay, bx: m.bx, by: m.by,
+        scale: scale,
+    }
+}
+
+/// Every pixel this annotation can change, inside `picture`.
+pub fn Mark.bounds(m: Mark, scale: f64, picture: raster.Rect) -> raster.Rect {
+    assert scale > 0.0
+    assert !picture.is_empty()
+    let nothing = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    if m.hidden { return nothing }
+    let all = match m.kind {
+        .Shape(kind) => m.shape(kind, scale).bounds(),
+        // A pixelate box has no soft edge, so its frame is exact.
+        .Pixelate => raster.Rect {
+            left: std.num.min(m.ax, m.bx).to_i64(),
+            top: std.num.min(m.ay, m.by).to_i64(),
+            right: std.num.max(m.ax, m.bx).to_i64() + 1i64,
+            bottom: std.num.max(m.ay, m.by).to_i64() + 1i64,
+        },
+        .Stroke => {
+            // A cap's corner is half the width times the square root of two away.
+            let far = (stroke_width(m, scale) * 0.7072).to_i64() + 2i64
+            raster.Rect {
+                left: half_down(m.ax) - far,
+                top: half_down(m.ay) - far,
+                right: half_down(m.bx) + 1i64 + far,
+                bottom: half_down(m.by) + 1i64 + far,
+            }
+        }
+    }
+    let seen = all.meet(picture)
+    if seen.is_empty() { nothing } else { seen }
+}
+
+pub fn stroke_width(m: Mark, scale: f64) -> f64 {
+    assert m.width <= raster.WIDTH_MAX
+    assert scale > 0.0
+    std.num.max(m.width, 1u32).to_f64() * scale
+}
+
+/// Half pixels to whole ones, rounded down also below zero.
+priv fn half_down(value: i32) -> i64 { value.to_i64() >> 1i64 }

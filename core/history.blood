@@ -1,0 +1,355 @@
+/// What the user did: versions that never change, slots in stacking order, and a command log.
+///
+/// Undo and redo only move references, so each costs one fixed amount of work per command, and
+/// nothing is copied. A new edit after undo drops the undone commands.
+namespace core
+
+pub const STREAM_SLOTS: u64 = 0u64
+pub const STREAM_VERSIONS: u64 = 1u64
+pub const STREAM_COMMANDS: u64 = 2u64
+pub const STREAM_PAYLOAD: u64 = 3u64
+
+/// Slot: box (4 x 2), version (8), kind of mark (1), reserved.
+pub const SLOT_SIZE: u64 = 32u64
+/// Command: operation (1), reserved (3), slots (4 + 4), group (4), old (8), new (8).
+const COMMAND_SIZE: u64 = 32u64
+
+@derive(Copy, Eq)
+priv enum Operation { Add, Edit, Swap }
+
+@derive(Copy)
+priv struct Command {
+    priv operation: Operation
+    priv slot: u64
+    /// The other slot of a swap.
+    priv other: u64
+    priv group: u32
+    /// Versions before and after. A swap keeps the payload and version stream lengths here,
+    /// because dropping redo needs them.
+    priv old: u64
+    priv new: u64
+}
+
+@derive(Copy)
+pub struct Slot { pub box: raster.Rect, pub version: u64, pub pixelate: bool }
+
+pub struct History {
+    pub pool: store.Pool
+    priv applied: u64
+    priv group: u32
+    priv next_object: u32
+    priv picture: raster.Rect
+    priv scale: f64
+}
+
+pub fn History.new(move pool: store.Pool, width: u64, height: u64, scale: f64) -> History {
+    assert width <= 16_384u64
+    assert height <= 16_384u64
+    assert scale > 0.0
+    History {
+        pool: move pool,
+        applied: 0u64,
+        group: 0u32,
+        next_object: 1u32,
+        picture: raster.Rect {
+            left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),
+        },
+        scale: scale,
+    }
+}
+
+pub fn History.scale(h: History) -> f64 { h.scale }
+pub fn History.slots(h: History) -> u64 { h.pool.length(STREAM_SLOTS) / SLOT_SIZE }
+priv fn History.commands(h: History) -> u64 { h.pool.length(STREAM_COMMANDS) / COMMAND_SIZE }
+pub fn History.can_undo(h: History) -> bool { h.applied > 0u64 }
+pub fn History.can_redo(h: History) -> bool { h.applied < h.commands() }
+
+/// Edits made after this belong to one undo step, until the next call.
+pub fn History.new_step(mut h: History) {
+    assert h.applied <= h.commands()
+    assert h.group < 0xFFFF_FFFFu32
+    h.group += 1u32
+}
+
+pub fn History.slot(mut h: History, index: u64) -> Slot
+    needs { store.Disk } fails { store.Error } {
+    assert index < NONE / SLOT_SIZE
+    assert index < h.slots()
+    let bytes: [u8; 32] = [0u8; 32]
+    h.pool.read(STREAM_SLOTS, index * SLOT_SIZE, mut bytes)?
+    Slot {
+        box: raster.Rect {
+            left: get(bytes, 0u64, 2u64).to_i64(), top: get(bytes, 2u64, 2u64).to_i64(),
+            right: get(bytes, 4u64, 2u64).to_i64(), bottom: get(bytes, 6u64, 2u64).to_i64(),
+        },
+        version: get(bytes, 8u64, 8u64),
+        pixelate: bytes[16u64] == 1u8,
+    }
+}
+
+priv fn encode_slot(s: Slot) -> [u8; 32] {
+    let bytes: [u8; 32] = [0u8; 32]
+    assert s.box.left >= 0i64
+    assert s.box.top >= 0i64
+    put(mut bytes, 0u64, 2u64, s.box.left.to_u64())
+    put(mut bytes, 2u64, 2u64, s.box.top.to_u64())
+    put(mut bytes, 4u64, 2u64, s.box.right.to_u64())
+    put(mut bytes, 6u64, 2u64, s.box.bottom.to_u64())
+    put(mut bytes, 8u64, 8u64, s.version)
+    bytes[16u64] = if s.pixelate { 1u8 } else { 0u8 }
+    bytes
+}
+
+/// The annotation in a slot, as it is now.
+pub fn History.mark(mut h: History, index: u64) -> Mark
+    needs { store.Disk } fails { store.Error } {
+    assert index < h.slots()
+    let slot = h.slot(index)?
+    h.version(slot.version)?
+}
+
+pub fn History.version(mut h: History, at: u64) -> Mark
+    needs { store.Disk } fails { store.Error } {
+    assert at + VERSION_SIZE <= h.pool.length(STREAM_VERSIONS)
+    assert at % VERSION_SIZE == 0u64
+    let bytes: [u8; 64] = [0u8; 64]
+    h.pool.read(STREAM_VERSIONS, at, mut bytes)?
+    decode(bytes)
+}
+
+priv fn History.slot_for(h: History, m: Mark, version: u64) -> Slot {
+    assert version % VERSION_SIZE == 0u64
+    assert version != NONE
+    Slot {
+        box: m.bounds(h.scale, h.picture),
+        version: version,
+        pixelate: m.kind is .Pixelate && !m.hidden,
+    }
+}
+
+priv fn History.command(mut h: History, index: u64) -> Command
+    needs { store.Disk } fails { store.Error } {
+    assert index < h.commands()
+    let bytes: [u8; 32] = [0u8; 32]
+    h.pool.read(STREAM_COMMANDS, index * COMMAND_SIZE, mut bytes)?
+    assert bytes[0u64] < 3u8
+    Command {
+        operation: [Operation.Add, Operation.Edit, Operation.Swap][bytes[0u64].to_u64()],
+        slot: get(bytes, 4u64, 4u64),
+        other: get(bytes, 8u64, 4u64),
+        group: get(bytes, 12u64, 4u64).to_u32(),
+        old: get(bytes, 16u64, 8u64),
+        new: get(bytes, 24u64, 8u64),
+    }
+}
+
+/// Appends a command that is already in effect.
+priv fn History.log(mut h: History, c: Command) needs { store.Disk } fails { store.Error } {
+    assert !h.can_redo()
+    let bytes: [u8; 32] = [0u8; 32]
+    bytes[0u64] = match c.operation { .Add => 0u8, .Edit => 1u8, .Swap => 2u8 }
+    put(mut bytes, 4u64, 4u64, c.slot)
+    put(mut bytes, 8u64, 4u64, c.other)
+    put(mut bytes, 12u64, 4u64, c.group.to_u64())
+    put(mut bytes, 16u64, 8u64, c.old)
+    put(mut bytes, 24u64, 8u64, c.new)
+    let at = h.pool.append(STREAM_COMMANDS, bytes)?
+    assert at == h.applied * COMMAND_SIZE
+    h.applied += 1u64
+}
+
+/// Forgets undone commands. Must run before a stroke starts to write its points.
+pub fn History.drop_redo(mut h: History) needs { store.Disk } fails { store.Error } {
+    assert h.applied <= h.commands()
+    if !h.can_redo() { return }
+    let c = h.command(h.applied)?
+    // The first undone command knows how long both streams were before it.
+    let versions = c.new
+    let payload = if c.operation is .Swap { c.old } else {
+        let bytes: [u8; 64] = [0u8; 64]
+        h.pool.read(STREAM_VERSIONS, c.new, mut bytes)?
+        payload_mark_of(bytes)
+    }
+    h.pool.truncate(STREAM_COMMANDS, h.applied * COMMAND_SIZE)
+    h.pool.truncate(STREAM_VERSIONS, versions)
+    h.pool.truncate(STREAM_PAYLOAD, payload)
+    assert !h.can_redo()
+}
+
+/// Puts a new annotation on top. `payload_mark` is the payload length before its points, so
+/// that a refused annotation leaves nothing behind.
+pub fn History.add(mut h: History, m: Mark, payload_mark: u64, mut d: Damage) -> u64
+    needs { store.Disk } fails { store.Error } {
+    assert !m.hidden
+    if h.can_redo() { h.drop_redo()? }
+    assert payload_mark <= h.pool.length(STREAM_PAYLOAD)
+    let named = m
+    named.object = h.next_object
+    let index = h.slots()
+    let versions = h.pool.length(STREAM_VERSIONS)
+    let slot = h.slot_for(named, versions)
+    try {
+        let _ = h.pool.append(STREAM_VERSIONS, named.encode(payload_mark))?
+        let _ = h.pool.append(STREAM_SLOTS, encode_slot(slot))?
+        h.log(Command {
+            operation: Operation.Add, slot: index, other: 0u64, group: h.group,
+            old: NONE, new: versions,
+        })?
+    } catch {
+        store.Error.NoSpace => {
+            h.pool.truncate(STREAM_SLOTS, index * SLOT_SIZE)
+            h.pool.truncate(STREAM_VERSIONS, versions)
+            h.pool.truncate(STREAM_PAYLOAD, payload_mark)
+            fail store.Error.NoSpace
+        }
+        store.Error.Disk => fail store.Error.Disk
+        store.Error.Corrupt => fail store.Error.Corrupt
+    }
+    h.next_object += 1u32
+    let _ = d.add(slot.box)
+    index
+}
+
+/// Replaces the annotation in a slot: move, resize, recolour, or hide.
+pub fn History.edit(mut h: History, index: u64, m: Mark, mut d: Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert index < h.slots()
+    assert m.object > 0u32
+    if h.can_redo() { h.drop_redo()? }
+    let old = h.slot(index)?
+    let versions = h.pool.length(STREAM_VERSIONS)
+    let slot = h.slot_for(m, versions)
+    try {
+        let _ = h.pool.append(STREAM_VERSIONS, m.encode(h.pool.length(STREAM_PAYLOAD)))?
+        h.log(Command {
+            operation: Operation.Edit, slot: index, other: 0u64, group: h.group,
+            old: old.version, new: versions,
+        })?
+    } catch {
+        store.Error.NoSpace => {
+            h.pool.truncate(STREAM_VERSIONS, versions)
+            fail store.Error.NoSpace
+        }
+        store.Error.Disk => fail store.Error.Disk
+        store.Error.Corrupt => fail store.Error.Corrupt
+    }
+    h.pool.write(STREAM_SLOTS, index * SLOT_SIZE, encode_slot(slot))?
+    let _ = d.add(old.box)
+    let _ = d.add(slot.box)
+}
+
+/// Hides an annotation. Hiding a counter lowers every higher number by one, as stock does.
+/// If space runs out half way, the whole step is taken back.
+pub fn History.delete(mut h: History, index: u64, mut d: Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert index < h.slots()
+    assert h.applied <= h.commands()
+    let m = h.mark(index)?
+    if m.hidden { return }
+    let applied = h.applied
+    h.new_step()
+    try {
+        let gone = m
+        gone.hidden = true
+        h.edit(index, gone, mut d)?
+        if m.number > 0u32 {
+            for i in 0u64..h.slots() {
+                let other = h.mark(i)?
+                if other.hidden || other.number <= m.number { continue }
+                other.number -= 1u32
+                h.edit(i, other, mut d)?
+            }
+        }
+    } catch {
+        store.Error.NoSpace => {
+            if h.applied > applied && h.can_undo() { h.undo(mut d)? }
+            fail store.Error.NoSpace
+        }
+        store.Error.Disk => fail store.Error.Disk
+        store.Error.Corrupt => fail store.Error.Corrupt
+    }
+}
+
+/// Exchanges the stacking places of two annotations.
+pub fn History.swap(mut h: History, a: u64, b: u64, mut d: Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert a < h.slots()
+    assert b < h.slots()
+    assert a != b
+    if h.can_redo() { h.drop_redo()? }
+    h.log(Command {
+        operation: Operation.Swap, slot: a, other: b, group: h.group,
+        old: h.pool.length(STREAM_PAYLOAD), new: h.pool.length(STREAM_VERSIONS),
+    })?
+    h.exchange(a, b, mut d)?
+}
+
+priv fn History.exchange(mut h: History, a: u64, b: u64, mut d: Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert a < h.slots()
+    assert b < h.slots()
+    let first = h.slot(a)?
+    let second = h.slot(b)?
+    h.pool.write(STREAM_SLOTS, a * SLOT_SIZE, encode_slot(second))?
+    h.pool.write(STREAM_SLOTS, b * SLOT_SIZE, encode_slot(first))?
+    let _ = d.add(first.box)
+    let _ = d.add(second.box)
+}
+
+priv fn History.place(mut h: History, index: u64, version: u64, mut d: Damage)
+    needs { store.Disk } fails { store.Error } {
+    assert index < h.slots()
+    assert version != NONE
+    let old = h.slot(index)?
+    let m = h.version(version)?
+    let slot = h.slot_for(m, version)
+    h.pool.write(STREAM_SLOTS, index * SLOT_SIZE, encode_slot(slot))?
+    let _ = d.add(old.box)
+    let _ = d.add(slot.box)
+}
+
+/// Takes back the last step. Says if there was one.
+pub fn History.undo(mut h: History, mut d: Damage) -> bool
+    needs { store.Disk } fails { store.Error } {
+    assert h.applied <= h.commands()
+    if h.applied == 0u64 { return false }
+    let group = h.command(h.applied - 1u64)?.group
+    while h.applied > 0u64 {
+        let c = h.command(h.applied - 1u64)?
+        if c.group != group { break }
+        match c.operation {
+            .Swap => h.exchange(c.slot, c.other, mut d)?,
+            .Edit => h.place(c.slot, c.old, mut d)?,
+            .Add => {
+                assert c.slot + 1u64 == h.slots()
+                let _ = d.add(h.slot(c.slot)?.box)
+                h.pool.truncate(STREAM_SLOTS, c.slot * SLOT_SIZE)
+            }
+        }
+        h.applied -= 1u64
+    }
+    true
+}
+
+pub fn History.redo(mut h: History, mut d: Damage) -> bool
+    needs { store.Disk } fails { store.Error } {
+    assert h.applied <= h.commands()
+    if !h.can_redo() { return false }
+    let group = h.command(h.applied)?.group
+    while h.can_redo() {
+        let c = h.command(h.applied)?
+        if c.group != group { break }
+        match c.operation {
+            .Swap => h.exchange(c.slot, c.other, mut d)?,
+            .Edit => h.place(c.slot, c.new, mut d)?,
+            .Add => {
+                assert c.slot == h.slots()
+                let slot = h.slot_for(h.version(c.new)?, c.new)
+                let _ = h.pool.append(STREAM_SLOTS, encode_slot(slot))?
+                let _ = d.add(slot.box)
+            }
+        }
+        h.applied += 1u64
+    }
+    true
+}

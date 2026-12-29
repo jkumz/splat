@@ -1,0 +1,173 @@
+/// Fake pixelation that hides what is under it.
+///
+/// Why fake: real pixelation can be reversed. These cells are made only from the ring of pixels
+/// just outside the box plus noise, so nothing inside the box can reach the output.
+namespace raster
+
+/// Order of the four strips in `Fringe`.
+pub const SIDE_TOP: u64 = 0u64
+pub const SIDE_BOTTOM: u64 = 1u64
+pub const SIDE_LEFT: u64 = 2u64
+pub const SIDE_RIGHT: u64 = 3u64
+const SIDES: u64 = 4u64
+/// Colour noise of stock is a tenth of the full range.
+const COLOUR_SPREAD: f64 = 25.5
+/// Standard deviation of the sum of four bytes.
+const FOUR_BYTES_SPREAD: f64 = 147.8
+
+pub struct Fringe {
+    priv pixels: Vec<u8>
+    priv side_max: u64
+    priv box: Rect
+    priv present: [bool; 4]
+}
+
+/// `side_max` is the longer side of the largest picture.
+pub fn Fringe.new(side_max: u64) -> Fringe {
+    assert side_max > 0u64
+    assert side_max <= 65_536u64
+    Fringe {
+        pixels: std.Vec.filled<u8>(side_max * SIDES * 4u64, 0u8),
+        side_max: side_max,
+        box: Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 },
+        present: [false; 4],
+    }
+}
+
+pub fn Fringe.memory_bytes(f: Fringe) -> u64 { f.pixels.len() }
+
+/// Starts a box. Sides stay absent until `take` gives them pixels.
+pub fn Fringe.begin(mut f: Fringe, box: Rect) {
+    assert !box.is_empty()
+    assert (box.right - box.left).to_u64() <= f.side_max
+    assert (box.bottom - box.top).to_u64() <= f.side_max
+    f.box = box
+    f.present = [false; 4]
+}
+
+/// Stores one RGBA pixel of a side. A side at the picture's border has no outside pixels and
+/// must be left out: using the box's own first row there, as stock does, would leak it.
+pub fn Fringe.take(mut f: Fringe, side: u64, index: u64, from: [u8]) {
+    assert side < SIDES
+    assert index < f.side_max
+    assert from.len == 4u64
+    f.present[side] = true
+    f.pixels.copy_from_slice((side * f.side_max + index) * 4u64, from, 0u64, 4u64)
+}
+
+/// Mixes a position and a sample number into 64 well-spread bits (SplitMix64's finisher).
+@overflow(wrap)
+priv fn noise_bits(x: u64, y: u64, sample: u64) -> u64 {
+    assert x < 65_536u64
+    assert y < 65_536u64
+    assert sample < 65_536u64
+    let z = (x << 40u64) + (y << 16u64) + sample + 0x9E37_79B9_7F4A_7C15u64
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}
+
+/// A bell-shaped random number with the given spread: the sum of four random bytes.
+priv fn noise(x: u64, y: u64, sample: u64, spread: f64) -> f64 {
+    assert spread >= 0.0
+    let bits = noise_bits(x, y, sample)
+    let sum = (bits & 255u64) + ((bits >> 8u64) & 255u64) + ((bits >> 16u64) & 255u64)
+        + ((bits >> 24u64) & 255u64)
+    assert sum <= 1_020u64
+    (sum.to_f64() - 510.0) / FOUR_BYTES_SPREAD * spread
+}
+
+/// One channel of the pixel nearest to `at` on a side, or the opposite side if it is absent.
+priv fn Fringe.sample(f: Fringe, side: u64, at: f64, channel: u64) -> f64 {
+    assert channel < 3u64
+    let opposite = side ^ 1u64
+    let used = if f.present[side] { side } else { opposite }
+    assert f.present[used]
+    let length = if side < 2u64 { f.box.right - f.box.left } else { f.box.bottom - f.box.top }
+    let index = std.f64.clamp(at, 0.0, (length - 1i64).to_f64()).to_u64()
+    f.pixels[(used * f.side_max + index) * 4u64 + channel].to_f64()
+}
+
+/// The colour of one cell, `h` and `v` being its position from 0 to 1.
+priv fn Fringe.cell(f: Fringe, x: u64, y: u64, h: f64, v: f64, spread: f64) -> [u8; 4] {
+    assert h >= 0.0
+    assert h <= 1.0
+    assert v >= 0.0
+    assert v <= 1.0
+    let across = f.present[SIDE_LEFT] || f.present[SIDE_RIGHT]
+    let down = f.present[SIDE_TOP] || f.present[SIDE_BOTTOM]
+    let out: [u8; 4] = [128u8, 128u8, 128u8, 255u8]
+    if !across && !down { return out }
+    let wide = (f.box.right - f.box.left).to_f64()
+    let high = (f.box.bottom - f.box.top).to_f64()
+    let extra = noise(x, y, 4u64, COLOUR_SPREAD)
+    for channel in 0u64..3u64 {
+        let row = if across {
+            let a = f.sample(SIDE_LEFT, v * high + noise(x, y, 0u64, spread), channel)
+            let b = f.sample(SIDE_RIGHT, v * high + noise(x, y, 1u64, spread), channel)
+            (1.0 - h) * a + h * b
+        } else { 0.0 }
+        let column = if down {
+            let a = f.sample(SIDE_TOP, h * wide + noise(x, y, 2u64, spread), channel)
+            let b = f.sample(SIDE_BOTTOM, h * wide + noise(x, y, 3u64, spread), channel)
+            (1.0 - v) * a + v * b
+        } else { 0.0 }
+        let mixed = if across && down { (row + column) / 2.0 } else { row + column }
+        out[channel] = std.f64.clamp(mixed + extra, 0.0, 255.0).to_u8()
+    }
+    out
+}
+
+/// Paints the box's part of `area`. `width` is the tool size, `scale` the display scale.
+/// `pixels` starts at the area's first pixel.
+pub fn Fringe.paint(
+    f: Fringe, width: u32, scale: f64, area: Rect, mut pixels: [u8], stride: u64,
+) {
+    let part = f.box.meet(area)
+    if part.is_empty() { return }
+    assert scale > 0.0
+    let wide = (f.box.right - f.box.left).to_u64()
+    let high = (f.box.bottom - f.box.top).to_u64()
+    let shrink = 0.5 / (std.num.max(width, 0u32) + 1u32).to_f64() / scale
+    let columns = std.num.max((wide.to_f64() * shrink).to_u64(), 1u64)
+    let rows = std.num.max((high.to_f64() * shrink).to_u64(), 1u64)
+    let spread = (5u32 * width + 1u32).to_f64() * scale
+    let y = (part.top - f.box.top).to_u64()
+    let bottom = (part.bottom - f.box.top).to_u64()
+    while y < bottom {
+        let row = y * rows / high
+        // The first pixel of the next cell, rounded up.
+        let y_end = std.num.min(((row + 1u64) * high + rows - 1u64) / rows, bottom)
+        let x = (part.left - f.box.left).to_u64()
+        let right = (part.right - f.box.left).to_u64()
+        while x < right {
+            let column = x * columns / wide
+            let x_end = std.num.min(((column + 1u64) * wide + columns - 1u64) / columns, right)
+            assert x_end > x
+            assert y_end > y
+            let colour = f.cell(
+                column, row, column.to_f64() / columns.to_f64(), row.to_f64() / rows.to_f64(),
+                spread,
+            )
+            let left = (f.box.left - area.left + x.to_i64()).to_u64()
+            for line in y..y_end {
+                let start = (f.box.top - area.top + line.to_i64()).to_u64() * stride
+                let at = start + left * 4u64
+                fill_row(mut pixels[at..at + (x_end - x) * 4u64], colour)
+            }
+            x = x_end
+        }
+        y = y_end
+    }
+}
+
+priv fn fill_row(mut to: [u8], colour: [u8; 4]) {
+    assert to.len % 4u64 == 0u64
+    assert colour[3u64] == 255u8
+    let at: u64 = 0u64
+    let size = to.len
+    while at < size {
+        for channel in 0u64..4u64 { to[at + channel] = colour[channel] }
+        at += 4u64
+    }
+}

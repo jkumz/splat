@@ -1,0 +1,243 @@
+/// Freehand strokes: written point by point, stored in chunks, drawn chunk by chunk.
+namespace core
+
+pub const CHUNK_SIZE: u64 = 4_096u64
+/// Box (8), count (2), the point before the first (4), reserved (2).
+const CHUNK_HEADER: u64 = 16u64
+const POINT_SIZE: u64 = 4u64
+const CHUNK_POINTS: u64 = (CHUNK_SIZE - CHUNK_HEADER) / POINT_SIZE
+/// Points past this would pass 32,767 layers in one pixel, the most the coverage buffer holds.
+const CHUNKS_PER_PAINT: u32 = 16u32
+
+/// Stroke points are stored as signed 16-bit half pixels: 16,383 pixels to either side.
+@derive(Copy, Eq)
+pub struct HalfPoint { pub x: i32, pub y: i32 }
+
+/// Collects one stroke. Finished chunks go to the payload stream at once, so a stroke has no
+/// length limit, and running out of disk loses at most the last chunk.
+pub struct StrokeWriter {
+    priv chunk: Vec<u8>
+    priv count: u64
+    priv chunks: u32
+    priv start: u64
+    priv box: HalfBox
+    priv last: HalfPoint
+    priv before: HalfPoint
+    priv open: bool
+}
+
+pub fn StrokeWriter.new() -> StrokeWriter {
+    assert CHUNK_POINTS > 2u64
+    assert CHUNK_POINTS * 2u64 * CHUNKS_PER_PAINT.to_u64() < 32_768u64
+    let zero = HalfPoint { x: 0i32, y: 0i32 }
+    StrokeWriter {
+        chunk: std.Vec.filled<u8>(CHUNK_SIZE, 0u8),
+        count: 0u64,
+        chunks: 0u32,
+        start: 0u64,
+        box: HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+        last: zero,
+        before: zero,
+        open: false,
+    }
+}
+
+priv fn clamp_half(value: i32) -> i32 {
+    std.num.min(std.num.max(value, -32_768i32), 32_767i32)
+}
+
+priv fn grow(box: HalfBox, p: HalfPoint) -> HalfBox {
+    assert box.left <= box.right
+    assert box.top <= box.bottom
+    HalfBox {
+        left: std.num.min(box.left, p.x),
+        top: std.num.min(box.top, p.y),
+        right: std.num.max(box.right, p.x),
+        bottom: std.num.max(box.bottom, p.y),
+    }
+}
+
+/// Starts a stroke whose chunks begin at `start` in the payload stream.
+pub fn StrokeWriter.begin(mut w: StrokeWriter, start: u64, at: HalfPoint) {
+    assert w.chunk.len() == CHUNK_SIZE
+    assert start < NONE - CHUNK_SIZE
+    let first = HalfPoint { x: clamp_half(at.x), y: clamp_half(at.y) }
+    w.start = start
+    w.chunks = 0u32
+    w.count = 0u64
+    w.before = first
+    w.last = first
+    w.box = HalfBox { left: first.x, top: first.y, right: first.x, bottom: first.y }
+    w.open = true
+    w.push(first)
+}
+
+priv fn StrokeWriter.push(mut w: StrokeWriter, p: HalfPoint) {
+    assert w.open
+    assert w.count < CHUNK_POINTS
+    put_point(mut w.chunk.slice_mut(0u64, CHUNK_SIZE), CHUNK_HEADER + w.count * POINT_SIZE, p)
+    w.count += 1u64
+}
+
+/// Adds a point. Repeated points are dropped, so every stored piece has a direction.
+pub fn StrokeWriter.point(mut w: StrokeWriter, mut pool: store.Pool, at: HalfPoint)
+    needs { store.Disk } fails { store.Error } {
+    assert w.count > 0u64
+    assert w.open
+    let p = HalfPoint { x: clamp_half(at.x), y: clamp_half(at.y) }
+    if p == w.last { return }
+    if w.count == CHUNK_POINTS {
+        w.flush(mut pool)?
+        // The next chunk repeats the last point and remembers the one before it.
+        w.push(w.last)
+    }
+    w.push(p)
+    w.box = grow(w.box, p)
+    w.before = w.last
+    w.last = p
+}
+
+priv fn StrokeWriter.flush(mut w: StrokeWriter, mut pool: store.Pool)
+    needs { store.Disk } fails { store.Error } {
+    assert w.count > 0u64
+    let first = get_point(w.chunk.view_of(), CHUNK_HEADER)
+    let box = HalfBox { left: first.x, top: first.y, right: first.x, bottom: first.y }
+    for i in 1u64..w.count {
+        box = grow(box, get_point(w.chunk.view_of(), CHUNK_HEADER + i * POINT_SIZE))
+    }
+    let chunk = w.chunk.slice_mut(0u64, CHUNK_SIZE)
+    put_point(mut chunk, 0u64, HalfPoint { x: box.left, y: box.top })
+    put_point(mut chunk, 4u64, HalfPoint { x: box.right, y: box.bottom })
+    put(mut chunk, 8u64, 2u64, w.count)
+    let at = pool.append(STREAM_PAYLOAD, w.chunk.view_of())?
+    assert at == w.start + w.chunks.to_u64() * CHUNK_SIZE
+    w.chunks += 1u32
+    w.count = 0u64
+    // For the next chunk's header.
+    put_point(mut w.chunk.slice_mut(0u64, CHUNK_SIZE), 10u64, w.before)
+}
+
+/// Stores the last chunk and returns the finished annotation.
+pub fn StrokeWriter.finish(
+    mut w: StrokeWriter, mut pool: store.Pool, width: u32, colour: raster.Colour,
+) -> Mark needs { store.Disk } fails { store.Error } {
+    assert width <= raster.WIDTH_MAX
+    assert w.open
+    w.flush(mut pool)?
+    w.open = false
+    Mark {
+        kind: Kind.Stroke, hidden: false, width: width, colour: colour, object: 0u32,
+        ax: w.box.left, ay: w.box.top, bx: w.box.right, by: w.box.bottom,
+        payload_at: w.start, chunks: w.chunks, number: 0u32, source: w.box,
+    }
+}
+
+priv fn put_point(mut to: [u8], at: u64, p: HalfPoint) {
+    assert p.x >= -32_768i32 && p.x <= 32_767i32
+    assert p.y >= -32_768i32 && p.y <= 32_767i32
+    put(mut to, at, 2u64, (p.x + 32_768i32).to_u64())
+    put(mut to, at + 2u64, 2u64, (p.y + 32_768i32).to_u64())
+}
+
+priv fn get_point(from: [u8], at: u64) -> HalfPoint {
+    assert at + POINT_SIZE <= from.len
+    assert at + POINT_SIZE <= CHUNK_SIZE
+    HalfPoint {
+        x: get(from, at, 2u64).to_i32() - 32_768i32,
+        y: get(from, at + 2u64, 2u64).to_i32() - 32_768i32,
+    }
+}
+
+/// Maps stored points into the box the user moved or stretched the stroke to.
+@derive(Copy)
+priv struct Fit { x: f64, y: f64, scale_x: f64, scale_y: f64 }
+
+priv fn fit_axis(from: i32, to: i32, new_from: i32, new_to: i32) -> f64 {
+    assert to >= from
+    assert new_to >= new_from
+    if to == from { return 1.0 }
+    // Never flatten to nothing: pieces without a direction could not be joined.
+    std.num.max(new_to - new_from, 1i32).to_f64() / (to - from).to_f64()
+}
+
+priv fn fit_of(m: Mark) -> Fit {
+    assert m.source.left <= m.source.right
+    assert m.source.top <= m.source.bottom
+    let sx = fit_axis(m.source.left, m.source.right, m.ax, m.bx)
+    let sy = fit_axis(m.source.top, m.source.bottom, m.ay, m.by)
+    Fit {
+        x: m.ax.to_f64() - m.source.left.to_f64() * sx,
+        y: m.ay.to_f64() - m.source.top.to_f64() * sy,
+        scale_x: sx,
+        scale_y: sy,
+    }
+}
+
+priv fn Fit.apply(f: Fit, p: HalfPoint) -> raster.Point {
+    assert f.scale_x > 0.0
+    assert f.scale_y > 0.0
+    raster.Point {
+        x: (p.x.to_f64() * f.scale_x + f.x) / 2.0,
+        y: (p.y.to_f64() * f.scale_y + f.y) / 2.0,
+    }
+}
+
+/// Paints the stroke's part of `area`. `chunk` is a scratch buffer of `CHUNK_SIZE` bytes.
+pub fn draw_stroke(
+    m: Mark, scale: f64, mut pool: store.Pool, mut chunk: Vec<u8>, mut tile: raster.Tile,
+    area: raster.Rect, mut pixels: [u8], stride: u64,
+) needs { store.Disk } fails { store.Error } {
+    assert m.kind is .Stroke
+    assert m.chunks > 0u32
+    let fit = fit_of(m)
+    let width = stroke_width(m, scale)
+    tile.begin(area)
+    for index in 0u32..m.chunks {
+        let at = m.payload_at + index.to_u64() * CHUNK_SIZE
+        // The header alone says if this chunk can touch the area.
+        pool.read(STREAM_PAYLOAD, at, mut chunk.slice_mut(0u64, CHUNK_HEADER))?
+        let last = index + 1u32 == m.chunks
+        if chunk_reaches(chunk.view_of(), fit, width, area) {
+            let count = get(chunk.view_of(), 8u64, 2u64)
+            assert count > 0u64
+            assert count <= CHUNK_POINTS
+            let end = CHUNK_HEADER + count * POINT_SIZE
+            pool.read(
+                STREAM_PAYLOAD, at + CHUNK_HEADER, mut chunk.slice_mut(CHUNK_HEADER, end),
+            )?
+            draw_chunk(chunk.view_of(), count, fit, width, index == 0u32, last, mut tile)
+        }
+        if last || (index + 1u32) % CHUNKS_PER_PAINT == 0u32 {
+            tile.paint(m.colour, raster.Blend.Over, mut pixels, stride)
+        }
+    }
+}
+
+priv fn chunk_reaches(chunk: [u8], fit: Fit, width: f64, area: raster.Rect) -> bool {
+    let from = fit.apply(get_point(chunk, 0u64))
+    let to = fit.apply(get_point(chunk, 4u64))
+    let far = width * 0.7072 + 1.0
+    assert from.x <= to.x
+    assert from.y <= to.y
+    from.x - far < area.right.to_f64() && to.x + far > area.left.to_f64()
+        && from.y - far < area.bottom.to_f64() && to.y + far > area.top.to_f64()
+}
+
+priv fn draw_chunk(
+    chunk: [u8], count: u64, fit: Fit, width: f64, first: bool, last: bool,
+    mut tile: raster.Tile,
+) {
+    assert count > 0u64
+    assert count <= CHUNK_POINTS
+    assert first || count > 1u64
+    let pen = raster.Pen.new(width)
+    let start = fit.apply(get_point(chunk, CHUNK_HEADER))
+    if first { pen.to(mut tile, start) } else {
+        pen.resume(fit.apply(get_point(chunk, 10u64)), start)
+    }
+    for i in 1u64..count {
+        pen.to(mut tile, fit.apply(get_point(chunk, CHUNK_HEADER + i * POINT_SIZE)))
+    }
+    if first { pen.cap_start(mut tile) }
+    if last { pen.cap_end(mut tile) }
+}

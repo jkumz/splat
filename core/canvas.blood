@@ -1,0 +1,295 @@
+/// The edited picture: the original stays as it is, and changed parts live in 512 pixel tiles.
+///
+/// Repainting starts from the original and goes through the slots in order, but only over damaged
+/// cells. It runs in slices, so input never waits for it.
+namespace core
+
+const TILE: u64 = raster.TILE_SIZE
+const TILE_STRIDE: u64 = TILE * 4u64
+const TILE_BYTES: u64 = TILE * TILE_STRIDE
+const TILE_ABSENT: u32 = 0xFFFF_FFFFu32
+
+pub struct Canvas {
+    /// Room for every tile is reserved at start, but a tile enters only when something is drawn
+    /// there. Untouched room costs no memory.
+    priv drawn: Vec<u8>
+    /// Where each tile sits in `drawn`, counted in tiles, or `TILE_ABSENT`.
+    priv places: Vec<u32>
+    /// Per cell: the picture shows the drawn copy instead of the original.
+    priv copied: Vec<u8>
+    pub damage: Damage
+    priv tile: raster.Tile
+    priv fringe: raster.Fringe
+    priv chunk: Vec<u8>
+    priv width: u64
+    priv height: u64
+    /// The slot to paint next, or `NONE` when the picture is finished.
+    priv next: u64
+}
+
+pub fn Canvas.new(width: u64, height: u64) -> Canvas {
+    assert width > 0u64
+    assert width <= 16_384u64
+    assert height > 0u64
+    assert height <= 16_384u64
+    let tiles = ((width + TILE - 1u64) / TILE) * ((height + TILE - 1u64) / TILE)
+    let damage = Damage.new(width, height)
+    let cells = damage.memory_bytes()
+    Canvas {
+        drawn: std.Vec.with_capacity<u8>(tiles * TILE_BYTES),
+        places: std.Vec.filled<u32>(tiles, TILE_ABSENT),
+        copied: std.Vec.filled<u8>(cells, 0u8),
+        damage: move damage,
+        tile: raster.Tile.new(),
+        fringe: raster.Fringe.new(std.num.max(width, height)),
+        chunk: std.Vec.filled<u8>(CHUNK_SIZE, 0u8),
+        width: width,
+        height: height,
+        next: NONE,
+    }
+}
+
+/// Bytes in use, counting only tiles that were drawn on.
+pub fn Canvas.memory_bytes(c: Canvas) -> u64 {
+    assert c.drawn.len() % TILE_BYTES == 0u64
+    assert c.copied.len() == c.damage.memory_bytes()
+    c.drawn.len() + c.places.len() * 4u64 + c.copied.len() + c.damage.memory_bytes()
+        + c.tile.memory_bytes()
+        + c.fringe.memory_bytes() + c.chunk.len()
+}
+
+/// Export and copying are only allowed when this is true.
+pub fn Canvas.is_finished(c: Canvas) -> bool { c.next == NONE && c.damage.is_empty() }
+
+priv fn Canvas.columns(c: Canvas) -> u64 { (c.width + CELL - 1u64) / CELL }
+
+priv fn Canvas.tile_number(c: Canvas, x: u64, y: u64) -> u64 {
+    assert x < c.width
+    assert y < c.height
+    y / TILE * ((c.width + TILE - 1u64) / TILE) + x / TILE
+}
+
+/// Where a pixel sits in `drawn`. Its tile must be there already.
+priv fn Canvas.offset(c: Canvas, x: u64, y: u64) -> u64 {
+    assert y % TILE * TILE_STRIDE < TILE_BYTES
+    let place = c.places[c.tile_number(x, y)]
+    assert place != TILE_ABSENT
+    place.to_u64() * TILE_BYTES + y % TILE * TILE_STRIDE + x % TILE * 4u64
+}
+
+/// Gives a tile its place on first use, inside the room reserved at start.
+priv fn Canvas.add_tile(mut c: Canvas, number: u64) {
+    if c.places[number] != TILE_ABSENT { return }
+    let used = c.drawn.len()
+    assert used % TILE_BYTES == 0u64
+    assert used + TILE_BYTES <= c.drawn.cap()
+    c.places[number] = (used / TILE_BYTES).to_u32()
+    c.drawn.resize_u8(used + TILE_BYTES, 0u8)
+}
+
+/// Starts or restarts painting after edits added to `damage`.
+pub fn Canvas.begin(mut c: Canvas, mut h: History, original: [u8])
+    needs { store.Disk } fails { store.Error } {
+    assert h.scale() > 0.0
+    assert original.len == c.width * c.height * 4u64
+    if c.damage.is_empty() { return }
+    c.next = 0u64
+    c.grow_over_pixelates(mut h)?
+    for row in 0u64..(c.height + CELL - 1u64) / CELL {
+        for column in 0u64..c.columns() {
+            if c.damage.has(column, row) { c.restore_cell(column, row, original) }
+        }
+    }
+}
+
+/// A pixelate reads the ring around it, and that ring must be as it was when the pixelate was
+/// drawn. So damage that touches one spreads over its whole box and ring. Each pass that changes
+/// anything marks at least one more cell, which bounds the number of passes.
+priv fn Canvas.grow_over_pixelates(mut c: Canvas, mut h: History)
+    needs { store.Disk } fails { store.Error } {
+    assert !c.damage.is_empty()
+    let limit = c.copied.len() + 1u64
+    for _ in 0u64..limit {
+        let changed = false
+        for i in 0u64..h.slots() {
+            let slot = h.slot(i)?
+            if !slot.pixelate || slot.box.is_empty() { continue }
+            let reach = ring_of(slot.box)
+            if c.damage.touches(reach) && c.damage.add(reach) { changed = true }
+        }
+        if !changed { return }
+    }
+    assert false
+}
+
+priv fn ring_of(box: raster.Rect) -> raster.Rect {
+    assert !box.is_empty()
+    assert box.left >= 0i64
+    raster.Rect {
+        left: box.left - 1i64, top: box.top - 1i64,
+        right: box.right + 1i64, bottom: box.bottom + 1i64,
+    }
+}
+
+priv fn Canvas.restore_cell(mut c: Canvas, column: u64, row: u64, original: [u8]) {
+    let left = column * CELL
+    let right = std.num.min(left + CELL, c.width)
+    let bottom = std.num.min((row + 1u64) * CELL, c.height)
+    assert left < right
+    assert row * CELL < bottom
+    c.add_tile(c.tile_number(left, row * CELL))
+    for y in row * CELL..bottom {
+        let from = (y * c.width + left) * 4u64
+        let to = c.offset(left, y)
+        c.drawn.copy_from_slice(to, original, from, (right - left) * 4u64)
+    }
+    c.copied[row * c.columns() + column] = 1u8
+}
+
+/// Paints until about `budget` pixels are done, then returns. Says if the picture is finished.
+pub fn Canvas.work(mut c: Canvas, mut h: History, budget: u64) -> bool
+    needs { store.Disk } fails { store.Error } {
+    assert c.next <= h.slots() || c.next == NONE
+    assert budget > 0u64
+    if c.next == NONE { return c.damage.is_empty() }
+    let spent: u64 = 0u64
+    let count = h.slots()
+    while c.next < count {
+        if spent >= budget { return false }
+        let slot = h.slot(c.next)?
+        // One even for a skipped slot, so that a long list cannot hide in one slice.
+        spent += 1u64
+        if c.damage.touches(slot.box) {
+            let mark = h.version(slot.version)?
+            c.paint(mut h, mark, slot.box)?
+            let box = slot.box
+            spent += ((box.right - box.left) * (box.bottom - box.top)).to_u64()
+        }
+        c.next += 1u64
+    }
+    c.next = NONE
+    c.damage.clear()
+    true
+}
+
+/// Paints one annotation over every damaged part of its box, tile by tile.
+priv fn Canvas.paint(mut c: Canvas, mut h: History, m: Mark, box: raster.Rect)
+    needs { store.Disk } fails { store.Error } {
+    assert !m.hidden
+    assert !box.is_empty()
+    if m.kind is .Pixelate { c.load_fringe(box) }
+    let size = TILE.to_i64()
+    for tile_y in box.top / size..(box.bottom - 1i64) / size + 1i64 {
+        for tile_x in box.left / size..(box.right - 1i64) / size + 1i64 {
+            let part = raster.Rect {
+                left: tile_x * size, top: tile_y * size,
+                right: (tile_x + 1i64) * size, bottom: (tile_y + 1i64) * size,
+            }.meet(box)
+            c.paint_part(mut h, m, part)?
+        }
+    }
+}
+
+/// Splits a tile's part into the fewest simple rectangles: all of it when every cell is damaged,
+/// otherwise runs of damaged cells in each row of cells.
+priv fn Canvas.paint_part(mut c: Canvas, mut h: History, m: Mark, part: raster.Rect)
+    needs { store.Disk } fails { store.Error } {
+    assert !part.is_empty()
+    assert !c.damage.is_empty()
+    let cells = c.damage.span(part)
+    let hit: i64 = 0i64
+    for row in cells.top..cells.bottom {
+        for column in cells.left..cells.right {
+            if c.damage.has(column.to_u64(), row.to_u64()) { hit += 1i64 }
+        }
+    }
+    if hit == 0i64 { return }
+    if hit == (cells.right - cells.left) * (cells.bottom - cells.top) {
+        c.paint_rect(mut h, m, part)?
+        return
+    }
+    let cell = CELL.to_i64()
+    for row in cells.top..cells.bottom {
+        let column = cells.left
+        while column < cells.right {
+            let start = column
+            while column < cells.right && c.damage.has(column.to_u64(), row.to_u64()) {
+                column += 1i64
+            }
+            if column == start {
+                column += 1i64
+                continue
+            }
+            c.paint_rect(mut h, m, raster.Rect {
+                left: start * cell, top: row * cell,
+                right: column * cell, bottom: (row + 1i64) * cell,
+            }.meet(part))?
+        }
+    }
+}
+
+priv fn Canvas.paint_rect(mut c: Canvas, mut h: History, m: Mark, area: raster.Rect)
+    needs { store.Disk } fails { store.Error } {
+    assert !m.hidden
+    assert !area.is_empty()
+    let at = c.offset(area.left.to_u64(), area.top.to_u64())
+    let end = (at / TILE_BYTES + 1u64) * TILE_BYTES
+    let pixels = c.drawn.slice_mut(at, end)
+    match m.kind {
+        .Shape(kind) => {
+            m.shape(kind, h.scale()).draw(mut c.tile, area, mut pixels, TILE_STRIDE)
+        }
+        .Pixelate => c.fringe.paint(m.width, h.scale(), area, mut pixels, TILE_STRIDE),
+        .Stroke => {
+            draw_stroke(
+                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, TILE_STRIDE,
+            )?
+        }
+    }
+}
+
+/// Reads the ring of pixels just outside the box, leaving out sides beyond the picture.
+priv fn Canvas.load_fringe(mut c: Canvas, box: raster.Rect) {
+    c.fringe.begin(box)
+    let left = box.left.to_u64()
+    let top = box.top.to_u64()
+    let right = box.right.to_u64()
+    let bottom = box.bottom.to_u64()
+    assert right <= c.width
+    assert bottom <= c.height
+    for x in left..right {
+        if top > 0u64 { c.take(raster.SIDE_TOP, x - left, x, top - 1u64) }
+        if bottom < c.height { c.take(raster.SIDE_BOTTOM, x - left, x, bottom) }
+    }
+    for y in top..bottom {
+        if left > 0u64 { c.take(raster.SIDE_LEFT, y - top, left - 1u64, y) }
+        if right < c.width { c.take(raster.SIDE_RIGHT, y - top, right, y) }
+    }
+}
+
+priv fn Canvas.take(mut c: Canvas, side: u64, index: u64, x: u64, y: u64) {
+    assert x < c.width
+    assert y < c.height
+    let at = c.offset(x, y)
+    c.fringe.take(side, index, c.drawn[at..at + 4u64])
+}
+
+/// Copies row `y` of the finished picture into `row`.
+pub fn Canvas.read_row(c: Canvas, original: [u8], y: u64, mut row: [u8]) {
+    assert c.is_finished()
+    assert y < c.height
+    assert row.len == c.width * 4u64
+    let x: u64 = 0u64
+    while x < c.width {
+        let end = std.num.min(x + CELL, c.width)
+        let from = (y * c.width + x) * 4u64
+        let size = (end - x) * 4u64
+        let source = if c.copied[y / CELL * c.columns() + x / CELL] != 0u8 {
+            let at = c.offset(x, y)
+            c.drawn[at..at + size]
+        } else { original[from..from + size] }
+        let copied = std.slice.copy_bytes(mut row[x * 4u64..x * 4u64 + size], source)
+        assert copied == size
+        x = end
+    }
+}

@@ -1,0 +1,6 @@
+/// Checks the source against the measurable TigerStyle rules.
+Package {
+    name: "style"
+    entry: "style.main"
+    ffi: Ffi {}
+}

@@ -1,6 +1,6 @@
 """Checks shapes three ways: against point sampling, against Qt, and between tilings.
 
-Usage: python3 -I raster_oracle.py RASTER_CHECK WORKDIR
+Usage: python3.12 raster_oracle.py RASTER_CHECK WORKDIR REPLAY
 The sampler knows each shape only as an inside test, so it shares no code with the rasteriser.
 """
 import math
@@ -13,7 +13,7 @@ import numpy as np
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, Qt
-from PyQt5.QtGui import QBrush, QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QBrush, QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
 PROGRAM, WORK = sys.argv[1], Path(sys.argv[2])
 WORK.mkdir(parents=True, exist_ok=True)
@@ -204,6 +204,39 @@ compare("outline", "outline 6 220 30 40 255 50 60 500 300", outline, 2, 1)
 compare("ellipse", "ellipse 4 220 30 40 255 50 60 500 300", ellipse, 56, 8)  # Qt is the inexact one: ours is within 5 of sampling
 compare("box", "box 10 220 30 40 255 50 60 500 300", box, 32, 1)
 compare("marker", "marker 10 220 30 40 255 20 30 600 400", marker, 3, 1)
+
+# Long freehand strokes go through the edit program, which stores them in chunks of 1,020 points.
+def freehand(width, count, turn):
+    points, x, y, angle = [], 600.0, 500.0, 0.0
+    for i in range(count):
+        points.append((round(x), round(y)))
+        angle += turn * math.sin(i / 40)
+        x, y = x + 6 * math.cos(angle), y + 6 * math.sin(angle)
+        if not 40 < x < 1360 or not 40 < y < 960:
+            angle += math.pi / 2
+            x, y = min(max(x, 40), 1360), min(max(y, 40), 960)
+    script = f"stroke {width} 220 30 40 255 " + " ".join(f"{a} {b}" for a, b in points)
+    (WORK / "pen").write_text(script + "\n")
+    (WORK / "in").write_bytes(np.full((500, 700, 4), 255, np.uint8).tobytes())
+    done = subprocess.run([sys.argv[3], WORK / "pen", WORK / "in", "700", "500", WORK / "out.raw", WORK, "256", "16"],
+                          capture_output=True, text=True, check=False)
+    if done.returncode:
+        sys.exit(done.stderr)
+    ours = np.fromfile(WORK / "out.raw", np.uint8).reshape(500, 700, 4)[..., :3].astype(int)
+
+    def paint(p):
+        p.setPen(pen(width))
+        p.drawPolyline(QPolygonF([QPointF(a / 2, b / 2) for a, b in points]))
+    stock = qt(paint)
+    gap = abs(ours - stock).max(-1)
+    painted = (stock != 255).any(-1).sum()
+    report(f"stock freehand width {width}, {count} points", int(gap.max()), 16,
+           f", pixels over 24: {(gap > 24).sum()} of {painted}, mean {gap.sum() / painted:.2f}")
+
+
+freehand(4, 900, 0.1)
+freehand(6, 3000, 0.05)
+freehand(12, 5000, 0.08)
 
 # --- 3. tilings, reversed and huge shapes ------------------------------------------------------
 rng = np.random.default_rng(3)

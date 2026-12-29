@@ -1,0 +1,83 @@
+/// Which 64 x 64 pixel cells must be painted again.
+namespace core
+
+pub const CELL: u64 = 64u64
+
+pub struct Damage {
+    priv cells: Vec<u8>
+    priv columns: u64
+    priv rows: u64
+    priv marked: u64
+}
+
+pub fn Damage.new(width: u64, height: u64) -> Damage {
+    assert width > 0u64
+    assert height > 0u64
+    let columns = (width + CELL - 1u64) / CELL
+    let rows = (height + CELL - 1u64) / CELL
+    Damage {
+        cells: std.Vec.filled<u8>(columns * rows, 0u8), columns: columns, rows: rows, marked: 0u64,
+    }
+}
+
+pub fn Damage.is_empty(d: Damage) -> bool { d.marked == 0u64 }
+pub fn Damage.count(d: Damage) -> u64 { d.marked }
+pub fn Damage.memory_bytes(d: Damage) -> u64 { d.cells.len() }
+
+pub fn Damage.has(d: Damage, column: u64, row: u64) -> bool {
+    assert column < d.columns
+    assert row < d.rows
+    d.cells[row * d.columns + column] != 0u8
+}
+
+pub fn Damage.clear(mut d: Damage) {
+    assert d.cells.len() == d.columns * d.rows
+    assert d.marked <= d.cells.len()
+    std.slice.fill(mut d.cells.slice_mut(0u64, d.cells.len()), 0u8)
+    d.marked = 0u64
+}
+
+/// The cells a rectangle touches, as a rectangle of cell numbers.
+pub fn Damage.span(d: Damage, r: raster.Rect) -> raster.Rect {
+    assert r.left <= r.right
+    assert r.top <= r.bottom
+    let cell = CELL.to_i64()
+    raster.Rect {
+        left: r.left >> 6i64, top: r.top >> 6i64,
+        right: (r.right + cell - 1i64) >> 6i64, bottom: (r.bottom + cell - 1i64) >> 6i64,
+    }.meet(raster.Rect {
+        left: 0i64, top: 0i64, right: d.columns.to_i64(), bottom: d.rows.to_i64(),
+    })
+}
+
+/// Marks every cell the rectangle touches. Says if any was new.
+pub fn Damage.add(mut d: Damage, r: raster.Rect) -> bool {
+    assert CELL == 64u64
+    if r.is_empty() { return false }
+    let cells = d.span(r)
+    let before = d.marked
+    for row in cells.top..cells.bottom {
+        for column in cells.left..cells.right {
+            let at = row.to_u64() * d.columns + column.to_u64()
+            if d.cells[at] == 0u8 {
+                d.cells[at] = 1u8
+                d.marked += 1u64
+            }
+        }
+    }
+    assert d.marked <= d.cells.len()
+    d.marked != before
+}
+
+pub fn Damage.touches(d: Damage, r: raster.Rect) -> bool {
+    assert d.cells.len() == d.columns * d.rows
+    assert d.marked <= d.cells.len()
+    if r.is_empty() || d.marked == 0u64 { return false }
+    let cells = d.span(r)
+    for row in cells.top..cells.bottom {
+        for column in cells.left..cells.right {
+            if d.cells[row.to_u64() * d.columns + column.to_u64()] != 0u8 { return true }
+        }
+    }
+    false
+}

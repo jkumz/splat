@@ -64,6 +64,7 @@ pub layer store.Disk.File(fd: i32): store.Disk needs { std.os.Libc, std.os.FdAtS
 
 /// A full disk or a full quota. Blood names no quota error, so both systems' numbers are here.
 priv fn is_full(code: i32) -> bool {
+    assert code > 0i32
     assert code != 0i32
     let quota = if std.os.target() is .Linux { 122i32 } else { 69i32 }
     code == std.os.ENOSPC || code == quota
@@ -73,6 +74,7 @@ priv fn is_full(code: i32) -> bool {
 /// crash can leave at most an empty file.
 pub fn open_scratch(directory: str) -> std.os.Fd
     needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    assert directory.len() < 4_096u64
     assert directory.len() > 0u64
     let name = "${directory}/.scratch-"
     let random = std.sys.Random.bytes(16u64)?
@@ -109,6 +111,7 @@ pub fn Sealer.new(key: [u8]) -> Sealer {
 
 /// Forgets the key. Every page on the disk becomes unreadable.
 pub fn Sealer.forget(mut s: Sealer) {
+    assert s.sealed.len() == STORED_SIZE
     s.key.wipe()
     assert s.key.is_wiped()
 }
@@ -154,6 +157,7 @@ pub fn Sealer.read(mut s: Sealer, number: u64, mut page: [u8])
 }
 
 priv fn store_le64(mut to: [u8], value: u64) {
+    assert value > 0u64
     assert to.len == 8u64
     for i in 0u64..8u64 { to[i] = ((value >> (8u64 * i)) & 255u64).to_u8() }
 }

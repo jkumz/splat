@@ -1,0 +1,102 @@
+namespace style
+
+const LINE_MAX: u64 = 100u64
+const FUNCTION_LINES_MAX: u64 = 70u64
+/// Getters this short have nothing to assert, so they do not count towards the average.
+const SHORT_LINES_MAX: u64 = 4u64
+const ASSERTS_PER_FUNCTION: u64 = 2u64
+const FILE_SIZE_MAX: u64 = 1u64 << 20u64
+
+priv struct Totals { functions: u64, asserts: u64, problems: u64 }
+
+priv fn starts_function(line: [u8]) -> bool {
+    assert LINE_MAX > 0u64
+    if line.len == 0u64 || line[0u64] == 32u8 { return false }
+    let after = if has_prefix(line, "pub ") { 4u64 } else if has_prefix(line, "priv ") { 5u64 }
+        else { 0u64 }
+    assert after <= line.len
+    has_prefix(line[after..line.len], "fn ")
+}
+
+priv fn has_prefix(line: [u8], prefix: str) -> bool {
+    assert prefix.len() > 0u64
+    if line.len < prefix.len() { return false }
+    for i in 0u64..prefix.len() { if line[i] != prefix.byte(i) { return false } }
+    true
+}
+
+priv fn count_asserts(line: [u8]) -> u64 {
+    let word = "assert "
+    let count: u64 = 0u64
+    for at in 0u64..line.len { if has_prefix(line[at..line.len], word) { count += 1u64 } }
+    assert count <= line.len
+    assert count * word.len() <= line.len
+    count
+}
+
+/// Characters, not bytes: continuation bytes of UTF-8 do not count.
+priv fn width_of(line: [u8]) -> u64 {
+    let width: u64 = 0u64
+    for i in 0u64..line.len { if (line[i] & 192u8) != 128u8 { width += 1u64 } }
+    assert width <= line.len
+    assert line.len == 0u64 || width > 0u64 || line[0u64] > 127u8
+    width
+}
+
+priv fn check_file(path: str, text: [u8], mut totals: Totals) needs { std.sys.Stdio } {
+    assert path.len() > 0u64
+    let before = totals.problems
+    let at: u64 = 0u64
+    let number: u64 = 0u64
+    let start: u64 = 0u64
+    let asserts: u64 = 0u64
+    while at < text.len {
+        let end = std.bytes.find_byte(text, at, text.len, 10u8)
+        let line = text[at..end]
+        number += 1u64
+        if width_of(line) > LINE_MAX {
+            totals.problems += 1u64
+            std.sys.Stdio.eprintln("${path}:${number}: longer than ${LINE_MAX} columns")
+        }
+        if start == 0u64 && starts_function(line) {
+            start = number
+            asserts = 0u64
+        }
+        if start > 0u64 { asserts += count_asserts(line) }
+        // Functions end with a brace in the first column, or on their own first line.
+        let one_line = start == number && line.len > 0u64 && line[line.len - 1u64] == 125u8
+        if start > 0u64 && (one_line || (line.len > 0u64 && line[0u64] == 125u8)) {
+            let lines = number - start + 1u64
+            if lines > FUNCTION_LINES_MAX {
+                totals.problems += 1u64
+                std.sys.Stdio.eprintln("${path}:${start}: function of ${lines} lines")
+            }
+            if lines > SHORT_LINES_MAX {
+                totals.functions += 1u64
+                totals.asserts += asserts
+            }
+            start = 0u64
+        }
+        at = end + 1u64
+    }
+    assert start == 0u64
+    assert totals.problems >= before
+}
+
+/// Arguments: the source files to check.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    assert args.len() > 0u64
+    let totals = Totals { functions: 0u64, asserts: 0u64, problems: 0u64 }
+    for i in 0u64..args.len() {
+        let text = std.sys.Fs.read_regular_bounded(args[i], FILE_SIZE_MAX)?
+        check_file(args[i], text.view_of(), mut totals)
+    }
+    assert totals.functions > 0u64
+    std.sys.Stdio.eprintln(
+        "${totals.functions} functions, ${totals.asserts} assertions, ${totals.problems} problems",
+    )
+    if totals.asserts < totals.functions * ASSERTS_PER_FUNCTION { totals.problems += 1u64 }
+    if totals.problems > 0u64 { fail std.Malformed { at: totals.problems } }
+}

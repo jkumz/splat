@@ -73,12 +73,16 @@ pub fn Deflate.new() -> Deflate {
 }
 
 pub fn Deflate.memory_bytes(d: Deflate) -> u64 {
+    assert d.window.len() == WINDOW + WINDOW_SLACK
+    assert d.tokens.len() == TOKENS_MAX
     d.window.len() + (d.head.len() + d.chain.len()) * 2u64
         + (d.tokens.len() + d.literal_uses.len() + d.distance_uses.len()) * 4u64
         + d.codes.memory_bytes()
 }
 
 pub fn Deflate.reset(mut d: Deflate) {
+    assert d.head.len() == HASH_SIZE
+    assert d.literal_uses.len() == LITERALS
     // The chain needs no clearing: only entries reached from `head` are read.
     for i in 0u64..HASH_SIZE { d.head[i] = 0u16 }
     for i in 0u64..LITERALS { d.literal_uses[i] = 0u32 }
@@ -120,6 +124,8 @@ priv fn deflate(mut e: png.Encoder, last: bool) needs { png.Sink } fails { png.E
 /// Encodes one position: a match, or a literal that lets a longer match start one byte later.
 @inline
 pub fn Deflate.step(mut d: Deflate, stop: u64) {
+    assert d.at < stop
+    assert stop <= d.limit
     let left = d.limit - d.at
     if left < HASH_BYTES + 1u64 {
         d.literal()
@@ -148,6 +154,8 @@ pub fn Deflate.step(mut d: Deflate, stop: u64) {
 
 @inline
 pub fn Deflate.literal(mut d: Deflate) {
+    assert d.at < d.limit
+    assert d.token_count < TOKENS_MAX
     let value = d.window[d.at]
     d.tokens[d.token_count] = value.to_u32()
     d.token_count += 1u64
@@ -158,6 +166,7 @@ pub fn Deflate.literal(mut d: Deflate) {
 
 /// Emits literals without searching, more of them the longer nothing has matched.
 pub fn Deflate.skip(mut d: Deflate, stop: u64) {
+    assert stop <= d.limit
     let count = std.num.min(d.misses / MISSES_SPARSE, SKIP_MAX)
     assert count > 0u64
     assert d.at <= stop
@@ -165,8 +174,10 @@ pub fn Deflate.skip(mut d: Deflate, stop: u64) {
 }
 
 pub fn Deflate.take_match(mut d: Deflate, found: Match) {
-    assert found.length >= MATCH_MIN && found.length <= MATCH_MAX
-    assert found.distance >= 1u64 && found.distance <= HISTORY
+    assert found.length >= MATCH_MIN
+    assert found.length <= MATCH_MAX
+    assert found.distance >= 1u64
+    assert found.distance <= HISTORY
     let size_code = found.length - 3u64
     d.tokens[d.token_count] =
         MATCH_FLAG + size_code.to_u32() + (found.distance.to_u32() << DISTANCE_SHIFT)
@@ -188,6 +199,8 @@ pub fn Deflate.take_match(mut d: Deflate, found: Match) {
 @inline(always)
 @overflow(wrap)
 pub fn Deflate.hash(d: Deflate, p: u64) -> u64 {
+    assert p + 8u64 <= WINDOW + WINDOW_SLACK
+    assert HASH_SIZE == 1u64 << HASH_BITS
     let six = std.bytes.load_u64_le(d.window.view_of(), p) << 16u64
     (six * 0x9E37_79B1_85EB_CA87u64) >> (64u64 - HASH_BITS)
 }
@@ -195,6 +208,8 @@ pub fn Deflate.hash(d: Deflate, p: u64) -> u64 {
 /// Positions are stored plus one, so that zero means empty.
 @inline(always)
 pub fn Deflate.insert(mut d: Deflate, p: u64, slot: u64) {
+    assert p < WINDOW
+    assert slot < HASH_SIZE
     d.chain[p & (HISTORY - 1u64)] = d.head[slot]
     d.head[slot] = (p + 1u64).to_u16()
 }
@@ -202,6 +217,9 @@ pub fn Deflate.insert(mut d: Deflate, p: u64, slot: u64) {
 /// The longest earlier copy of the bytes at `p` that beats `best`, following at most `depth` links.
 @inline
 pub fn Deflate.find(d: Deflate, p: u64, slot: u64, best: u64, depth: u64) -> Match {
+    assert p < d.limit
+    assert slot < HASH_SIZE
+    assert depth > 0u64
     let window: [u8] = d.window.view_of()
     let most = std.num.min(d.limit - p, MATCH_MAX)
     let oldest = p.saturating_sub(HISTORY)
@@ -229,6 +247,8 @@ pub fn Deflate.find(d: Deflate, p: u64, slot: u64, best: u64, depth: u64) -> Mat
 /// How many bytes agree at `a` and `b`, up to `most`.
 @inline
 priv fn match_size(window: [u8], a: u64, b: u64, most: u64) -> u64 {
+    assert b < a || a < b
+    assert most <= MATCH_MAX
     let size: u64 = 0u64
     while size + 8u64 <= most {
         let differ = std.bytes.load_u64_le(window, a + size)

@@ -1,12 +1,5 @@
 namespace png_check
 
-/// Writes to standard output's replacement: one open file.
-pub layer png.Sink.File(fd: i32): png.Sink needs { std.os.Libc } {
-    fn write(bytes: [u8]) fails { png.Error } {
-        std.os.write_raw_all(fd, bytes) catch { std.os.Errno { .. } => fail png.Error.Sink }
-    }
-}
-
 /// Arguments: input file, width, height, output file, `rgb` or `rgba`.
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno, png.Error, std.Malformed, std.Overflow } {

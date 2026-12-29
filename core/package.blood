@@ -1,0 +1,6 @@
+/// The edit model: annotation records, undo and redo, and the picture they produce.
+Package {
+    name: "core"
+    caps: []
+    deps: [Dep { name: "raster", caps: [] }, Dep { name: "store", caps: [] }]
+}

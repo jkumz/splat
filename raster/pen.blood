@@ -17,6 +17,8 @@ pub fn Tile.line(mut t: Tile, a: Point, b: Point) {
 
 /// Adds a four-sided polygon. Repeat a corner for a triangle.
 pub fn Tile.quad(mut t: Tile, a: Point, b: Point, c: Point, d: Point) {
+    assert a.x.is_finite()
+    assert c.x.is_finite()
     t.line(a, b)
     t.line(b, c)
     t.line(c, d)
@@ -26,6 +28,7 @@ pub fn Tile.quad(mut t: Tile, a: Point, b: Point, c: Point, d: Point) {
 /// Even number of straight pieces for a full turn of this radius, divisible by four so that
 /// the four extremes are always vertices.
 pub fn turn_steps(radius: f64) -> u64 {
+    assert radius <= 65_536.0
     assert radius >= 0.0
     // A chord of angle s strays from its arc by r * s * s / 8.
     let angle = (8.0 * CURVE_ERROR / std.f64.max(radius, 1.0)).sqrt()
@@ -42,6 +45,8 @@ pub fn turn_point(centre: Point, rx: f64, ry: f64, step: u64, steps: u64) -> Poi
 }
 
 pub fn Tile.disc(mut t: Tile, centre: Point, radius: f64) {
+    assert radius > 0.0
+    assert radius <= 65_536.0
     let steps = turn_steps(radius)
     for i in 0u64..steps {
         let from = turn_point(centre, radius, radius, i, steps)
@@ -74,6 +79,7 @@ pub fn Tile.round_box(mut t: Tile, from: Point, to: Point, radius_wanted: f64) {
 
 /// Adds a quadratic curve as straight pieces, evenly split.
 pub fn Tile.curve(mut t: Tile, a: Point, control: Point, b: Point) {
+    assert a.x.is_finite()
     let bend_x = a.x - 2.0 * control.x + b.x
     let bend_y = a.y - 2.0 * control.y + b.y
     let bend = (bend_x * bend_x + bend_y * bend_y).sqrt()
@@ -108,6 +114,7 @@ pub struct Pen {
 }
 
 pub fn Pen.new(width: f64) -> Pen {
+    assert width <= 65_536.0
     assert width > 0.0
     let zero = Point { x: 0.0, y: 0.0 }
     Pen {
@@ -122,6 +129,9 @@ pub fn Pen.new(width: f64) -> Pen {
 }
 
 pub fn Pen.to(mut p: Pen, mut t: Tile, next: Point) {
+    assert p.half > 0.0
+    assert next.x.is_finite()
+    assert next.y.is_finite()
     if !p.started {
         p.started = true
         p.first = next
@@ -140,28 +150,41 @@ pub fn Pen.to(mut p: Pen, mut t: Tile, next: Point) {
     p.moved = true
 }
 
-/// Ends an open stroke with square caps. A stroke that never moved becomes a square dot.
-pub fn Pen.end_square(mut p: Pen, mut t: Tile) {
-    if !p.started { return }
-    if !p.moved {
-        let across = Point { x: 1.0, y: 0.0 }
-        let from = Point { x: p.last.x - p.half, y: p.last.y }
-        p.piece(mut t, from, Point { x: p.last.x + p.half, y: p.last.y }, across)
-        p.started = false
-        return
-    }
-    let a = p.first_dir
-    let b = p.last_dir
-    let before = Point { x: p.first.x - a.x * p.half, y: p.first.y - a.y * p.half }
-    p.piece(mut t, before, p.first, a)
-    let after = Point { x: p.last.x + b.x * p.half, y: p.last.y + b.y * p.half }
-    p.piece(mut t, p.last, after, b)
-    p.started = false
-    p.moved = false
+/// Continues a stroke whose earlier part is drawn elsewhere. Paints nothing.
+pub fn Pen.resume(mut p: Pen, before: Point, at: Point) {
+    let dx = at.x - before.x
+    let dy = at.y - before.y
+    let length = (dx * dx + dy * dy).sqrt()
+    assert !p.started
+    assert length > 0.0
+    p.started = true
+    p.moved = true
+    p.last = at
+    p.last_dir = Point { x: dx / length, y: dy / length }
+}
+
+/// Adds the square start cap. Call it after the first piece, when the direction is known.
+/// A stroke that never moved gets half a square dot here and the other half from `cap_end`.
+pub fn Pen.cap_start(p: Pen, mut t: Tile) {
+    assert p.half > 0.0
+    assert p.started
+    let dir = if p.moved { p.first_dir } else { Point { x: 1.0, y: 0.0 } }
+    let from = Point { x: p.first.x - dir.x * p.half, y: p.first.y - dir.y * p.half }
+    p.piece(mut t, from, p.first, dir)
+}
+
+pub fn Pen.cap_end(p: Pen, mut t: Tile) {
+    assert p.half > 0.0
+    assert p.started
+    let dir = if p.moved { p.last_dir } else { Point { x: 1.0, y: 0.0 } }
+    let to = Point { x: p.last.x + dir.x * p.half, y: p.last.y + dir.y * p.half }
+    p.piece(mut t, p.last, to, dir)
 }
 
 /// One straight piece with flat ends.
 pub fn Pen.piece(p: Pen, mut t: Tile, a: Point, b: Point, dir: Point) {
+    assert p.half > 0.0
+    assert dir.x * dir.x + dir.y * dir.y < 1.001
     let nx = -dir.y * p.half
     let ny = dir.x * p.half
     t.quad(
@@ -174,6 +197,8 @@ pub fn Pen.piece(p: Pen, mut t: Tile, a: Point, b: Point, dir: Point) {
 
 /// Fills the gap on the outer side of a turn with one triangle, which is a bevel.
 priv fn Pen.joint(p: Pen, mut t: Tile, at: Point, before: Point, after: Point) {
+    assert before.x * before.x + before.y * before.y > 0.999
+    assert after.x * after.x + after.y * after.y > 0.999
     let turn = before.x * after.y - before.y * after.x
     if turn == 0.0 { return }
     let side = if turn > 0.0 { p.half } else { -p.half }

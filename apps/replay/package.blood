@@ -1,0 +1,12 @@
+/// Replays an edit script over a picture and writes the result as a PNG.
+Package {
+    name: "replay"
+    entry: "replay.main"
+    deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "png", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "store", caps: [] },
+    ]
+    ffi: Ffi {}
+}

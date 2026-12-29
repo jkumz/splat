@@ -27,6 +27,7 @@ priv fn write_block(mut e: png.Encoder, last: bool) needs { png.Sink } fails { p
 }
 
 pub fn Deflate.start_block(mut d: Deflate) {
+    assert d.token_count <= TOKENS_MAX
     assert d.at <= d.limit
     for i in 0u64..LITERALS { d.literal_uses[i] = 0u32 }
     for i in 0u64..DISTANCES { d.distance_uses[i] = 0u32 }
@@ -150,12 +151,15 @@ pub fn Deflate.dynamic_cost(d: Deflate, plan: Plan) -> u64 {
 
 @inline
 priv fn fixed_bits(symbol: u64) -> u8 {
+    assert LITERALS == 288u64
+    assert DISTANCES >= 30u64
     if symbol < 144u64 { return 8u8 }
     if symbol < 256u64 { return 9u8 }
     if symbol < 280u64 { 7u8 } else { 8u8 }
 }
 
 pub fn Deflate.fixed_cost(d: Deflate) -> u64 {
+    assert d.token_count <= TOKENS_MAX
     let bits: u64 = 3u64
     for i in 0u64..LITERALS_USED {
         bits += d.literal_uses[i].to_u64() * (fixed_bits(i).to_u64() + literal_extra_bits(i))
@@ -169,6 +173,7 @@ pub fn Deflate.fixed_cost(d: Deflate) -> u64 {
 
 /// Impossibly dear when the block is too long, or has partly left the window.
 pub fn Deflate.stored_cost(d: Deflate) -> u64 {
+    assert d.at <= d.limit
     if d.block_cut || d.block_size > STORED_MAX { return std.u64.MAX }
     assert d.block_at + d.block_size == d.at
     (d.block_size + 4u64) * 8u64 + 10u64
@@ -230,6 +235,8 @@ priv fn write_tokens(mut e: png.Encoder) needs { png.Sink } fails { png.Error } 
 
 @inline
 priv fn put_literal(mut e: png.Encoder, symbol: u64) needs { png.Sink } fails { png.Error } {
+    assert symbol < LITERALS
+    assert e.flate.codes.literal_bits[symbol] > 0u8
     let code = e.flate.codes.literal_codes[symbol].to_u64()
     put_bits(mut e, code, e.flate.codes.literal_bits[symbol].to_u64())?
 }
@@ -238,6 +245,9 @@ priv fn put_literal(mut e: png.Encoder, symbol: u64) needs { png.Sink } fails { 
 @inline
 priv fn put_match(mut e: png.Encoder, size_code: u64, distance: u64)
     needs { png.Sink } fails { png.Error } {
+    assert size_code < 256u64
+    assert distance >= 1u64
+    assert distance <= HISTORY
     let symbol = LENGTH_SYMBOL[size_code].to_u64()
     put_literal(mut e, END_OF_BLOCK + 1u64 + symbol)?
     let extra = LENGTH_EXTRA[symbol].to_u64()

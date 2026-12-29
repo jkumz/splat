@@ -59,6 +59,8 @@ pub fn Pool.memory_bytes(p: Pool) -> u64 {
 
 /// Forgets the key and the pages in memory.
 pub fn Pool.forget(mut p: Pool) {
+    assert p.frames.len() > 0u64
+    assert p.bytes.len() == p.frames.len() * PAGE_SIZE
     p.sealer.forget()
     std.mem.volatile_zero(mut p.bytes.slice_mut(0u64, p.bytes.len()))
     p.broken = true
@@ -68,6 +70,7 @@ pub fn Pool.forget(mut p: Pool) {
 /// unchanged, because its length moves last.
 pub fn Pool.append(mut p: Pool, stream: u64, from: [u8]) -> u64
     needs { store.Disk } fails { store.Error } {
+    assert stream < STREAMS
     let start = p.lengths[stream]
     assert from.len <= STREAM_SIZE_MAX - start
     let done: u64 = 0u64
@@ -88,6 +91,7 @@ pub fn Pool.append(mut p: Pool, stream: u64, from: [u8]) -> u64
 /// Copies stored bytes out. Reading past the end is a programmer error.
 pub fn Pool.read(mut p: Pool, stream: u64, at: u64, mut to: [u8])
     needs { store.Disk } fails { store.Error } {
+    assert stream < STREAMS
     assert at + to.len <= p.lengths[stream]
     let done: u64 = 0u64
     while done < to.len {
@@ -114,6 +118,7 @@ pub fn Pool.write(mut p: Pool, stream: u64, at: u64, from: [u8])
 
 /// Drops everything after `length`. The space is reused by the next append.
 pub fn Pool.truncate(mut p: Pool, stream: u64, length: u64) {
+    assert stream < STREAMS
     assert length <= p.lengths[stream]
     p.lengths[stream] = length
 }
@@ -122,11 +127,14 @@ priv fn Pool.first_frame(p: Pool, page: u64) -> u64 { page % p.sets * WAYS }
 
 /// Streams share one file: page 5 of stream 2 is page 22. Unused numbers cost no blocks.
 priv fn page_number(stream: u64, index: u64) -> u64 {
+    assert index < STREAM_SIZE_MAX / PAGE_SIZE
     assert stream < STREAMS
     index * STREAMS + stream
 }
 
 priv fn Pool.touch(mut p: Pool, frame: u64) {
+    assert frame < p.frames.len()
+    assert p.frames[frame].page != PAGE_NONE
     p.clock += 1u64
     p.frames[frame].used = p.clock
 }
@@ -134,6 +142,8 @@ priv fn Pool.touch(mut p: Pool, frame: u64) {
 /// The frame that holds an existing page, loading it when needed.
 priv fn Pool.find(mut p: Pool, stream: u64, index: u64) -> u64
     needs { store.Disk } fails { store.Error } {
+    assert stream < STREAMS
+    assert index * PAGE_SIZE < p.lengths[stream]
     if p.broken { fail store.Error.Corrupt }
     let page = page_number(stream, index)
     let first = p.first_frame(page)
@@ -162,6 +172,8 @@ priv fn Pool.find(mut p: Pool, stream: u64, index: u64) -> u64
 /// Later evictions only overwrite, so undo, redo and export keep working on a full disk.
 priv fn Pool.create(mut p: Pool, stream: u64, index: u64) -> u64
     needs { store.Disk } fails { store.Error } {
+    assert stream < STREAMS
+    assert index * PAGE_SIZE >= p.lengths[stream] / PAGE_SIZE * PAGE_SIZE
     if p.broken { fail store.Error.Corrupt }
     let page = page_number(stream, index)
     let first = p.first_frame(page)
@@ -189,6 +201,7 @@ priv fn Pool.create(mut p: Pool, stream: u64, index: u64) -> u64
 
 /// The frame that already holds this page from before a truncation, or an unused one, or none.
 priv fn Pool.free_frame(p: Pool, first: u64, page: u64) -> u64 {
+    assert page != PAGE_NONE
     assert first + WAYS <= p.frames.len()
     let unused = PAGE_NONE
     for frame in first..first + WAYS {
@@ -212,6 +225,7 @@ priv fn Pool.evict(mut p: Pool, first: u64) -> u64
 }
 
 priv fn Pool.save(mut p: Pool, frame: u64) needs { store.Disk } fails { store.Error } {
+    assert p.frames[frame].dirty || !p.frames[frame].stored
     assert p.frames[frame].page != PAGE_NONE
     let at = frame * PAGE_SIZE
     p.sealer.write(p.frames[frame].page, p.bytes[at..at + PAGE_SIZE])?

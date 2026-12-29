@@ -47,6 +47,8 @@ pub struct Codes {
 pub struct Plan { literals: u64, distances: u64, lengths: u64, runs: u64 }
 
 pub fn Codes.new() -> Codes {
+    assert RUNS_MAX >= LITERALS + DISTANCES
+    assert LITERALS >= LENGTH_CODES
     Codes {
         literal_bits: std.Vec.filled<u8>(LITERALS, 0u8),
         distance_bits: std.Vec.filled<u8>(DISTANCES, 0u8),
@@ -63,6 +65,8 @@ pub fn Codes.new() -> Codes {
 }
 
 pub fn Codes.memory_bytes(c: Codes) -> u64 {
+    assert c.literal_bits.len() == LITERALS
+    assert c.run_symbols.len() == RUNS_MAX
     c.literal_bits.len() + c.distance_bits.len() + c.run_symbols.len() + c.run_extras.len()
         + c.run_bits.len()
         + (c.literal_codes.len() + c.distance_codes.len() + c.run_codes.len()) * 2u64
@@ -70,6 +74,8 @@ pub fn Codes.memory_bytes(c: Codes) -> u64 {
 }
 
 priv fn length_symbols() -> [u8; 256] {
+    assert LENGTH_FIRST[0u64] == 0u8
+    assert LENGTH_FIRST[28u64] == 255u8
     let table = [0u8; 256]
     for symbol in 0u64..29u64 {
         let first = LENGTH_FIRST[symbol].to_u64()
@@ -81,6 +87,8 @@ priv fn length_symbols() -> [u8; 256] {
 
 @inline
 priv fn distance_symbol(distance: u64) -> u64 {
+    assert distance >= 1u64
+    assert distance <= HISTORY
     let zero_based = distance - 1u64
     if zero_based < 4u64 { return zero_based }
     let top = 63u64 - zero_based.leading_zeros()
@@ -204,6 +212,7 @@ priv fn tree_level_counts(mut tree: [u64], count: u64, bits_max: u64) -> [u32; 1
 
 /// Restores the Kraft sum after folding: shorten one longest code, lengthen a shorter one.
 priv fn limit_lengths(mut per_length: [u32; 16], bits_max: u64) {
+    assert bits_max <= CODE_BITS_MAX
     let full = 1u64 << bits_max
     let sum: u64 = 0u64
     for length in 1u64..bits_max + 1u64 {
