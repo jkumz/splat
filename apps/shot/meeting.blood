@@ -1,0 +1,84 @@
+/// How our programs find each other on Wayland: through one lock file for each desktop. Who has
+/// the lock of a seat writes there under which name it listens.
+namespace shot
+
+/// The seats in the lock file. Each has one byte to lock.
+const SEAT_RESIDENT: u64 = 0u64
+const SEAT_SELECTOR: u64 = 1u64
+/// Kept free for the program that shows the pins.
+const SEATS: u64 = 3u64
+/// "@shot-" and 32 letters.
+const DOOR_NAME_SIZE: u64 = 38u64
+const DESKTOP_NAME_MAX: u64 = 64u64
+const LOCK_PATH_MAX: u64 = 1_024u64
+
+/// Where the programs of one desktop meet. None if the desktop or the user has no place for it.
+/// Then there is no resident, and nobody notices a second selector.
+///
+/// The name comes from the connection, so it does not matter how WAYLAND_DISPLAY was written.
+priv fn meeting_path(socket: i32) -> Option<str> needs { host.Sys, std.sys.Env } {
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !folder.starts_with("/") || folder.len() > LOCK_PATH_MAX { return .None }
+    let .Some(path) = host.peer_path(socket) else { return .None }
+    let start = path.len()
+    while start > 0u64 && path.byte(start - 1u64) != 47u8 { start -= 1u64 }
+    let size = path.len() - start
+    if size == 0u64 || size > DESKTOP_NAME_MAX { return .None }
+    let name = ""
+    for i in start..path.len() { std.text.push_byte(mut name, path.byte(i)) }
+    assert name.len() == size
+    .Some("${folder}/shot-${name}.lock")
+}
+
+/// Takes a seat. It is free again when the file is closed.
+pub fn take_seat(socket: i32, seat: u64) -> host.Claim
+    needs { host.Sys, std.os.Libc, std.os.FdAtSys, std.sys.Env } {
+    assert socket >= 0i32
+    assert seat < SEATS
+    let .Some(path) = meeting_path(socket) else { return host.Claim.Nowhere }
+    host.claim_byte(path, seat)
+}
+
+/// Tells where to knock. The caller has the seat and listens already, so whoever reads the name
+/// finds us.
+pub fn write_door(file: i32, seat: u64, name: str)
+    needs { host.Sys } fails { std.os.Errno } {
+    assert name.len() == DOOR_NAME_SIZE
+    assert seat < SEATS
+    host.write_at(file, seat * DOOR_NAME_SIZE, std.bytes.of_str(name).view_of())?
+}
+
+/// Connects to the program that has the seat.
+pub fn find_seat(socket: i32, seat: u64) -> Option<i32>
+    needs { host.Sys, std.os.Libc, std.sys.Env } {
+    assert seat < SEATS
+    let .Some(path) = meeting_path(socket) else { return .None }
+    let .Some(file) = host.open_locks(path, false) else { return .None }
+    defer { host.close(file) }
+    if !host.is_locked(file, seat) { return .None }
+    let text: [u8; 38] = [0u8; 38]
+    assert text.len == DOOR_NAME_SIZE
+    let at = (seat * DOOR_NAME_SIZE).to_i64()
+    let size = std.os.Libc.pread(file, mut text, at) catch { _ => return .None }
+    if size != text.len.to_i64() { return .None }
+    let .Some(name) = door_name(text) else { return .None }
+    // An old name, before the new owner wrote its own, leads nowhere.
+    let door = host.connect_to(name, true, ANSWER_MS) catch { _ => return .None }
+    if host.is_from(door, user()) { return .Some(door) }
+    host.close(door)
+    .None
+}
+
+/// Only what `new_name` makes. Anything else in the file is no name.
+priv fn door_name(text: [u8]) -> Option<str> {
+    assert text.len == DOOR_NAME_SIZE
+    let start = b"@shot-"
+    if !std.bytes.eq(text[0u64..start.len], start) { return .None }
+    for i in start.len..text.len {
+        let digit = text[i] >= 48u8 && text[i] <= 57u8
+        if !digit && (text[i] < 97u8 || text[i] > 102u8) { return .None }
+    }
+    let name = std.bytes.to_str(text) catch { _ => return .None }
+    assert name.len() == DOOR_NAME_SIZE
+    .Some(name.clone())
+}

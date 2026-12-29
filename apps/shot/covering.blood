@@ -19,6 +19,7 @@ pub struct Cover {
     priv typist: Typist
     priv reader: keys.Reader
     pub inner: select.Selector
+    receipt: Receipt
     priv band: Vec<u8>
     priv plain: Vec<u8>
     /// One square's pixels as the compositor wants them.
@@ -63,6 +64,7 @@ fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
     let cover = Cover {
         desk: move d, typist: Typist.new(keys.KeyMap.new()), reader: keys.Reader.new(),
         inner: select.Selector.new(move start, whole, key.view_of()),
+        receipt: Receipt.new(),
         band: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
         plain: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
         square: std.Vec.filled<u8>(square, 0u8),
@@ -73,7 +75,7 @@ fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
     (move cover, sheet)
 }
 
-priv fn Cover.now_ms(s: Cover) -> u64 {
+fn Cover.now_ms(s: Cover) -> u64 {
     let now = std.perf.now_ns()
     assert now >= s.started_ns
     assert now - s.started_ns < 1u64 << 62u64
@@ -97,7 +99,9 @@ pub fn Cover.run(mut s: Cover) -> select.Verdict
         s.desk.point(shape_number(s.inner.cursor()))?
         let waits = done || !is_ready
         let most = if s.drawn_ms is .Some(_) { REST_MS } else { WAIT_MS }
+        if s.receipt.pipe >= 0i32 { most = PIECE_MS }
         verdict = s.listen(if waits { s.inner.wait_ms(most) } else { 0u64 })?
+        s.hear_paste()
         s.rest()
         if verdict == select.Verdict.Open && s.inner.is_forgotten(s.now_ms()) {
             verdict = select.Verdict.Cancel
@@ -118,8 +122,13 @@ priv fn Cover.rest(mut s: Cover) needs { host.Sys } {
     assert s.drawn_ms is .None
 }
 
-/// The windows go away with the connection, which the caller closes.
-fn Cover.close(mut s: Cover) needs { std.os.Libc } { s.desk.close() }
+/// Takes the windows away. If the desktop no longer answers, they go with the connection, which
+/// the caller closes.
+fn Cover.close(mut s: Cover) needs { host.Sys, std.os.Libc } {
+    s.receipt.close()
+    s.desk.hide_windows() catch { _ => () }
+    s.desk.close()
+}
 
 /// Completes the edited picture.
 fn Cover.finish(mut s: Cover)
@@ -190,7 +199,9 @@ priv fn Cover.handle(mut s: Cover, event: way.Event) -> select.Verdict
     }
     let .Some(real) = input else { return select.Verdict.Open }
     assert held < 1u32 << 15u32
-    s.inner.input(real, has_control(held), s.now_ms())?
+    let verdict = s.inner.input(real, has_control(held), s.now_ms())?
+    s.begin_paste()?
+    verdict
 }
 
 /// With a layout that makes no sense, keys do nothing and the mouse still works.

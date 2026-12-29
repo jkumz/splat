@@ -1,0 +1,310 @@
+/// What the program that stays does on every desktop: it starts one capture at a time, hears how
+/// it went, and tells the user. The clipboard and the hotkey belong to `Resident` and `Settler`.
+namespace shot
+
+/// A second press this soon is a slip of the finger.
+const DOUBLE_PRESS_MS: u64 = 1_000u64
+/// How long a capture may stay stopped, or take to end when asked.
+const PATIENCE_MS: u64 = 2_000u64
+/// A capture that connected must send its packet within this time.
+const GUEST_MS: u64 = 1_000u64
+const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+const NO_ONE: i32 = -1i32
+const WAIT_MAX_MS: u64 = 3_600_000u64
+/// After a click in a panel's menu, until that menu is off the screen.
+const MENU_MS: u64 = 150u64
+/// The words of a failed capture take a moment longer than its end.
+const WORDS_MS: u64 = 300u64
+
+/// What to start.
+@derive(Copy, Eq)
+enum Job { Select, Copy, Save }
+
+@derive(Copy, Eq)
+enum Life { Working, Leaving }
+
+/// A capture that brings a picture. Its connection waits for the answer.
+@derive(Copy)
+struct Visit { guest: i32, note: clip.Note, file: i32 }
+
+struct Keeper {
+    mail: host.Mail
+    /// What can be started, in the order of `Job`.
+    programs: Vec<host.Program>
+    desk: Desk
+    life: Life
+    /// Sockets: where captures connect, and the one that is connected.
+    door: i32
+    guest: i32
+    guest_since: u64
+    /// The capture that runs, and when it started.
+    child: i32
+    child_since: u64
+    /// When a capture that does not end is killed.
+    child_deadline: u64
+    /// The hotkey was pressed when the capture was only writing its file.
+    again: Option<Job>
+    /// A capture to start a little later.
+    soon: Option<Job>
+    soon_at: u64
+    /// The capture said how it went.
+    told: bool
+    /// When to say that a capture failed, if it did not say so itself.
+    silent_at: u64
+    signals: i32
+}
+
+/// Takes all the memory it will ever use. Captures connect at `door`.
+fn Keeper.new(o: Options, door: i32, signals: i32) -> Keeper
+    needs { host.Sys, host.Spawn, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let programs: Vec<host.Program> = []
+    let select: [str; 2] = ["gui", "--tell"]
+    let copy: [str; 3] = ["full", "--tell", "-c"]
+    let save: [str; 2] = ["full", "--tell"]
+    programs.push(host.Program.new(select, environment()))
+    programs.push(host.Program.new(copy, environment()))
+    programs.push(host.Program.new(save, environment()))
+    assert door >= 0i32
+    assert signals >= 0i32
+    Keeper {
+        mail: host.Mail.new(), programs: move programs, desk: Desk.new(o),
+        life: Life.Working, door: door, guest: NO_ONE, guest_since: 0u64, child: NO_ONE,
+        child_since: 0u64, child_deadline: NEVER, again: .None, soon: .None,
+        soon_at: NEVER, silent_at: NEVER, told: false, signals: signals,
+    }
+}
+
+/// How many files `waits` fills in.
+const KEEPER_WAITS: u64 = 3u64
+
+fn Keeper.waits(k: Keeper, mut batch: std.os.PollBatch, at: u64) {
+    assert at + KEEPER_WAITS <= batch.items.len
+    // While one capture talks, others wait outside.
+    let door = if k.guest >= 0i32 { k.guest } else { k.door }
+    batch.items[at] = std.os.PollFd { fd: door, events: std.os.POLLIN, revents: 0i16 }
+    batch.items[at + 1u64] = std.os.PollFd {
+        fd: k.signals, events: std.os.POLLIN, revents: 0i16,
+    }
+    let nothing = std.os.PollFd { fd: NO_ONE, events: std.os.POLLIN, revents: 0i16 }
+    batch.items[at + 2u64] = if k.life == Life.Working { k.desk.waits() } else { nothing }
+    assert batch.items[at].fd >= NO_ONE
+}
+
+/// Handles what `waits` waited for, except the bus. Gives the capture that brings a picture.
+fn Keeper.hear(mut k: Keeper, batch: std.os.PollBatch, at: u64) -> Option<Visit>
+    needs { host.Sys, host.Spawn, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    assert at + KEEPER_WAITS <= batch.items.len
+    if batch.items[at + 1u64].revents != 0i16 && host.asked_to_end(k.signals) {
+        k.life = Life.Leaving
+    }
+    k.look_after_child(now_ms())
+    if batch.items[at].revents == 0i16 { return .None }
+    assert batch.items[at].fd >= 0i32
+    k.hear_captures()
+}
+
+/// When something must be done without being told, at most an hour from now.
+fn Keeper.deadline(k: Keeper, now: u64) -> u64 {
+    let next = now + WAIT_MAX_MS
+    if k.guest >= 0i32 { next = std.num.min(next, k.guest_since + GUEST_MS) }
+    if k.child_deadline != NEVER { next = std.num.min(next, k.child_deadline) }
+    next = std.num.min(next, std.num.min(k.soon_at, k.silent_at))
+    if k.life == Life.Working { next = std.num.min(next, k.desk.deadline()) }
+    assert next <= now + WAIT_MAX_MS
+    next
+}
+
+fn Keeper.keep_time(mut k: Keeper, now: u64)
+    needs { host.Sys, host.Spawn, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    if k.guest >= 0i32 && now >= k.guest_since + GUEST_MS {
+        host.close(k.guest)
+        k.guest = NO_ONE
+    }
+    if k.child >= 0i32 && now >= k.child_deadline {
+        host.signal(k.child, host.KILL)
+        // It can take a moment, and more patience would not help.
+        k.child_deadline = now + PATIENCE_MS
+    }
+    if k.soon is .Some(job) && now >= k.soon_at {
+        k.soon = .None
+        k.soon_at = NEVER
+        k.want(job, now)
+    }
+    if now >= k.silent_at {
+        k.silent_at = NEVER
+        k.tell("Screenshot failed", "The capture gave no reason.")
+    }
+    assert k.child >= 0i32 || k.child_deadline == NEVER
+}
+
+/// A capture connects, or the connected one sends its packet.
+priv fn Keeper.hear_captures(mut k: Keeper) -> Option<Visit>
+    needs { host.Sys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    if k.guest < 0i32 {
+        if host.accept_from(k.door, user()) is .Some(guest) {
+            k.guest = guest
+            k.guest_since = now_ms()
+        }
+        return .None
+    }
+    let guest = k.guest
+    assert guest >= 0i32
+    k.guest = NO_ONE
+    let parcel = k.mail.receive(guest, false) catch {
+        _ => host.Parcel { size: 0u64, file: NO_ONE }
+    }
+    let note = clip.read_note(k.mail, parcel)
+    if note is .Some(n) && n.kind == clip.Kind.Picture {
+        return .Some(Visit { guest: guest, note: n, file: parcel.file })
+    }
+    if parcel.file >= 0i32 { host.close(parcel.file) }
+    if note is .Some(n) {
+        let failed = n.kind == clip.Kind.Failed
+        k.told = true
+        k.silent_at = NEVER
+        let title = if failed { "Screenshot failed" } else { "Screenshot saved" }
+        k.desk.notify(title, clip.text_of(k.mail, n))
+    }
+    host.close(guest)
+    .None
+}
+
+/// The picture of a visit was taken, or refused.
+fn Keeper.end_visit(mut k: Keeper, visit: Visit, taken: bool) needs { std.os.Libc } {
+    assert visit.guest >= 0i32
+    assert k.guest == NO_ONE
+    host.close(visit.guest)
+    let nothing: [u8; 0] = []
+    if taken { k.desk.notify("Screenshot copied", nothing) }
+}
+
+/// Ends in order: no new captures, and the running one is asked to end.
+fn Keeper.leave(mut k: Keeper) needs { host.Sys, host.Spawn, std.os.Libc } {
+    assert k.life == Life.Leaving
+    // The icon goes at once, even if a paste still runs.
+    k.desk.close()
+    if k.child >= 0i32 {
+        host.signal(k.child, host.TERMINATE)
+        k.child_deadline = now_ms() + PATIENCE_MS
+    }
+    // A capture that comes now must find nobody and start a holder itself. If we took its
+    // picture, that would end with us.
+    host.close(k.door)
+    k.door = NO_ONE
+    if k.guest >= 0i32 { host.close(k.guest) }
+    k.guest = NO_ONE
+    assert k.door == NO_ONE
+}
+
+fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
+
+/// A name nobody can guess, so nobody can take it before us.
+fn new_name() -> str needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    let random = std.sys.Random.bytes(16u64)?
+    let name = "@shot-"
+    let letters = "0123456789abcdef"
+    assert random.len() == 16u64
+    for i in 0u64..16u64 {
+        std.text.push_byte(mut name, letters.byte((random[i] >> 4u8).to_u64()))
+        std.text.push_byte(mut name, letters.byte((random[i] & 15u8).to_u64()))
+    }
+    assert name.len() == 38u64
+    name
+}
+
+/// Words for the user, as a notification and in the log.
+fn Keeper.tell(mut k: Keeper, title: str, text: str) needs { std.sys.Stdio } {
+    assert title.len() > 0u64
+    assert text.len() > 0u64
+    std.sys.Stdio.eprintln("shot: ${title}: ${text}")
+    k.desk.notify(title, std.bytes.of_str(text).view_of())
+}
+
+/// Handles what the bus brought, a limited number of messages at a time.
+fn Keeper.hear_desk(mut k: Keeper)
+    needs { host.Sys, host.Spawn, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    if k.life != Life.Working { return }
+    let more = true
+    for _ in 0u64..32u64 {
+        if !more || k.life != Life.Working { return }
+        let now = now_ms()
+        match k.desk.turn(now, mut more) {
+            .Nothing => {}
+            .Capture => k.want(Job.Select, now),
+            .MenuCapture => k.want_soon(Job.Select, now),
+            .MenuCopy => k.want_soon(Job.Copy, now),
+            .MenuSave => k.want_soon(Job.Save, now),
+            .Quit => { k.life = Life.Leaving }
+        }
+    }
+    assert k.life == Life.Working
+}
+
+/// The menu may still be on the screen.
+fn Keeper.want_soon(mut k: Keeper, job: Job, now: u64) {
+    k.soon = .Some(job)
+    k.soon_at = now + MENU_MS
+    assert k.soon_at > now
+}
+
+/// The hotkey, or another wish for a capture.
+fn Keeper.want(mut k: Keeper, job: Job, now: u64) needs { host.Spawn, std.sys.Stdio } {
+    if k.life != Life.Working { return }
+    if k.child < 0i32 {
+        k.start(job, now)
+        return
+    }
+    assert now >= k.child_since
+    // While its selector is open the capture has the keyboard, so a later press can only come
+    // when the user is done with it and wants the next picture.
+    if now - k.child_since >= DOUBLE_PRESS_MS { k.again = .Some(job) }
+}
+
+fn Keeper.start(mut k: Keeper, job: Job, now: u64)
+    needs { host.Spawn, std.sys.Stdio } {
+    assert k.child < 0i32
+    k.again = .None
+    k.silent_at = NEVER
+    k.told = false
+    let which: u64 = match job { .Select => 0u64, .Copy => 1u64, .Save => 2u64 }
+    let pid = k.programs[which].start() catch { std.os.Errno { .. } => -1i32 }
+    if pid < 0i32 {
+        k.tell("Screenshot failed", "The capture could not be started.")
+        return
+    }
+    k.child = pid
+    k.child_since = now
+    k.child_deadline = NEVER
+    assert k.child > 1i32
+}
+
+/// Finds out what the capture is doing, and starts the next one if it is wanted.
+fn Keeper.look_after_child(mut k: Keeper, now: u64)
+    needs { host.Spawn, std.sys.Stdio } {
+    if k.child < 0i32 { return }
+    // Signals merge, so ask until there is no news.
+    for _ in 0u64..16u64 {
+        let end = host.look_at(k.child)
+        match end {
+            .Running => return,
+            // A stopped program holds the input for ever, and no alarm of its own can end it.
+            .Stopped => {
+                k.child_deadline = now + PATIENCE_MS
+                continue
+            }
+            .Continued => {
+                k.child_deadline = NEVER
+                continue
+            }
+            .Killed(_) => if k.life == Life.Working {
+                k.tell("Screenshot failed", "The capture ended unexpectedly.")
+            },
+            .Ended(code) => if code == EXIT_FAILED && !k.told { k.silent_at = now + WORDS_MS }
+        }
+        k.child = NO_ONE
+        k.child_deadline = NEVER
+        if k.again is .Some(job) && k.life == Life.Working { k.start(job, now) }
+        return
+    }
+    assert k.child > 1i32
+}

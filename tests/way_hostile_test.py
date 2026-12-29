@@ -227,7 +227,7 @@ def cases():
             yield bad, {"words": said, "offers": offers, moment: "silent", "limit": 7}
             yield bad, {"words": "broke", "offers": offers, moment: "close"}
             for data in (b"\1\0\0\0\0\0\4\0", b"\1\0\0\0\0\0\0\0", b"\1\0\0\0\0\0\xff\xff", b"\1\0\0\0\0\0\x0a\0\0\0",
-                         message(900, 0), message(5000, 0), message(0xFF000000, 0), message(0, 0), message(1, 9),
+                         message(900, 0), message(5000, 0), message(0xFF000020, 0), message(0, 0), message(1, 9),
                          message(1, 1, 1), message(1, 1, 2), message(1, 1, 999), message(1, 1, 70000), message(1, 1), message(1, 0),
                          message(1, 0, 1, 2, 4000), message(1, 0, 1, 2, b"\3\0\0\0abcd")):
                 yield bad, {"words": "broke", "offers": offers, moment: data}

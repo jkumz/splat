@@ -25,13 +25,21 @@ pub enum Kind {
     Free, Display, Registry, Callback, Memory, Pool, Buffer, Output, Places, Place,
     Sources, Source, Sessions, Session, Picture, Screens, Frame,
     Compositor, Surface, Region, Layers, Layer, Viewer, View, Joiner, Joined,
-    Seat, Pointer, Keyboard, Shapes, Shape, Nudgers, Nudger
+    Seat, Pointer, Keyboard, Shapes, Shape, Nudgers, Nudger,
+    /// The clipboard: who gives it out, our view of it, what we offer, and what others offer.
+    Boards, Board, Tender, Bid
 }
 
 /// A message is at most this long, because libwayland cannot build a longer one.
 const MESSAGE_MAX: u64 = 4_096u64
 const REQUEST_MAX: u64 = 256u64
-const OBJECTS_MAX: u64 = 16_384u64
+/// Our own object numbers: for windows, and for a connection that only offers a picture.
+pub const OBJECTS_MANY: u64 = 16_384u64
+pub const OBJECTS_FEW: u64 = 64u64
+/// The compositor's own object numbers begin here. It only makes offers of the clipboard, and few
+/// of them are alive at once.
+const THEIRS: u32 = 0xFF00_0000u32
+const THEIRS_MAX: u64 = 32u64
 const DISPLAY: u32 = 1u32
 /// How long the compositor may take for an answer.
 pub const WAIT_MS: u64 = 5_000u64
@@ -51,6 +59,10 @@ pub struct Link {
     in_end: u64
     /// By object number. A dead one waits until the compositor has forgotten it as well.
     things: Vec<Thing>
+    /// Objects that the compositor made. A free one is gone, or was never announced.
+    theirs: [Kind; 32]
+    /// Another program of ours began this connection, so there are objects that we do not know.
+    adopted: bool
     /// No free number is below this one.
     lowest: u64
     /// The file that came with the event, or -1. Who wants it takes it.
@@ -65,20 +77,83 @@ pub struct Link {
     end: u64
 }
 
-/// `fd` is the connected socket, which stays with the caller.
-pub fn Link.new(fd: i32) -> Link {
-    assert fd >= 0i32
+/// `fd` is the connected socket, which stays with the caller, or -1 until `restart`.
+pub fn Link.new(fd: i32, objects: u64) -> Link {
+    assert objects > 8u64 && objects <= OBJECTS_MANY
     assert REQUEST_MAX <= MESSAGE_MAX
     let l = Link {
         stream: host.Stream.new(fd),
         out: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), out_size: 0u64, request: 0u64,
         in: std.Vec.filled<u8>(MESSAGE_MAX, 0u8), in_from: 0u64, in_end: 0u64,
-        things: std.Vec.filled<Thing>(OBJECTS_MAX, Thing { kind: Kind.Free, dead: false }),
-        lowest: 2u64, file: -1i32,
+        things: std.Vec.filled<Thing>(objects, Thing { kind: Kind.Free, dead: false }),
+        theirs: [Kind.Free; 32], adopted: false, lowest: 2u64, file: -1i32,
         gone: false, object: 0u32, kind: Kind.Free, event: 0u32, at: 0u64, end: 0u64,
     }
     l.things[DISPLAY.to_u64()] = Thing { kind: Kind.Display, dead: false }
     l
+}
+
+/// Begins again on another connection, with the same memory.
+pub fn Link.restart(mut l: Link, fd: i32) needs { std.os.Libc } {
+    assert fd >= 0i32
+    l.close()
+    l.stream.fd = fd
+    l.out_size = 0u64
+    l.request = 0u64
+    l.in_from = 0u64
+    l.in_end = 0u64
+    for i in 0u64..l.things.len() { l.things[i] = Thing { kind: Kind.Free, dead: false } }
+    l.things[DISPLAY.to_u64()] = Thing { kind: Kind.Display, dead: false }
+    l.theirs = [Kind.Free; 32]
+    l.adopted = false
+    l.lowest = 2u64
+    l.gone = false
+    assert l.file < 0i32
+}
+
+/// Goes on with a connection that another program of ours began. Only `object` matters to us.
+pub fn Link.adopt(mut l: Link, object: u32, kind: Kind) {
+    assert !l.adopted && l.lowest == 2u64
+    assert object.to_u64() > 1u64 && object.to_u64() < l.things.len()
+    l.adopted = true
+    l.things[object.to_u64()] = Thing { kind: kind, dead: false }
+}
+
+/// Nothing was read that was not handled, so another program can go on from here.
+pub fn Link.is_even(l: Link) -> bool {
+    assert l.in_from <= l.in_end
+    l.in_from == l.in_end && l.out_size == 0u64 && l.stream.waiting() == 0u64
+}
+
+/// The compositor announced an object of its own.
+pub fn Link.meet(mut l: Link, object: u32, kind: Kind) fails { way.Error } {
+    assert kind != Kind.Free
+    if object < THEIRS || (object - THEIRS).to_u64() >= THEIRS_MAX { fail way.Error.Broken }
+    l.theirs[(object - THEIRS).to_u64()] = kind
+    assert l.is_alive(object)
+}
+
+fn Link.is_alive(l: Link, object: u32) -> bool {
+    if object >= THEIRS {
+        let i = (object - THEIRS).to_u64()
+        return i < THEIRS_MAX && l.theirs[i] != Kind.Free
+    }
+    if object.to_u64() >= l.things.len() { return false }
+    let thing = l.things[object.to_u64()]
+    thing.kind != Kind.Free && !thing.dead
+}
+
+/// Sends the request that destroys an object.
+pub fn Link.destroy(mut l: Link, object: u32, request: u32)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert l.is_alive(object)
+    l.begin(object, request)?
+    l.finish()
+    if object < THEIRS { l.retire(object) } else {
+        // Its number may stand for a new object at once, which is announced first.
+        l.theirs[(object - THEIRS).to_u64()] = Kind.Free
+    }
+    assert !l.is_alive(object)
 }
 
 pub fn Link.close(mut l: Link) needs { std.os.Libc } {
@@ -104,8 +179,8 @@ pub fn Link.take_file(mut l: Link) -> i32 {
 /// Takes the lowest free number. The compositor refuses numbers that skip one.
 pub fn Link.make(mut l: Link, kind: Kind) -> u32 fails { way.Error } {
     assert kind != Kind.Free
-    assert l.things.len() == OBJECTS_MAX
-    for i in l.lowest..OBJECTS_MAX {
+    assert !l.adopted
+    for i in l.lowest..l.things.len() {
         if l.things[i].kind == Kind.Free {
             l.things[i] = Thing { kind: kind, dead: false }
             l.lowest = i + 1u64
@@ -125,8 +200,8 @@ pub fn Link.retire(mut l: Link, object: u32) {
 
 pub fn Link.begin(mut l: Link, object: u32, request: u32)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
-    assert object.to_u64() < OBJECTS_MAX && !l.things[object.to_u64()].dead
-    assert l.things[object.to_u64()].kind != Kind.Free
+    assert l.is_alive(object)
+    assert request < 65_536u32
     if l.out_size + REQUEST_MAX > MESSAGE_MAX { l.flush()? }
     l.request = l.out_size
     l.put(object)
@@ -278,13 +353,23 @@ fn Link.open_message(mut l: Link) -> bool fails { way.Error } {
 
 /// Handles what concerns the connection itself. Says if the event is for the caller.
 fn Link.keep_message(mut l: Link) -> bool needs { std.os.Libc } fails { way.Error } {
-    if l.object.to_u64() >= OBJECTS_MAX { fail way.Error.Broken }
-    let thing = l.things[l.object.to_u64()]
-    if thing.kind == Kind.Free { fail way.Error.Broken }
-    l.kind = thing.kind
     l.drop_file()
-    // Only a keyboard's layout brings a file, also when we let go of the keyboard already.
-    if thing.kind == Kind.Keyboard && l.event == 0u32 {
+    if l.object >= THEIRS {
+        let i = (l.object - THEIRS).to_u64()
+        if i >= THEIRS_MAX { fail way.Error.Broken }
+        l.kind = l.theirs[i]
+        return l.kind != Kind.Free
+    }
+    if l.object.to_u64() >= l.things.len() { fail way.Error.Broken }
+    let thing = l.things[l.object.to_u64()]
+    if thing.kind == Kind.Free {
+        if l.adopted { return false }
+        fail way.Error.Broken
+    }
+    l.kind = thing.kind
+    // Only a keyboard's layout and a wish for our picture bring a file, also when we let go of
+    // the object already.
+    if (thing.kind == Kind.Keyboard || thing.kind == Kind.Tender) && l.event == 0u32 {
         let .Some(file) = l.stream.take_file() else { fail way.Error.Broken }
         l.file = file
     }
@@ -294,7 +379,9 @@ fn Link.keep_message(mut l: Link) -> bool needs { std.os.Libc } fails { way.Erro
     if l.event == 0u32 { fail l.reason()? }
     if l.event != 1u32 { fail way.Error.Broken }
     let object = l.word()?.to_u64()
-    if object < 2u64 || object >= OBJECTS_MAX || !l.things[object].dead {
+    if object < 2u64 || object >= l.things.len() || !l.things[object].dead {
+        // What the program before us destroyed.
+        if l.adopted { return false }
         fail way.Error.Broken
     }
     l.things[object] = Thing { kind: Kind.Free, dead: false }
@@ -343,6 +430,15 @@ fn Link.text(mut l: Link) -> (u64, u64) fails { way.Error } {
     l.at += padded
     assert l.at <= l.end
     (at, size - 1u64)
+}
+
+/// Compares a text without making a `str` of it, which would take memory.
+fn is_named(text: [u8], name: str) -> bool {
+    assert name.len() > 0u64
+    if text.len != name.len() { return false }
+    for i in 0u64..text.len { if text[i] != name.byte(i) { return false } }
+    assert text.len > 0u64
+    true
 }
 
 /// Copies a text into `to` and gives its size there. What does not fit is cut off.

@@ -205,3 +205,13 @@ pub fn asked_to_end(fd: i32) -> bool needs { std.os.Libc } {
     }
     ending
 }
+
+/// Writing into a pipe that nobody reads any more gives an error then, and does not end us.
+/// Programs we start get a mask of their own.
+pub fn outlive_readers() needs { host.Spawn } {
+    let set: [u64; 16] = [0u64; 16]
+    set[0u64] = 1u64 << 12u64
+    let done = host.Spawn.sigprocmask(0i32, set, 0u64)
+    assert set[0u64] == 0x1000u64
+    assert done == 0i32
+}

@@ -1,0 +1,341 @@
+/// The clipboard owner on Wayland. Whoever pastes gives us a pipe, and gets the picture through
+/// it a piece at a time, so that a slow reader holds up nobody.
+///
+/// Every picture has a connection to the desktop of its own. It ends with the picture, or goes on
+/// in another program.
+namespace clip
+
+/// A pipe that can be written takes at least this much without blocking, whatever its flags say.
+const STEP_SIZE: u64 = 4_096u64
+const SENDERS: u64 = 8u64
+/// Files that `Board.waits` fills in.
+pub const BOARD_WAITS: u64 = FILES + SENDERS
+/// The file mode of a pipe.
+const MODE_PIPE: u16 = 0x1000u16
+const GET_FLAGS: i32 = 3i32
+const SET_FLAGS: i32 = 4i32
+
+priv struct Parked {
+    tender: way.Tender
+    /// The connection, or -1.
+    socket: i32
+    held: Held
+}
+
+@derive(Copy)
+priv struct Sender {
+    /// -1 when this slot is free.
+    pipe: i32
+    /// Which of the pictures.
+    from: u64
+    at: u64
+    touched_ms: u64
+}
+
+/// What another program needs to go on with a picture. The files stay ours.
+pub struct Passed {
+    pub file: i32
+    pub size: u64
+    pub key: [u8; 32]
+    pub socket: i32
+    pub source: u32
+}
+
+pub struct Board {
+    priv parked: [Parked; 2]
+    /// Which picture the clipboard offers, or `NONE`.
+    priv current: u64
+    priv senders: [Sender; 8]
+    /// One decrypted page, and which one of which picture that is.
+    priv page: Vec<u8>
+    priv page_from: u64
+    priv page_at: u64
+}
+
+const NO_SENDER: Sender = Sender { pipe: -1i32, from: 0u64, at: 0u64, touched_ms: 0u64 }
+
+priv fn no_parked() -> Parked {
+    let none = no_picture()
+    assert none.file < 0i32
+    assert none.size == 0u64
+    Parked { tender: way.Tender.new(), socket: -1i32, held: move none }
+}
+
+/// Takes all the memory it will ever use.
+pub fn Board.new() -> Board {
+    assert STEP_SIZE < store.PAGE_SIZE
+    assert store.PAGE_SIZE % STEP_SIZE == 0u64
+    Board {
+        parked: [no_parked(), no_parked()], current: NONE, senders: [NO_SENDER; 8],
+        page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8), page_from: NONE, page_at: 0u64,
+    }
+}
+
+pub fn Board.owns(b: Board) -> bool { b.current != NONE }
+
+/// Says if somebody still reads a picture.
+pub fn Board.is_busy(b: Board) -> bool {
+    assert b.senders.len == SENDERS
+    assert b.current == NONE || b.current < FILES
+    for i in 0u64..SENDERS { if b.senders[i].pipe >= 0i32 { return true } }
+    false
+}
+
+/// Offers a picture over `socket`, a new connection. Takes over `file` and `socket`. `source` is
+/// 0, or the number of a picture that another program of ours offered there already.
+///
+/// The old picture stays on offer until the desktop confirms the new one.
+pub fn Board.offer(
+    mut b: Board, file: i32, size: u64, key: [u8], socket: i32, source: u32,
+) -> bool needs { host.Sys, std.os.Libc, std.os.FdAtSys } {
+    assert file >= 0i32 && socket >= 0i32
+    assert size > 0u64 && size <= PICTURE_SIZE_MAX
+    let slot = if b.current == NONE { 0u64 } else { FILES - 1u64 - b.current }
+    // Readers of the picture before last must give way.
+    for i in 0u64..SENDERS {
+        if b.senders[i].pipe >= 0i32 && b.senders[i].from == slot { b.end(i) }
+    }
+    b.drop_picture(slot)
+    b.parked[slot].socket = socket
+    b.parked[slot].held.file = file
+    b.parked[slot].held.size = size
+    b.parked[slot].held.sealer.restart(key)
+    let copied = std.slice.copy_bytes(mut b.parked[slot].held.key, key)
+    assert copied == store.KEY_SIZE
+    let good = b.looks_right(slot) && if source != 0u32 {
+        b.parked[slot].tender.adopt(socket, source)
+    } else { b.parked[slot].tender.claim(socket) catch { _ => false } }
+    if !good {
+        // Who reads already gets nothing, and not a part.
+        b.drop_picture(slot)
+        // The desktop may have taken the clipboard from the old picture before it refused us.
+        b.hear_all(std.perf.now_ns() / 1_000_000u64)
+        return false
+    }
+    b.current = slot
+    b.tidy()
+    true
+}
+
+/// Reads the whole picture once. A reader cannot see that a picture was cut short, so a broken
+/// file must not be offered at all.
+priv fn Board.looks_right(mut b: Board, slot: u64) -> bool
+    needs { std.os.Libc, std.os.FdAtSys } {
+    assert slot < FILES
+    let size = b.parked[slot].held.size
+    let at = (size - 1u64) / store.PAGE_SIZE * store.PAGE_SIZE
+    assert at < size
+    // Backwards, so that the first page is the one that stays.
+    loop {
+        if !b.load(slot, at) { return false }
+        if at == 0u64 { break }
+        at -= store.PAGE_SIZE
+    }
+    b.page[0u64] == 137u8 && b.page[1u64] == 80u8 && b.page[2u64] == 78u8
+}
+
+/// Decrypts the page that begins at `at`, if it is not there already.
+priv fn Board.load(mut b: Board, slot: u64, at: u64) -> bool
+    needs { std.os.Libc, std.os.FdAtSys } {
+    assert at % store.PAGE_SIZE == 0u64
+    assert b.parked[slot].held.file >= 0i32
+    if b.page_from == slot && b.page_at == at { return true }
+    let good = true
+    let size = b.parked[slot].held.size
+    b.page_from = NONE
+    provide { store.Disk.File(b.parked[slot].held.file) } {
+        let _ = read_pages(
+            mut b.parked[slot].held.sealer, size, at, mut b.page.slice_mut(0u64, store.PAGE_SIZE),
+        ) catch {
+            _ => {
+                good = false
+                0u64
+            }
+        }
+    }
+    if !good { return false }
+    b.page_from = slot
+    b.page_at = at
+    true
+}
+
+/// The picture on offer, to pass it on with its connection. After this the connection must not
+/// be used here, so `leave` has to follow.
+pub fn Board.pass(mut b: Board, now_ms: u64) -> Option<Passed> needs { host.Sys, std.os.Libc } {
+    let given: Option<u32> = .None
+    // Whoever asks in this moment is still served by us.
+    for _ in 0u64..SENDERS {
+        b.hear_all(now_ms)
+        if b.current == NONE { return .None }
+        given = b.parked[b.current].tender.give()
+        if given is .Some(_) { break }
+    }
+    let .Some(source) = given else { return .None }
+    let slot = b.current
+    assert slot < FILES
+    let held = b.parked[slot].held
+    assert held.file >= 0i32
+    .Some(Passed {
+        file: held.file, size: held.size, key: held.key, socket: b.parked[slot].socket,
+        source: source,
+    })
+}
+
+/// The clipboard goes on elsewhere, or ends. Readers are served to their end.
+pub fn Board.leave(mut b: Board) needs { std.os.Libc } {
+    if b.current != NONE { b.hang_up(b.current) }
+    b.current = NONE
+    b.tidy()
+    assert !b.owns()
+}
+
+priv fn Board.hang_up(mut b: Board, slot: u64) needs { std.os.Libc } {
+    assert slot < FILES
+    b.parked[slot].tender.close()
+    if b.parked[slot].socket >= 0i32 { host.close(b.parked[slot].socket) }
+    b.parked[slot].socket = -1i32
+    assert b.parked[slot].tender.lost
+}
+
+priv fn Board.drop_picture(mut b: Board, slot: u64) needs { std.os.Libc } {
+    b.hang_up(slot)
+    if b.parked[slot].held.file >= 0i32 { host.close(b.parked[slot].held.file) }
+    b.parked[slot].held.file = NO_FILE
+    b.parked[slot].held.size = 0u64
+    b.parked[slot].held.sealer.forget()
+    std.mem.volatile_zero(mut b.parked[slot].held.key)
+    if b.page_from == slot { b.page_from = NONE }
+    assert b.parked[slot].held.file < 0i32
+}
+
+/// Closes what nobody reads and nobody can ask for.
+priv fn Board.tidy(mut b: Board) needs { std.os.Libc } {
+    if b.current != NONE && b.parked[b.current].tender.lost { b.current = NONE }
+    for slot in 0u64..FILES {
+        if slot == b.current || b.parked[slot].held.file < 0i32 { continue }
+        b.hang_up(slot)
+        let read = false
+        for i in 0u64..SENDERS {
+            if b.senders[i].pipe >= 0i32 && b.senders[i].from == slot { read = true }
+        }
+        if !read { b.drop_picture(slot) }
+    }
+    assert b.current == NONE || b.parked[b.current].held.file >= 0i32
+}
+
+/// Says from place `at` of `batch` on what to wait for: `BOARD_WAITS` files.
+pub fn Board.waits(b: Board, mut batch: std.os.PollBatch, at: u64) {
+    assert at + BOARD_WAITS <= batch.items.len
+    for i in 0u64..FILES {
+        batch.items[at + i] = std.os.PollFd {
+            fd: b.parked[i].socket, events: std.os.POLLIN, revents: 0i16,
+        }
+    }
+    for i in 0u64..SENDERS {
+        batch.items[at + FILES + i] = std.os.PollFd {
+            fd: b.senders[i].pipe, events: std.os.POLLOUT, revents: 0i16,
+        }
+    }
+    assert BOARD_WAITS == 10u64
+}
+
+/// Handles what `waits` waited for.
+pub fn Board.serve(mut b: Board, batch: std.os.PollBatch, at: u64, now_ms: u64)
+    needs { host.Sys, std.os.Libc, std.os.FdAtSys } {
+    assert at + BOARD_WAITS <= batch.items.len
+    // First the pipes: a new reader below may get a slot that was free in `batch`.
+    for i in 0u64..SENDERS {
+        let ready = batch.items[at + FILES + i]
+        if ready.revents == 0i16 || ready.fd != b.senders[i].pipe { continue }
+        if (ready.revents & std.os.POLLOUT) != 0i16 { b.send_step(i, now_ms) } else { b.end(i) }
+    }
+    if batch.items[at].revents != 0i16 || batch.items[at + 1u64].revents != 0i16 {
+        b.hear_all(now_ms)
+    }
+    b.tidy()
+    assert b.current == NONE || b.current < FILES
+}
+
+priv fn Board.hear_all(mut b: Board, now_ms: u64) needs { host.Sys, std.os.Libc } {
+    assert b.senders.len == SENDERS
+    for slot in 0u64..FILES {
+        if b.parked[slot].socket < 0i32 { continue }
+        b.parked[slot].tender.hear()
+        while b.parked[slot].tender.take_ask() is .Some(pipe) { b.begin_sender(pipe, slot, now_ms) }
+    }
+    b.tidy()
+}
+
+/// Closing the pipe tells the reader that it gets nothing.
+priv fn Board.begin_sender(mut b: Board, pipe: i32, slot: u64, now_ms: u64)
+    needs { std.os.Libc } {
+    assert pipe >= 0i32
+    assert slot < FILES
+    for i in 0u64..SENDERS {
+        if b.senders[i].pipe >= 0i32 { continue }
+        if !make_patient(pipe) { break }
+        b.senders[i] = Sender { pipe: pipe, from: slot, at: 0u64, touched_ms: now_ms }
+        return
+    }
+    host.close(pipe)
+}
+
+/// A pipe never blocks for a step that `poll` allowed. Anything else must be told not to. The
+/// flags of a pipe may belong to the reader's program, so they stay as they are.
+priv fn make_patient(file: i32) -> bool needs { std.os.Libc } {
+    let about = std.sys.zero_stat()
+    assert file >= 0i32
+    let _ = std.os.Libc.fstat(file, mut about) catch { _ => return false }
+    if (std.sys.stat_mode(about) & 0xF000u16) == MODE_PIPE { return true }
+    let flags = std.os.Libc.fcntl(file, GET_FLAGS, 0i32) catch { _ => return false }
+    assert flags >= 0i32
+    let _ = std.os.Libc.fcntl(file, SET_FLAGS, flags | std.os.O_NONBLOCK) catch {
+        _ => return false
+    }
+    true
+}
+
+priv fn Board.end(mut b: Board, i: u64) needs { std.os.Libc } {
+    assert b.senders[i].pipe >= 0i32
+    host.close(b.senders[i].pipe)
+    b.senders[i] = NO_SENDER
+    assert b.senders[i].pipe < 0i32
+}
+
+/// Sends one step. Anything that goes wrong ends this reader only.
+priv fn Board.send_step(mut b: Board, i: u64, now_ms: u64)
+    needs { std.os.Libc, std.os.FdAtSys } {
+    let one = b.senders[i]
+    let size = b.parked[one.from].held.size
+    assert one.at < size
+    let inside = one.at % store.PAGE_SIZE
+    if !b.load(one.from, one.at - inside) {
+        b.end(i)
+        return
+    }
+    // A pipe may take fewer bytes than a step after a short write, so steps end at even places.
+    let most = std.num.min(STEP_SIZE - inside % STEP_SIZE, size - one.at)
+    let sent = std.os.Libc.write(one.pipe, b.page[inside..inside + most]) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => return,
+        _ => {
+            b.end(i)
+            return
+        }
+    }
+    assert sent >= 0i64 && sent.to_u64() <= most
+    b.senders[i].at += sent.to_u64()
+    b.senders[i].touched_ms = now_ms
+    if b.senders[i].at == size { b.end(i) }
+}
+
+/// Gives up on programs that stopped reading.
+pub fn Board.tick(mut b: Board, now_ms: u64) needs { std.os.Libc } {
+    assert b.senders.len == SENDERS
+    for i in 0u64..SENDERS {
+        let one = b.senders[i]
+        if one.pipe < 0i32 { continue }
+        assert now_ms >= one.touched_ms
+        if now_ms - one.touched_ms >= STALLED_MS { b.end(i) }
+    }
+    b.tidy()
+}

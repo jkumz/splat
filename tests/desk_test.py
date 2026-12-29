@@ -345,13 +345,19 @@ def test_bus_lost():
     r.end()
     print("bus: lost and found again, hanging, never there")
 
-def send_words(text):
-    """As a capture does it."""
+def door():
+    """The address where the resident waits for captures."""
+    if hasattr(c, "door"):
+        return c.door()
     atom = struct.unpack_from("<I", c.call(16, 0, struct.pack("<Hxx", 14) + b"_SHOT_RESIDENT"), 8)
     window = struct.unpack_from("<I", c.call(23, 0, struct.pack("<I", atom[0])), 8)[0]
     a = c.call(20, 0, struct.pack("<IIIII", window, atom[0], 0, 0, 64))
+    return a[32:32 + struct.unpack_from("<I", a, 16)[0]]
+
+def send_words(text):
+    """As a capture does it."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    s.connect(b"\0" + a[33:32 + struct.unpack_from("<I", a, 16)[0]])
+    s.connect(b"\0" + door()[1:])
     s.send(b"SHOT" + struct.pack("<IIII", 1, 2, len(text), 0) + bytes(36) + text)
     s.close()
 
@@ -482,7 +488,7 @@ def test_steady():
 only = os.environ.get("ONLY")
 try:
     for name, test in list(globals().items()):
-        if name.startswith("test_") and (not only or only == name):
+        if name.startswith("test_") and (not only or name in only.split()):
             test()
     print("ok")
 except BaseException:

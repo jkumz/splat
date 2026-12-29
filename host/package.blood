@@ -6,6 +6,6 @@ Package {
         "setsockopt", "sendmsg", "recvmsg", "memcpy", "signalfd", "sigprocmask", "posix_spawn",
         "posix_spawnattr_*", "posix_spawn_file_actions_*", "waitpid", "kill", "fstatfs",
         "send", "recv", "fallocate", "shutdown", "prctl", "getpid", "dup3",
-        "memfd_create", "ftruncate", "pwrite", "mmap", "munmap",
+        "getpeername", "pipe2", "fcntl", "memfd_create", "ftruncate", "pwrite", "mmap", "munmap",
     ] }
 }

@@ -1,0 +1,271 @@
+/// Offers one picture on the clipboard, on a connection of its own. Such a connection needs no
+/// window and no focus, and it can be passed on whole to another program of ours.
+///
+/// `ext_data_control_manager_v1` and the older `zwlr_data_control_manager_v1` have the same
+/// requests and events under two names. Compositors drop the older one step by step.
+namespace way
+
+const NEWER: str = "ext_data_control_manager_v1"
+const OLDER: str = "zwlr_data_control_manager_v1"
+pub const PICTURE_TYPE: str = "image/png"
+/// Programs that asked for the picture and were not served yet. The compositor sends more only
+/// if as many programs paste at the same moment.
+const ASKS_MAX: u64 = 8u64
+const TYPE_MAX: u64 = 32u64
+
+pub struct Tender {
+    link: Link
+    registry: u32
+    seat: Offer
+    older: Offer
+    newer: Offer
+    /// The answer to our last question, and whether it came.
+    question: u32
+    answered: bool
+    /// Our object for the picture, or 0.
+    source: u32
+    /// What is on the clipboard now, or 0.
+    selected: u32
+    /// Somebody else copied, or the desktop ended.
+    pub lost: bool
+    asks: [i32; 8]
+    asks_count: u64
+}
+
+/// Takes all memory it will ever use.
+pub fn Tender.new() -> Tender {
+    let none = Offer { name: 0u32, version: 0u32 }
+    assert ASKS_MAX == 8u64
+    assert PICTURE_TYPE.len() < TYPE_MAX
+    Tender {
+        link: Link.new(-1i32, OBJECTS_FEW), registry: 0u32, seat: none, older: none, newer: none,
+        question: 0u32, answered: false, source: 0u32, selected: 0u32, lost: true,
+        asks: [-1i32; 8], asks_count: 0u64,
+    }
+}
+
+priv fn Tender.restart(mut t: Tender, fd: i32) needs { std.os.Libc } {
+    let none = Offer { name: 0u32, version: 0u32 }
+    assert t.lost
+    t.close()
+    t.link.restart(fd)
+    t.seat = none
+    t.older = none
+    t.newer = none
+    t.source = 0u32
+    t.selected = 0u32
+    t.lost = false
+    assert t.asks_count == 0u64
+}
+
+/// Closes the files. Whoever owns the socket closes it.
+pub fn Tender.close(mut t: Tender) needs { std.os.Libc } {
+    while t.take_ask() is .Some(file) { host.close(file) }
+    t.link.close()
+    t.lost = true
+    assert t.asks_count == 0u64
+}
+
+/// Puts the picture on the clipboard over a new connection. Says if it is there now: some
+/// compositors refuse without a word.
+pub fn Tender.claim(mut t: Tender, fd: i32) -> bool
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    t.restart(fd)
+    t.registry = t.link.make(Kind.Registry)?
+    t.tell(1u32, 1u32, [t.registry])?
+    t.sync()?
+    if t.seat.version == 0u32 { fail way.Error.Missing { name: "wl_seat" } }
+    let seat = t.bind(t.seat, "wl_seat", Kind.Seat)?
+    let boards = if t.newer.version > 0u32 {
+        t.bind(t.newer, NEWER, Kind.Boards)?
+    } else if t.older.version > 0u32 {
+        t.bind(t.older, OLDER, Kind.Boards)?
+    } else { fail way.Error.Missing { name: "a clipboard for programs without a window" } }
+    let board = t.link.make(Kind.Board)?
+    t.tell(boards, 1u32, [board, seat])?
+    // What is there now is told first. It must not pass for ours.
+    t.sync()?
+    t.drop_selected()?
+    t.source = t.link.make(Kind.Tender)?
+    t.tell(boards, 0u32, [t.source])?
+    t.link.begin(t.source, 0u32)?
+    t.link.put_text(PICTURE_TYPE)
+    t.link.finish()
+    t.tell(board, 0u32, [t.source])?
+    t.sync()?
+    let ours = t.selected != 0u32 && !t.lost
+    // Without them only two events are left: somebody pastes, or somebody else copied.
+    t.drop_selected()?
+    t.link.destroy(board, 1u32)?
+    t.link.destroy(boards, 2u32)?
+    t.sync()?
+    assert t.selected == 0u32
+    ours && !t.lost
+}
+
+/// Goes on with a picture that another program of ours offered on this connection.
+pub fn Tender.adopt(mut t: Tender, fd: i32, source: u32) -> bool needs { std.os.Libc } {
+    if source < 2u32 || source.to_u64() >= OBJECTS_FEW { return false }
+    t.restart(fd)
+    t.link.adopt(source, Kind.Tender)
+    t.source = source
+    assert !t.lost
+    true
+}
+
+/// Gives the number that `adopt` needs. After this the connection must not be used here. None if
+/// there is nothing to pass on.
+pub fn Tender.give(mut t: Tender) -> Option<u32> needs { host.Sys, std.os.Libc } {
+    // An event that came half would be cut in two.
+    for _ in 0u64..100u64 {
+        t.hear()
+        if t.lost { return .None }
+        if t.link.is_even() && t.asks_count == 0u64 { return .Some(t.source) }
+        if t.asks_count > 0u64 { return .None }
+        let _ = t.link.stream.wait(false, 10u64) catch { _ => return .None }
+    }
+    assert !t.lost
+    .None
+}
+
+/// Handles what the compositor sent, without waiting.
+pub fn Tender.hear(mut t: Tender) needs { host.Sys, std.os.Libc } {
+    if t.lost { return }
+    let more = true
+    // An endless talker gets its turn again with the next `poll`.
+    for _ in 0u64..256u64 {
+        if !more || t.lost { return }
+        more = t.look(1u64) catch {
+            _ => {
+                t.lost = true
+                return
+            }
+        }
+    }
+    assert !t.lost
+}
+
+/// A pipe that wants the picture. The caller must close it.
+pub fn Tender.take_ask(mut t: Tender) -> Option<i32> {
+    assert t.asks_count <= ASKS_MAX
+    if t.asks_count == 0u64 { return .None }
+    t.asks_count -= 1u64
+    let file = t.asks[t.asks_count]
+    assert file >= 0i32
+    t.asks[t.asks_count] = -1i32
+    .Some(file)
+}
+
+priv fn Tender.tell(mut t: Tender, object: u32, request: u32, fields: [u32])
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert object != 0u32
+    assert fields.len <= 4u64
+    t.link.begin(object, request)?
+    for i in 0u64..fields.len { t.link.put(fields[i]) }
+    t.link.finish()
+}
+
+priv fn Tender.bind(mut t: Tender, offer: Offer, name: str, kind: Kind) -> u32
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let object = t.link.make(kind)?
+    assert offer.version > 0u32
+    assert t.registry != 0u32
+    t.link.begin(t.registry, 0u32)?
+    t.link.put(offer.name)
+    t.link.put_text(name)
+    t.link.put(1u32)
+    t.link.put(object)
+    t.link.finish()
+    object
+}
+
+priv fn Tender.drop_selected(mut t: Tender)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if t.selected != 0u32 { t.link.destroy(t.selected, 1u32)? }
+    t.selected = 0u32
+    assert t.selected == 0u32
+}
+
+/// Waits until everything sent so far was handled.
+priv fn Tender.sync(mut t: Tender) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    t.question = t.link.make(Kind.Callback)?
+    t.answered = false
+    t.tell(1u32, 0u32, [t.question])?
+    let until = std.perf.now_ns() + WAIT_MS * 1_000_000u64
+    while !t.answered {
+        if std.perf.now_ns() >= until { fail way.Error.Silent }
+        if !t.look(until)? { fail way.Error.Silent }
+    }
+    assert t.answered
+}
+
+/// Handles one event. Gives false when none came until `until_ns`.
+priv fn Tender.look(mut t: Tender, until_ns: u64) -> bool
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if !t.link.next(until_ns)? { return false }
+    assert t.link.kind != Kind.Free
+    match t.link.kind {
+        Kind.Registry => t.on_registry()?,
+        Kind.Callback => { t.answered = t.answered || t.link.object == t.question }
+        Kind.Board => t.on_board()?,
+        Kind.Tender => t.on_tender()?,
+        _ => (),
+    }
+    true
+}
+
+priv fn Tender.on_registry(mut t: Tender) fails { way.Error } {
+    if t.link.event != 0u32 { return }
+    let name = t.link.word()?
+    let text: [u8; 64] = [0u8; 64]
+    let size = t.link.copy_text(mut text)?
+    let offer = Offer { name: name, version: t.link.word()? }
+    if offer.version == 0u32 { fail way.Error.Broken }
+    assert size <= text.len
+    let interface = text[0u64..size]
+    if is_named(interface, "wl_seat") && t.seat.version == 0u32 { t.seat = offer }
+    if is_named(interface, OLDER) { t.older = offer }
+    if is_named(interface, NEWER) { t.newer = offer }
+}
+
+priv fn Tender.on_board(mut t: Tender) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert t.link.kind == Kind.Board
+    let object = if t.link.event == 2u32 { 0u32 } else { t.link.word()? }
+    match t.link.event {
+        0u32 => t.link.meet(object, Kind.Bid)?,
+        1u32 => {
+            if object != 0u32 && !t.link.is_alive(object) { fail way.Error.Broken }
+            if t.selected != object { t.drop_selected()? }
+            t.selected = object
+        }
+        // The seat went away.
+        2u32 => { t.lost = true }
+        // What the middle button pastes. It is no concern of ours.
+        3u32 => {
+            if object != 0u32 && object != t.selected && t.link.is_alive(object) {
+                t.link.destroy(object, 1u32)?
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn Tender.on_tender(mut t: Tender) needs { std.os.Libc } fails { way.Error } {
+    assert t.link.object == t.source
+    if t.link.event == 1u32 {
+        t.lost = true
+        return
+    }
+    if t.link.event != 0u32 { return }
+    let text: [u8; 32] = [0u8; 32]
+    let size = t.link.copy_text(mut text)?
+    let right = is_named(text[0u64..size], PICTURE_TYPE)
+    if !right || t.asks_count == ASKS_MAX {
+        // The reader sees at once that it gets nothing.
+        t.link.drop_file()
+        return
+    }
+    t.asks[t.asks_count] = t.link.take_file()
+    t.asks_count += 1u64
+    assert t.asks_count <= ASKS_MAX
+}

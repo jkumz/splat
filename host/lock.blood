@@ -1,0 +1,99 @@
+/// Locks on single bytes of a file. The kernel drops them with their holder, however it ends.
+namespace host
+
+const ASK_LOCK: i32 = 36i32
+const SET_LOCK: i32 = 37i32
+const WRITE_LOCK: u64 = 1u64
+const NO_LOCK: u64 = 2u64
+/// `O_NOFOLLOW | O_LARGEFILE`. x86 and ARM have the two bits the other way round, so both together
+/// mean the same on either.
+const NOT_LINKS: i32 = 0x2_8000i32
+/// Times that a file may be removed while we take a lock in it.
+const REMOVALS_MAX: u64 = 3u64
+
+/// 64-bit Linux `struct flock`: type and origin, start, size, process.
+priv fn lock_of(byte: u64) -> [u64; 4] {
+    assert byte < 1_024u64
+    assert WRITE_LOCK < 0x1_0000u64
+    [WRITE_LOCK, byte, 1u64, 0u64]
+}
+
+/// Says if somebody has the lock.
+pub fn is_locked(fd: i32, byte: u64) -> bool needs { host.Sys } {
+    let lock = lock_of(byte)
+    assert fd >= 0i32
+    let _ = host.Sys.record_lock(fd, ASK_LOCK, mut lock) catch { _ => return false }
+    assert lock[1u64] == byte
+    (lock[0u64] & 0xFFFFu64) != NO_LOCK
+}
+
+@derive(Copy, Eq)
+pub enum Claim {
+    /// Ours until this file is closed.
+    Ours(i32)
+    Taken
+    /// The file system does not let us.
+    Nowhere
+}
+
+/// Takes the lock of one byte in the file at `path`, which is made if it is not there.
+pub fn claim_byte(path: str, byte: u64) -> Claim
+    needs { host.Sys, std.os.Libc, std.os.FdAtSys } {
+    assert path.starts_with("/")
+    assert byte < 1_024u64
+    for _ in 0u64..REMOVALS_MAX {
+        let .Some(fd) = open_locks(path, true) else { return Claim.Nowhere }
+        let lock = lock_of(byte)
+        let _ = host.Sys.record_lock(fd, SET_LOCK, mut lock) catch {
+            std.os.Errno { code } => {
+                close(fd)
+                let taken = code == std.os.EAGAIN || code == std.os.EACCES
+                return if taken { Claim.Taken } else { Claim.Nowhere }
+            }
+        }
+        // Who comes next must find our lock, so the path must still lead to this file.
+        if leads_to(path, fd) { return Claim.Ours(fd) }
+        close(fd)
+    }
+    Claim.Nowhere
+}
+
+/// The file is never removed by us: that would let two programs lock two files. The sticky bit
+/// keeps those away that clean up old files.
+pub fn open_locks(path: str, make: bool) -> Option<i32> needs { std.os.Libc } {
+    let kind = std.os.O_RDWR | std.os.O_CLOEXEC | NOT_LINKS | std.os.O_NONBLOCK
+    let flags = if make { kind | std.os.O_CREAT } else { kind }
+    let file = std.os.open_bytes(path, flags, 896u32) catch { _ => return .None }
+    let fd = std.os.into_raw(move file)
+    assert fd >= 0i32
+    let about = std.sys.zero_stat()
+    let _ = std.os.Libc.fstat(fd, mut about) catch { _ => -1i32 }
+    if (std.sys.stat_mode(about) & 0xF000u16) == 0x8000u16 { return .Some(fd) }
+    close(fd)
+    .None
+}
+
+priv fn leads_to(path: str, fd: i32) -> bool needs { std.os.Libc, std.os.FdAtSys } {
+    let ours = std.sys.zero_stat()
+    let there = std.sys.zero_stat()
+    assert fd >= 0i32
+    assert path.len() > 1u64
+    let _ = std.os.Libc.fstat(fd, mut ours) catch { _ => return false }
+    let _ = std.os.FdAtSys.stat(path, mut there) catch { _ => return false }
+    std.sys.stat_ino(ours) == std.sys.stat_ino(there)
+        && std.sys.stat_dev(ours) == std.sys.stat_dev(there)
+}
+
+/// The path of the socket that this connection leads to, if it has one.
+pub fn peer_path(fd: i32) -> Option<str> needs { host.Sys } {
+    let address: [u8; 110] = [0u8; 110]
+    let size: [u32; 1] = [110u32]
+    assert fd >= 0i32
+    assert address.len == ADDRESS_SIZE
+    let _ = host.Sys.getpeername(fd, mut address, mut size) catch { _ => return .None }
+    if address[0u64] != LOCAL.to_u8() || address[2u64] != 47u8 { return .None }
+    let end: u64 = 2u64
+    while end < ADDRESS_SIZE && address[end] != 0u8 { end += 1u64 }
+    let path = std.bytes.to_str(address[2u64..end]) catch { _ => return .None }
+    .Some(path.clone())
+}

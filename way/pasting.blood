@@ -1,0 +1,96 @@
+/// Reads text from the clipboard: what a window with the keyboard may do on every desktop.
+namespace way
+
+/// The names under which programs offer text, best first. All of them mean UTF-8 today.
+const TEXT_TYPES: [str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+
+pub struct Pasting {
+    boards: u32
+    board: u32
+    /// What is on the clipboard now, or 0.
+    selected: u32
+    /// For each object of the compositor the best type of text that it offers, or 3.
+    best: [u64; 32]
+}
+
+pub fn Pasting.new() -> Pasting {
+    assert THEIRS_MAX == 32u64
+    assert TEXT_TYPES.len == 3u64
+    Pasting { boards: 0u32, board: 0u32, selected: 0u32, best: [TEXT_TYPES.len; 32] }
+}
+
+/// Without a clipboard everything else still works.
+fn Desk.open_pasting(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.hand.seat != 0u32
+    assert d.pasting.board == 0u32
+    d.pasting.boards = d.bind(d.boards, "wl_data_device_manager", 1u32, Kind.Boards)?
+    if d.pasting.boards == 0u32 { return }
+    d.pasting.board = d.link.make(Kind.Board)?
+    d.tell(d.pasting.boards, 1u32, [d.pasting.board.to_i64(), d.hand.seat.to_i64()])?
+}
+
+fn Desk.on_board(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    assert d.link.kind == Kind.Board
+    match d.link.event {
+        0u32 => {
+            let object = d.link.word()?
+            d.link.meet(object, Kind.Bid)?
+            d.pasting.best[(object - THEIRS).to_u64()] = TEXT_TYPES.len
+        }
+        // Something is dragged over us. We want nothing of it.
+        1u32 => {
+            for _ in 0u64..4u64 { let _ = d.link.word()? }
+            let object = d.link.word()?
+            if object != d.pasting.selected { d.drop_bid(object)? }
+        }
+        5u32 => {
+            let object = d.link.word()?
+            if object != 0u32 && !d.link.is_alive(object) { fail way.Error.Broken }
+            if object != d.pasting.selected { d.drop_bid(d.pasting.selected)? }
+            d.pasting.selected = object
+        }
+        _ => (),
+    }
+}
+
+priv fn Desk.drop_bid(mut d: Desk, object: u32)
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if object == 0u32 || !d.link.is_alive(object) { return }
+    assert object >= THEIRS
+    d.link.destroy(object, 2u32)?
+    assert !d.link.is_alive(object)
+}
+
+fn Desk.on_bid(mut d: Desk) fails { way.Error } {
+    assert d.link.kind == Kind.Bid
+    if d.link.event != 0u32 { return }
+    let text: [u8; 32] = [0u8; 32]
+    let size = d.link.copy_text(mut text)?
+    let slot = (d.link.object - THEIRS).to_u64()
+    assert size <= text.len
+    for i in 0u64..TEXT_TYPES.len {
+        if is_named(text[0u64..size], TEXT_TYPES[i]) {
+            d.pasting.best[slot] = std.num.min(d.pasting.best[slot], i)
+        }
+    }
+}
+
+/// Asks for the text on the clipboard. Gives a pipe that never blocks, which the caller must
+/// close, or none if there is no text.
+pub fn Desk.ask_text(mut d: Desk) -> Option<i32>
+    needs { host.Sys, std.os.Libc } fails { way.Error } {
+    let object = d.pasting.selected
+    if object == 0u32 { return .None }
+    let best = d.pasting.best[(object - THEIRS).to_u64()]
+    if best >= TEXT_TYPES.len { return .None }
+    let (ours, theirs) = host.pipe() catch { _ => return .None }
+    // The end for the writer must close here, or we would never see the end of the text.
+    defer { host.close(theirs) }
+    errdefer { host.close(ours) }
+    d.link.begin(object, 1u32)?
+    d.link.put_text(TEXT_TYPES[best])
+    d.link.finish_with(theirs)?
+    assert ours >= 0i32
+    assert ours != theirs
+    .Some(ours)
+}

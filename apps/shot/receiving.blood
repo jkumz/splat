@@ -1,0 +1,69 @@
+/// Pasting on Wayland. The owner of the clipboard writes into a pipe of ours, as slowly and as
+/// much as it likes. What does not fit into a text is left out.
+namespace shot
+
+/// How soon the next piece is looked for.
+const PIECE_MS: u64 = 10u64
+const PIECES_MAX: u64 = 16u64
+
+struct Receipt {
+    /// Where the text arrives, or negative.
+    pipe: i32
+    since_ms: u64
+    bytes: Vec<u8>
+    size: u64
+}
+
+fn Receipt.new() -> Receipt {
+    assert core.TEXT_MAX > 0u64
+    assert core.TEXT_MAX <= 4_096u64
+    Receipt {
+        pipe: -1i32, since_ms: 0u64, bytes: std.Vec.filled<u8>(core.TEXT_MAX, 0u8), size: 0u64,
+    }
+}
+
+fn Receipt.close(mut r: Receipt) needs { std.os.Libc } {
+    if r.pipe >= 0i32 { host.close(r.pipe) }
+    r.pipe = -1i32
+    r.size = 0u64
+    assert r.pipe < 0i32
+}
+
+/// Asks the owner of the clipboard, if the user pressed Ctrl+V.
+fn Cover.begin_paste(mut s: Cover) needs { host.Sys, std.os.Libc } fails { way.Error } {
+    if !s.inner.takes_paste() { return }
+    let now = s.now_ms()
+    assert now >= s.receipt.since_ms
+    if s.receipt.pipe >= 0i32 { return }
+    let .Some(pipe) = s.desk.ask_text()? else { return }
+    s.receipt.pipe = pipe
+    s.receipt.since_ms = now
+    s.receipt.size = 0u64
+    assert s.receipt.pipe >= 0i32
+}
+
+/// Takes what arrived, and uses the text once all of it is there.
+fn Cover.hear_paste(mut s: Cover) needs { std.os.Libc } {
+    if s.receipt.pipe < 0i32 { return }
+    let now = s.now_ms()
+    let late = now - s.receipt.since_ms >= PASTE_MS
+    // Half a text would look like a whole one, so a late one is dropped.
+    if !s.inner.is_writing() || late { return s.receipt.close() }
+    for _ in 0u64..PIECES_MAX {
+        let from = s.receipt.size
+        assert from < core.TEXT_MAX
+        let got = std.os.Libc.read(
+            s.receipt.pipe, mut s.receipt.bytes.slice_mut(from, core.TEXT_MAX),
+        ) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => return,
+            _ => return s.receipt.close()
+        }
+        s.receipt.size += got.to_u64()
+        s.receipt.since_ms = now
+        assert s.receipt.size <= core.TEXT_MAX
+        if got > 0i64 && s.receipt.size < core.TEXT_MAX { continue }
+        s.typist.composer.clear()
+        s.inner.paste(s.receipt.bytes[0u64..s.receipt.size], false)
+        return s.receipt.close()
+    }
+}

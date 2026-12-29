@@ -1,0 +1,144 @@
+/// The program that stays, on Wayland. There the desktop owns the keys, so it waits for no
+/// hotkey: the user tells the desktop to run `shot gui`. Everything else is as on X11.
+///
+/// All memory is taken before the first wait.
+namespace shot
+
+const SETTLER_WAITS: u64 = 1u64 + KEEPER_WAITS + clip.BOARD_WAITS
+/// Where the places of `keeper` and `board` begin among the files that `poll` waits for.
+const KEEPER_AT: u64 = 1u64
+const BOARD_AT: u64 = KEEPER_AT + KEEPER_WAITS
+const HOTKEY_ELSEWHERE: str =
+    "On Wayland, set the hotkey in the settings of the desktop. Its command is: shot gui"
+
+struct Settler {
+    keeper: Keeper
+    board: clip.Board
+    /// The connection that ends with the session. Nothing is asked on it.
+    link: i32
+    /// Where the desktop listens, for the connections of later pictures.
+    path: str
+    /// The lock file with our seat, or negative.
+    seat: i32
+}
+
+/// Runs until a signal, the user or the end of the session ends it. Takes over `link`.
+fn settle(o: Options, link: i32) -> u8
+    needs { host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Env,
+        std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    assert o.stay
+    assert link >= 0i32
+    let signals = host.watch_signals() catch { _ => return stop("signals cannot be watched") }
+    host.outlive_readers()
+    let s = open_settler(o, link, signals) catch {
+        Failure.Open => {
+            std.sys.Stdio.eprintln("shot: already running on this desktop")
+            return 0u8
+        }
+        _ => return stop("no lock file can be made in XDG_RUNTIME_DIR"),
+    }
+    if o.hotkey is .Some(_) { std.sys.Stdio.eprintln("shot: ${HOTKEY_ELSEWHERE}") }
+    let _ = s.keeper.desk.connect(now_ms())
+    // Memory that starting up needed once goes back to the system.
+    let _ = std.mem.trim_heap()
+    let taken = std.perf.heap_allocs()
+    while s.keeper.life == Life.Working { s.turn() }
+    tell_stats(std.perf.heap_allocs() - taken)
+    let ended = s.link < 0i32
+    s.leave()
+    if ended { stop("the desktop ended") } else { 0u8 }
+}
+
+/// Becomes the resident of this desktop. Fails with `Open` if there is one already.
+priv fn open_settler(o: Options, link: i32, signals: i32) -> Settler
+    needs { host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        std.sys.Random } fails { Failure, std.os.Errno } {
+    let name = new_name()?
+    // We listen before anybody can read the name.
+    let door = host.listen_at(name)?
+    errdefer { host.close(door) }
+    let seat = match take_seat(link, SEAT_RESIDENT) {
+        .Ours(file) => file,
+        .Taken => fail Failure.Open,
+        // Nobody could find us.
+        .Nowhere => fail Failure.NoServer,
+    }
+    errdefer { host.close(seat) }
+    write_door(seat, SEAT_RESIDENT, name)?
+    assert seat >= 0i32
+    assert signals >= 0i32
+    Settler {
+        keeper: Keeper.new(o, door, signals), board: clip.Board.new(), link: link, seat: seat,
+        path: desktop_path() ?? "/",
+    }
+}
+
+/// One round: wait for anything, then handle everything that waits.
+priv fn Settler.turn(mut s: Settler)
+    needs { host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Clock, std.sys.Stdio } {
+    let batch = std.os.poll_batch(s.link, std.os.POLLIN)
+    s.keeper.waits(mut batch, KEEPER_AT)
+    s.board.waits(mut batch, BOARD_AT)
+    let now = now_ms()
+    let next = s.keeper.deadline(now)
+    // Readers that stopped are looked for once a second.
+    if s.board.is_busy() { next = std.num.min(next, now + 1_000u64) }
+    let wait = if next > now { next - now } else { 0u64 }
+    assert wait <= WAIT_MAX_MS
+    assert SETTLER_WAITS <= batch.items.len
+    let _ = std.os.Libc.poll(
+        mut batch, std.ffi.CNfds.from_u64(SETTLER_WAITS), wait.to_i32(),
+    ) catch { std.os.Errno { .. } => 0i32 }
+    now = now_ms()
+    s.board.serve(batch, BOARD_AT, now)
+    if batch.items[0u64].revents != 0i16 { s.hear_session() }
+    if s.keeper.hear(batch, KEEPER_AT) is .Some(v) {
+        // A new picture gets a connection of its own.
+        let fresh = if v.note.since == 0u32 { join_at(s.path) ?? -1i32 } else { -1i32 }
+        let taken = clip.take_for_board(
+            mut s.keeper.mail, v.guest, v.note, v.file, fresh, mut s.board,
+        )
+        s.keeper.end_visit(v, taken)
+    }
+    now = now_ms()
+    s.keeper.keep_time(now)
+    s.board.tick(now)
+    // Last, because everything before it may have words for the user.
+    s.keeper.hear_desk()
+}
+
+/// The desktop has nothing to say to us, unless it ends.
+priv fn Settler.hear_session(mut s: Settler) needs { host.Sys, std.os.Libc } {
+    let bytes: [u8; 64] = [0u8; 64]
+    assert s.link >= 0i32
+    let got = host.get(s.link, mut bytes, false) catch { _ => .Some(0u64) }
+    if got != .Some(0u64) { return }
+    host.close(s.link)
+    s.link = NO_ONE
+    s.keeper.life = Life.Leaving
+    assert s.link == NO_ONE
+}
+
+/// Ends in order. The clipboard goes on living in a holder, over the same connection, so that
+/// it is never empty and no history sees it twice.
+priv fn Settler.leave(mut s: Settler)
+    needs { host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Clock, std.sys.Env,
+        std.sys.Fs, std.sys.Stdio } {
+    assert s.keeper.life == Life.Leaving
+    s.keeper.leave()
+    // The next resident may begin now.
+    host.close(s.seat)
+    s.seat = NO_ONE
+    if s.link >= 0i32 && s.board.pass(now_ms()) is .Some(p) {
+        // If this fails there is no one to tell. The clipboard then ends with us.
+        let _ = start_holder(
+            mut s.keeper.mail, p.file, p.size, p.key, p.source, p.socket,
+        ) catch { _ => false }
+    }
+    s.board.leave()
+    let end = now_ms() + 2u64 * PATIENCE_MS
+    while now_ms() < end && (s.keeper.child >= 0i32 || s.board.is_busy()) { s.turn() }
+    if s.link >= 0i32 { host.close(s.link) }
+    s.link = NO_ONE
+    assert s.keeper.life == Life.Leaving
+}

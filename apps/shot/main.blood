@@ -263,7 +263,7 @@ priv fn draw(o: Options) -> str
 }
 
 /// For the tests.
-priv fn tell_stats(taken: u64) needs { std.sys.Env, std.sys.Stdio } {
+fn tell_stats(taken: u64) needs { std.sys.Env, std.sys.Stdio } {
     assert taken < 1u64 << 62u64
     assert EXIT_CANCELLED != 0u8
     if std.sys.Env.var("SHOT_STATS") is .None { return }
@@ -280,6 +280,8 @@ priv fn draw_wayland(o: Options, socket: i32) -> str
     let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
     defer { try { std.os.close(move scratch)? } catch { _ => () } }
     assert socket >= 0i32
+    let seat = take_seat(socket, SEAT_SELECTOR)
+    if seat == host.Claim.Taken { fail Failure.Open }
     x11.keep_alive(ALIVE_SECONDS)
     provide { store.Disk.File(scratch.borrow().raw_fd()) } {
         let (s, sheet) = open_cover(o, socket)?
@@ -287,6 +289,8 @@ priv fn draw_wayland(o: Options, socket: i32) -> str
             let verdict = s.run()?
             s.close()
             host.close(socket)
+            // The next selector may open while this picture is still being compressed.
+            if seat is .Ours(file) { host.close(file) }
             s.finish()?
             x11.keep_alive(WRITE_SECONDS)
             tell_stats(s.taken_later)

@@ -1,88 +1,25 @@
-/// The program that stays: it waits for the hotkey, starts one capture at a time, keeps the
+/// The program that stays, on X11: it waits for the hotkey, starts one capture at a time, keeps the
 /// clipboard, and tells the user what went wrong. It never holds a picture in memory.
 ///
 /// All memory is taken before the first wait.
 namespace shot
 
-/// A second press this soon is a slip of the finger.
-const DOUBLE_PRESS_MS: u64 = 1_000u64
-/// How long a capture may stay stopped, or take to end when asked.
-const PATIENCE_MS: u64 = 2_000u64
-/// A capture that connected must send its packet within this time.
-const GUEST_MS: u64 = 1_000u64
 /// Several changes of the keyboard map come together.
 const QUIET_MS: u64 = 100u64
-const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
-const NO_ONE: i32 = -1i32
-const WAITS: u64 = 4u64
-const WAIT_MAX_MS: u64 = 3_600_000u64
-
 const HOTKEY_TAKEN: str = "It is already used by the desktop or another program."
+const HOTKEY_MISSING: str = "This keyboard does not have the key."
 /// Stands in when the user wants no hotkey. It is never grabbed.
 const NO_CHORD: x11.Chord = x11.Chord {
     symbol: 0u32, code: 8u8, control: false, shift: false, alt: false, super: false,
 }
-
-/// After a click in a panel's menu, until that menu is off the screen.
-const MENU_MS: u64 = 150u64
-/// The words of a failed capture take a moment longer than its end.
-const WORDS_MS: u64 = 300u64
-
-/// What to start.
-@derive(Copy, Eq)
-priv enum Job { Select, Copy, Save }
-
-@derive(Copy, Eq)
-priv enum Life { Working, Leaving }
 
 pub struct Resident {
     priv link: x11.Connection
     priv owner: clip.Owner
     priv hotkey: x11.Hotkey
     priv has_hotkey: bool
-    priv mail: host.Mail
-    /// What can be started, in the order of `Job`.
-    priv programs: Vec<host.Program>
-    priv desk: Desk
-    priv life: Life
-    /// Sockets: where captures connect, and the one that is connected.
-    priv door: i32
-    priv guest: i32
-    priv guest_since: u64
-    /// The capture that runs, and when it started.
-    priv child: i32
-    priv child_since: u64
-    /// When a capture that does not end is killed.
-    priv child_deadline: u64
-    /// The hotkey was pressed when the capture was only writing its file.
-    priv again: Option<Job>
-    /// A capture to start a little later.
-    priv soon: Option<Job>
-    priv soon_at: u64
-    /// The capture said how it went.
-    priv told: bool
-    /// When to say that a capture failed, if it did not say so itself.
-    priv silent_at: u64
+    priv keeper: Keeper
     priv map_check: u64
-    priv signals: i32
-    /// Pieces of memory taken before the first wait.
-    priv taken: u64
-}
-
-priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
-
-/// A name nobody can guess, so nobody can take it before us.
-priv fn new_name() -> str needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
-    let random = std.sys.Random.bytes(16u64)?
-    let name = "@shot-"
-    let letters = "0123456789abcdef"
-    assert random.len() == 16u64
-    for i in 0u64..16u64 {
-        std.text.push_byte(mut name, letters.byte((random[i] >> 4u8).to_u64()))
-        std.text.push_byte(mut name, letters.byte((random[i] & 15u8).to_u64()))
-    }
-    assert name.len() == 38u64
-    name
 }
 
 /// Becomes the resident of this display. Gives none if there is one already.
@@ -101,24 +38,12 @@ priv fn open_resident(o: Options, address: x11.Address, signals: i32) -> Option<
         host.close(door)
         return .None
     }
-    let programs: Vec<host.Program> = []
-    let select: [str; 2] = ["gui", "--tell"]
-    let copy: [str; 3] = ["full", "--tell", "-c"]
-    let save: [str; 2] = ["full", "--tell"]
-    programs.push(host.Program.new(select, environment()))
-    programs.push(host.Program.new(copy, environment()))
-    programs.push(host.Program.new(save, environment()))
     let owner = clip.Owner.new(mut c)?
     assert signals >= 0i32
     .Some(Resident {
         link: move c, owner: move owner,
         hotkey: x11.Hotkey.new(o.hotkey ?? NO_CHORD), has_hotkey: o.hotkey is .Some(_),
-        mail: host.Mail.new(), programs: move programs, desk: Desk.new(o),
-        life: Life.Working, door: door, guest: NO_ONE, guest_since: 0u64, child: NO_ONE,
-        child_since: 0u64, child_deadline: NEVER, again: .None, soon: .None,
-        soon_at: NEVER, silent_at: NEVER, told: false,
-        map_check: 0u64,
-        signals: signals, taken: 0u64,
+        keeper: Keeper.new(o, door, signals), map_check: 0u64,
     })
 }
 
@@ -128,8 +53,10 @@ pub fn stay(o: Options) -> u8
         std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     assert o.stay
     assert !o.gui
+    if join() is .Some(link) { return settle(o, link) }
     stay_until_told(o) catch {
-        Failure.NoDisplay => return stop("DISPLAY is not set to a local X11 display such as :0"),
+        Failure.NoDisplay => return stop(
+            "neither WAYLAND_DISPLAY nor DISPLAY names a desktop that answers"),
         Failure.NoServer => return stop("no X11 server answers on this DISPLAY"),
         x11.Error.Denied => return stop("the X11 server refused the login, check XAUTHORITY"),
         _ => return stop("the connection to the X11 server broke"),
@@ -153,12 +80,11 @@ priv fn stay_until_told(o: Options)
             return
         }
         // First the bus, so that a problem with the hotkey can be shown.
-        let _ = r.desk.connect(now_ms())
+        let _ = r.keeper.desk.connect(now_ms())
         r.look_up_hotkey()?
-        r.taken = std.perf.heap_allocs()
         // Memory that starting up needed once goes back to the system.
         let _ = std.mem.trim_heap()
-        while r.life == Life.Working { r.turn(link)? }
+        while r.keeper.life == Life.Working { r.turn(link)? }
         r.leave(link)?
     }
 }
@@ -168,70 +94,40 @@ priv fn Resident.turn(mut r: Resident, link: i32)
     needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Clock,
         std.sys.Stdio } fails { x11.Error } {
     let batch = std.os.poll_batch(link, std.os.POLLIN)
-    // While one capture talks, others wait outside.
-    let door = if r.guest >= 0i32 { r.guest } else { r.door }
-    batch.items[1u64] = std.os.PollFd { fd: door, events: std.os.POLLIN, revents: 0i16 }
-    batch.items[2u64] = std.os.PollFd { fd: r.signals, events: std.os.POLLIN, revents: 0i16 }
-    if r.life == Life.Working { batch.items[3u64] = r.desk.waits() }
+    r.keeper.waits(mut batch, 1u64)
     let wait = if r.link.has_event() { 0u64 } else { r.patience(now_ms()) }
     assert wait <= WAIT_MAX_MS
     let _ = std.os.Libc.poll(
-        mut batch, std.ffi.CNfds.from_u64(WAITS), wait.to_i32(),
+        mut batch, std.ffi.CNfds.from_u64(1u64 + KEEPER_WAITS), wait.to_i32(),
     ) catch { std.os.Errno { .. } => 0i32 }
     // The display comes first: whoever pastes may only wait 10 ms for the next piece.
     if batch.items[0u64].revents != 0i16 || r.link.has_event() { r.hear_display()? }
-    if batch.items[2u64].revents != 0i16 && host.asked_to_end(r.signals) {
-        r.life = Life.Leaving
+    if r.keeper.hear(batch, 1u64) is .Some(v) {
+        let taken = clip.take_picture(
+            mut r.keeper.mail, v.guest, v.note, v.file, mut r.owner, mut r.link,
+        )?
+        r.keeper.end_visit(v, taken)
     }
-    r.look_after_child(now_ms())
-    if batch.items[1u64].revents != 0i16 { r.hear_captures()? }
-    r.keep_time(now_ms())?
+    let now = now_ms()
+    r.keeper.keep_time(now)
+    if r.map_check > 0u64 && now >= r.map_check {
+        r.map_check = 0u64
+        r.look_up_hotkey()?
+    }
+    r.owner.tick(mut r.link, now)?
     // Last, because everything before it may have words for the user.
-    r.hear_desk()
+    r.keeper.hear_desk()
     assert r.link.left == 0u64
 }
 
 /// Milliseconds until something must be done without being told.
 priv fn Resident.patience(r: Resident, now: u64) -> u64 {
-    let next = now + WAIT_MAX_MS
-    if r.guest >= 0i32 { next = std.num.min(next, r.guest_since + GUEST_MS) }
+    let next = r.keeper.deadline(now)
     if r.map_check > 0u64 { next = std.num.min(next, r.map_check) }
-    if r.child_deadline != NEVER { next = std.num.min(next, r.child_deadline) }
-    next = std.num.min(next, std.num.min(r.soon_at, r.silent_at))
-    if r.life == Life.Working { next = std.num.min(next, r.desk.deadline()) }
     // Readers that stopped are looked for once a second.
     if r.owner.is_busy() { next = std.num.min(next, now + 1_000u64) }
     assert next <= now + WAIT_MAX_MS
     if next > now { next - now } else { 0u64 }
-}
-
-priv fn Resident.keep_time(mut r: Resident, now: u64)
-    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc, std.sys.Clock, std.sys.Stdio }
-    fails { x11.Error } {
-    if r.guest >= 0i32 && now >= r.guest_since + GUEST_MS {
-        host.close(r.guest)
-        r.guest = NO_ONE
-    }
-    if r.map_check > 0u64 && now >= r.map_check {
-        r.map_check = 0u64
-        r.look_up_hotkey()?
-    }
-    if r.child >= 0i32 && now >= r.child_deadline {
-        host.signal(r.child, host.KILL)
-        // It can take a moment, and more patience would not help.
-        r.child_deadline = now + PATIENCE_MS
-    }
-    if r.soon is .Some(job) && now >= r.soon_at {
-        r.soon = .None
-        r.soon_at = NEVER
-        r.want(job, now)
-    }
-    if now >= r.silent_at {
-        r.silent_at = NEVER
-        r.tell("Screenshot failed", "The capture gave no reason.")
-    }
-    r.owner.tick(mut r.link, now)?
-    assert r.child >= 0i32 || r.child_deadline == NEVER
 }
 
 /// Handles the events that wait, all of them, because `poll` does not know about those that
@@ -245,7 +141,7 @@ priv fn Resident.hear_display(mut r: Resident)
         assert kind != 1u8
         if kind == 2u8 || kind == 3u8 {
             if r.hotkey.is_pressed(mut r.link)? {
-                r.want(Job.Select, now_ms())
+                r.keeper.want(Job.Select, now_ms())
             }
             continue
         }
@@ -262,171 +158,26 @@ priv fn Resident.look_up_hotkey(mut r: Resident)
     if !r.has_hotkey { return }
     match r.hotkey.update(mut r.link)? {
         .Yes => {}
-        .Taken => r.tell("The hotkey does not work", HOTKEY_TAKEN),
-        .Missing => r.tell("The hotkey does not work", "This keyboard does not have the key."),
+        .Taken => r.keeper.tell("The hotkey does not work", HOTKEY_TAKEN),
+        .Missing => r.keeper.tell("The hotkey does not work", HOTKEY_MISSING),
     }
     assert r.link.left == 0u64
 }
 
-/// Words for the user, as a notification and in the log.
-priv fn Resident.tell(mut r: Resident, title: str, text: str) needs { std.sys.Stdio } {
-    assert title.len() > 0u64
-    assert text.len() > 0u64
-    std.sys.Stdio.eprintln("shot: ${title}: ${text}")
-    r.desk.notify(title, std.bytes.of_str(text).view_of())
-}
-
-/// Handles what the bus brought, a limited number of messages at a time.
-priv fn Resident.hear_desk(mut r: Resident)
-    needs { host.Sys, host.Spawn, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
-    if r.life != Life.Working { return }
-    let more = true
-    for _ in 0u64..32u64 {
-        if !more || r.life != Life.Working { return }
-        let now = now_ms()
-        match r.desk.turn(now, mut more) {
-            .Nothing => {}
-            .Capture => r.want(Job.Select, now),
-            .MenuCapture => r.want_soon(Job.Select, now),
-            .MenuCopy => r.want_soon(Job.Copy, now),
-            .MenuSave => r.want_soon(Job.Save, now),
-            .Quit => { r.life = Life.Leaving }
-        }
-    }
-    assert r.life == Life.Working
-}
-
-/// The menu may still be on the screen.
-priv fn Resident.want_soon(mut r: Resident, job: Job, now: u64) {
-    r.soon = .Some(job)
-    r.soon_at = now + MENU_MS
-    assert r.soon_at > now
-}
-
-/// The hotkey, or another wish for a capture.
-priv fn Resident.want(mut r: Resident, job: Job, now: u64) needs { host.Spawn, std.sys.Stdio } {
-    if r.life != Life.Working { return }
-    if r.child < 0i32 {
-        r.start(job, now)
-        return
-    }
-    assert now >= r.child_since
-    // While its selector is open the capture has the keyboard, so a later press can only come
-    // when the user is done with it and wants the next picture.
-    if now - r.child_since >= DOUBLE_PRESS_MS { r.again = .Some(job) }
-}
-
-priv fn Resident.start(mut r: Resident, job: Job, now: u64)
-    needs { host.Spawn, std.sys.Stdio } {
-    assert r.child < 0i32
-    r.again = .None
-    r.silent_at = NEVER
-    r.told = false
-    let which: u64 = match job { .Select => 0u64, .Copy => 1u64, .Save => 2u64 }
-    let pid = r.programs[which].start() catch { std.os.Errno { .. } => -1i32 }
-    if pid < 0i32 {
-        r.tell("Screenshot failed", "The capture could not be started.")
-        return
-    }
-    r.child = pid
-    r.child_since = now
-    r.child_deadline = NEVER
-    assert r.child > 1i32
-}
-
-/// Finds out what the capture is doing, and starts the next one if it is wanted.
-priv fn Resident.look_after_child(mut r: Resident, now: u64)
-    needs { host.Spawn, std.sys.Stdio } {
-    if r.child < 0i32 { return }
-    // Signals merge, so ask until there is no news.
-    for _ in 0u64..16u64 {
-        let end = host.look_at(r.child)
-        match end {
-            .Running => return,
-            // A stopped program holds the input for ever, and no alarm of its own can end it.
-            .Stopped => {
-                r.child_deadline = now + PATIENCE_MS
-                continue
-            }
-            .Continued => {
-                r.child_deadline = NEVER
-                continue
-            }
-            .Killed(_) => if r.life == Life.Working {
-                r.tell("Screenshot failed", "The capture ended unexpectedly.")
-            },
-            .Ended(code) => if code == EXIT_FAILED && !r.told { r.silent_at = now + WORDS_MS }
-        }
-        r.child = NO_ONE
-        r.child_deadline = NEVER
-        if r.again is .Some(job) && r.life == Life.Working { r.start(job, now) }
-        return
-    }
-    assert r.child > 1i32
-}
-
-/// A capture connects, or the connected one sends its packet.
-priv fn Resident.hear_captures(mut r: Resident)
-    needs { x11.Wire, host.Sys, std.os.Libc, std.os.FdAtSys, std.sys.Clock, std.sys.Stdio }
-    fails { x11.Error } {
-    if r.guest < 0i32 {
-        if host.accept_from(r.door, user()) is .Some(guest) {
-            r.guest = guest
-            r.guest_since = now_ms()
-        }
-        return
-    }
-    assert r.guest >= 0i32
-    let guest = r.guest
-    r.guest = NO_ONE
-    defer { host.close(guest) }
-    let parcel = r.mail.receive(guest, false) catch { _ => return }
-    let .Some(note) = clip.read_note(r.mail, parcel) else {
-        if parcel.file >= 0i32 { host.close(parcel.file) }
-        return
-    }
-    if note.kind == clip.Kind.Picture {
-        let taken = clip.take_picture(
-            mut r.mail, guest, note, parcel.file, mut r.owner, mut r.link,
-        )?
-        let nothing: [u8; 0] = []
-        if taken { r.desk.notify("Screenshot copied", nothing) }
-    } else {
-        let failed = note.kind == clip.Kind.Failed
-        r.told = true
-        r.silent_at = NEVER
-        let title = if failed { "Screenshot failed" } else { "Screenshot saved" }
-        r.desk.notify(title, clip.text_of(r.mail, note))
-    }
-    assert r.link.left == 0u64
-}
-
-/// Ends in order: no new captures, the running one ends, and the clipboard goes on living in a
-/// holder.
+/// Ends in order. The clipboard goes on living in a holder.
 priv fn Resident.leave(mut r: Resident, link: i32)
     needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Clock,
         std.sys.Fs, std.sys.Stdio } fails { x11.Error } {
-    assert r.life == Life.Leaving
-    // The icon goes at once, even if a paste still runs.
-    r.desk.close()
+    assert r.keeper.life == Life.Leaving
+    r.keeper.leave()
     r.hotkey.let_go(mut r.link)?
-    if r.child >= 0i32 {
-        host.signal(r.child, host.TERMINATE)
-        r.child_deadline = now_ms() + PATIENCE_MS
-    }
-    // A capture that comes now must find nobody and start a holder itself. If we took its
-    // picture, that would end with us.
-    host.close(r.door)
-    r.door = NO_ONE
-    if r.guest >= 0i32 { host.close(r.guest) }
-    r.guest = NO_ONE
     if r.owner.picture() is .Some(offer) {
         // If this fails there is no one to tell. The clipboard then ends with us.
         let _ = start_holder(
-            mut r.mail, offer.file, offer.size, offer.key, offer.since,
+            mut r.keeper.mail, offer.file, offer.size, offer.key, offer.since, -1i32,
         ) catch { _ => false }
     }
     let end = now_ms() + 2u64 * PATIENCE_MS
-    while now_ms() < end && (r.child >= 0i32 || r.owner.is_busy()) { r.turn(link)? }
-    assert r.life == Life.Leaving
+    while now_ms() < end && (r.keeper.child >= 0i32 || r.owner.is_busy()) { r.turn(link)? }
+    assert r.keeper.life == Life.Leaving
 }

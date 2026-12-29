@@ -1,12 +1,22 @@
 /// Whole monitors on a Wayland desktop.
 namespace shot
 
+/// Where the session's compositor listens, if this is a Wayland session.
+fn desktop_path() -> Option<str> needs { std.sys.Env } {
+    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    assert way.WAIT_MS > 0u64
+    way.socket_path(display, folder)
+}
+
 /// Connects to the session's compositor, if there is one that answers.
 pub fn join() -> Option<i32>
     needs { host.Sys, std.os.Libc, std.sys.Env } {
-    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
-    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    let .Some(path) = way.socket_path(display, folder) else { return .None }
+    let .Some(path) = desktop_path() else { return .None }
+    join_at(path)
+}
+
+fn join_at(path: str) -> Option<i32> needs { host.Sys, std.os.Libc } {
     assert path.len() > 0u64
     let socket = host.connect_to(path, false, way.WAIT_MS) catch { _ => return .None }
     // Whoever listens there gets our memory, and tells us what is on the screen.

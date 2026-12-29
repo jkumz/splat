@@ -45,7 +45,7 @@ class Desk(base.Desk):
     def on(self, target, request, body):
         kind, field = self.objects[target], lambda i: struct.unpack_from("<I", body, i * 4)[0]
         if request == ENDS.get(kind): self.gone(target, request)
-        elif self.deaf and (target, request) == (1, 0):
+        elif self.deaf and (target, request) == (1, 0) and self.layer in self.objects:
             self.make(field(0), "unanswered")
             self.unanswered += 1
             assert self.unanswered == 1, "asks again without an answer"

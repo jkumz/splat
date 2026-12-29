@@ -22,6 +22,7 @@ pub shareable extern service Sys {
     fn connect(fd: i32, @ptr address: [u8], size: u32) -> i32 fails { std.os.Errno } = "connect";
     fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut both: [i32]) -> i32
         fails { std.os.Errno } = "socketpair";
+    fn pipe2(@ptr mut both: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
     fn fstatfs(fd: i32, @ptr mut about: [u64]) -> i32 fails { std.os.Errno } = "fstatfs";
     fn fallocate(fd: i32, mode: i32, from: i64, size: i64) -> i32 fails { std.os.Errno }
         = "fallocate";
@@ -47,6 +48,11 @@ pub shareable extern service Sys {
     fn sendmsg(fd: i32, message: Header, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn recvmsg(fd: i32, mut message: Header, flags: i32) -> i64 fails { std.os.Errno }
         = "recvmsg";
+    /// Locks that belong to the open file, so closing another one of the same path keeps them.
+    fn record_lock(fd: i32, command: i32, @ptr mut lock: [u64]) -> i32 fails { std.os.Errno }
+        = "fcntl";
+    fn getpeername(fd: i32, @ptr mut address: [u8], @ptr mut size: [u32]) -> i32
+        fails { std.os.Errno } = "getpeername";
     fn send(fd: i32, @ptr bytes: [u8], size: std.ffi.CSize, flags: i32) -> i64
         fails { std.os.Errno } = "send";
     fn recv(fd: i32, @ptr mut bytes: [u8], size: std.ffi.CSize, flags: i32) -> i64
@@ -137,6 +143,21 @@ pub fn connect_to(path: str, packets: bool, wait_ms: u64) -> i32
     let done = host.Sys.connect(fd, address, size)?
     assert done == 0i32
     fd
+}
+
+/// A pipe: the end that we read, which never blocks, and the end to give away.
+pub fn pipe() -> (i32, i32) needs { host.Sys, std.os.Libc } fails { std.os.Errno } {
+    let both: [i32; 2] = [0i32; 2]
+    let _ = host.Sys.pipe2(mut both, CLOSE_ON_EXEC)?
+    assert both[0u64] >= 0i32
+    assert both[1u64] >= 0i32
+    errdefer {
+        close(both[0u64])
+        close(both[1u64])
+    }
+    // Only our end. The other one behaves as programs expect it.
+    let _ = std.os.Libc.fcntl(both[0u64], 4i32, std.os.O_NONBLOCK)?
+    (both[0u64], both[1u64])
 }
 
 /// Two connected packet sockets, one for us and one to give to a child.

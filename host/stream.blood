@@ -15,7 +15,7 @@ const RIGHTS: u64 = 0x1_0000_0001u64
 const CUT: i32 = 8i32
 
 pub struct Stream {
-    fd: i32
+    pub fd: i32
     /// The kernel gets the address of this block, so it is made once and never moves.
     words: Vec<u64>
     waiting: [i32; 56]
@@ -26,8 +26,9 @@ pub struct Stream {
 @derive(Copy, Eq)
 pub enum Got { Nothing, End, Bytes(u64) }
 
+/// `fd` is -1 until there is a connection.
 pub fn Stream.new(fd: i32) -> Stream {
-    assert fd >= 0i32
+    assert fd >= -1i32
     assert WORDS == 18u64
     Stream {
         fd: fd, words: std.Vec.filled<u64>(WORDS, 0u64), waiting: [0i32; 56], first: 0u64,
