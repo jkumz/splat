@@ -87,6 +87,19 @@ pub fn word_at(from: u64) -> u64 needs { Start } {
     word[0u64]
 }
 
+/// Where this program's file is.
+pub fn own_path() -> str needs { Start } fails { Error } {
+    let text = std.Vec.filled<u8>(PROGRAM_PATH_MAX, 0u8)
+    let size: u32 = PROGRAM_PATH_MAX.to_u32()
+    if Start.own_path(mut text.slice_mut(0u64, PROGRAM_PATH_MAX), mut size) != 0i32 {
+        fail Error.Memory
+    }
+    let end: u64 = 0u64
+    while end < PROGRAM_PATH_MAX && text[end] != 0u8 { end += 1u64 }
+    assert end > 0u64
+    std.bytes.to_str(text[0u64..end]) catch { _ => fail Error.Memory }
+}
+
 /// Prepares starting this program with one word.
 pub fn Starter.new(command: str) -> Starter needs { System, Start } fails { Error } {
     assert command.len() > 0u64

@@ -1,0 +1,92 @@
+/// The file that makes macOS start a program when the user logs in. Its system reads one small
+/// property list for each such program, so nothing of ours has to run for it.
+namespace files
+
+/// The name that macOS shows and that the file has.
+pub const LOGIN_NAME: str = "shot.hotkey"
+
+pub shareable extern service Folders {
+    fn make(@ptr path: [u8], mode: u32) -> i32 = "mkdir"
+}
+
+/// `<`, `>` and `&` are the only characters with a meaning between tags.
+priv fn escaped(text: str) -> str {
+    let out = ""
+    // Where the text begins that is not copied yet. Cutting only at these three signs never cuts
+    // a letter of several bytes.
+    let from: u64 = 0u64
+    for i in 0u64..text.len() {
+        let sign = match text.byte(i) {
+            38u8 => "&amp;", 60u8 => "&lt;", 62u8 => "&gt;", _ => "",
+        }
+        if sign.len() == 0u64 { continue }
+        out.push(text[from..i])
+        out.push(sign)
+        from = i + 1u64
+    }
+    out.push(text[from..text.len()])
+    assert out.len() >= text.len()
+    out
+}
+
+/// What the file says: start this program with these words in the user's own session, once.
+pub fn login_text(words: [str]) -> str {
+    assert words.len > 0u64
+    assert words.len <= 8u64
+    let list = ""
+    for i in 0u64..words.len { list.push("    <string>${escaped(words[i])}</string>\n") }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\">
+<dict>
+  <key>Label</key>
+  <string>${LOGIN_NAME}</string>
+  <key>ProgramArguments</key>
+  <array>
+${list}  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+"
+}
+
+priv fn login_path(home: str) -> str {
+    assert home.len() > 0u64
+    assert LOGIN_NAME.len() > 0u64
+    "${home}/Library/LaunchAgents/${LOGIN_NAME}.plist"
+}
+
+/// Writes the file in one step, so that a half written one is never read. Gives its path.
+pub fn start_at_login(home: str, words: [str]) -> str
+    needs { std.os.Libc, Folders } fails { Error } {
+    let path = login_path(home)
+    let new = "${path}.new"
+    // It is missing on an account that never had such a program.
+    let _ = Folders.make(std.bytes.of_str("${home}/Library/LaunchAgents\0"), 448u32)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let file = std.os.open_bytes(new, flags, 420u32) catch {
+        std.os.Errno { code } => fail Error.Open(code)
+    }
+    let good = true
+    let text = std.bytes.of_str(login_text(words))
+    std.os.write_raw_all(file.borrow().raw_fd(), text.view_of()) catch { _ => { good = false } }
+    try { std.os.close(move file)? } catch { _ => { good = false } }
+    if good { let _ = std.os.Libc.rename(new, path) catch { _ => { good = false; 0i32 } } }
+    if good { return path }
+    try { std.os.unlink_bytes(new)? } catch { _ => () }
+    assert !good
+    fail Error.Write
+}
+
+/// Removes the file. It is no error if there is none.
+pub fn stay_away_at_login(home: str) needs { std.os.Libc } fails { Error } {
+    let path = login_path(home)
+    assert path.len() > home.len()
+    std.os.unlink_bytes(path) catch {
+        std.os.Errno { code } => if code != std.os.ENOENT { fail Error.Open(code) }
+    }
+}

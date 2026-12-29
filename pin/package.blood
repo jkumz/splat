@@ -3,6 +3,8 @@ Package {
     name: "pin"
     caps: []
     deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "png", caps: [] },
         Dep { name: "raster", caps: [] },
         Dep { name: "store", caps: [] },
     ]

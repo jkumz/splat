@@ -21,6 +21,7 @@ const USER_FOLDER: i32 = 65_537i32
 /// `sun_path` has 104 bytes, and its text ends with a zero.
 const ADDRESS_SIZE: u64 = 106u64
 const NAME_MAX: u64 = 103u64
+const CHILDREN_MAX: u64 = 8u64
 /// A session of its own, and no open files but those that are named.
 const SPAWN_FLAGS: i16 = 0x4400i16
 const READ_AND_WRITE: i32 = 2i32
@@ -230,6 +231,12 @@ priv fn is_ready(fd: i32) -> bool needs { System } {
     let count = System.poll(mut one, 1u32, 0i32)
     assert count <= 1i32
     count == 1i32
+}
+
+/// Lets the system forget programs that we started and that have ended.
+pub fn forget_ended() needs { Start } {
+    assert CHILDREN_MAX > 0u64
+    for _ in 0u64..CHILDREN_MAX { if Start.look(-1i32, 0u64, DO_NOT_WAIT) <= 0i32 { return } }
 }
 
 /// Closes a file that came in a message.

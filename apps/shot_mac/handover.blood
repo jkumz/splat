@@ -11,6 +11,7 @@ pub const NOTE_SIZE: u64 = 64u64
 const NOTE_VERSION: u32 = 1u32
 pub const READY: u8 = 82u8
 pub const KEEP: u8 = 75u8
+pub const PIN_WORD: str = "SPIN"
 pub const DOOR: str = "shot-pins"
 pub const DOOR_LOCK: str = "shot-pins.lock"
 /// How long the capture waits for each step.
@@ -32,7 +33,7 @@ priv fn put32(mut to: [u8], at: u64, value: u64) {
 }
 
 /// Seals the finished picture in tiles, as blue, green, red.
-priv fn seal(size: pin.Size, key: [u8]) needs { Rows, store.Disk } fails { store.Error } {
+pub fn seal(size: pin.Size, key: [u8]) needs { Rows, store.Disk } fails { store.Error } {
     assert size.is_allowed()
     let bytes = size.width * 4u64
     let across = (size.width + pin.TILE - 1u64) / pin.TILE
@@ -97,13 +98,12 @@ priv fn start_pins(mut letter: mac.Letter, note: Note, key: [u8], file: i32) -> 
     started && offer(mut letter, ours, note, key, file)
 }
 
-/// One attempt with one program. After "keep" went out the picture is theirs.
-priv fn offer(mut letter: mac.Letter, to: mac.Line, note: Note, key: [u8], file: i32) -> bool
-    needs { mac.System, mac.Local, mac.Start } {
+/// `word` says what the message asks for.
+pub fn write_note(mut letter: mac.Letter, word: str, note: Note, key: [u8]) {
+    assert word.len() == 4u64
     assert key.len == store.KEY_SIZE
-    assert file >= 0i32
     let head = letter.bytes.slice_mut(0u64, NOTE_SIZE)
-    let _ = std.slice.copy_bytes(mut head[0u64..4u64], b"SPIN")
+    let _ = std.slice.copy_bytes(mut head[0u64..4u64], std.bytes.of_str(word).view_of())
     put32(mut head, 4u64, NOTE_VERSION.to_u64())
     put32(mut head, 8u64, note.left)
     put32(mut head, 12u64, note.top)
@@ -112,6 +112,14 @@ priv fn offer(mut letter: mac.Letter, to: mac.Line, note: Note, key: [u8], file:
     put32(mut head, 24u64, note.display.to_u64())
     put32(mut head, 28u64, note.display_width)
     let _ = std.slice.copy_bytes(mut head[32u64..NOTE_SIZE], key)
+}
+
+/// One attempt with one program. After "keep" went out the picture is theirs.
+priv fn offer(mut letter: mac.Letter, to: mac.Line, note: Note, key: [u8], file: i32) -> bool
+    needs { mac.System, mac.Local, mac.Start } {
+    assert key.len == store.KEY_SIZE
+    assert file >= 0i32
+    write_note(mut letter, PIN_WORD, note, key)
     let sent = letter.send(to, NOTE_SIZE, .Some(file))
     letter.wipe()
     if !sent { return false }
@@ -129,9 +137,9 @@ priv fn word_in(head: [u8], at: u64) -> u64 {
 }
 
 /// Checks a message, about which everything may be wrong.
-pub fn read_note(head: [u8]) -> Option<Note> {
+pub fn read_note(head: [u8], word: str) -> Option<Note> {
     assert head.len == NOTE_SIZE
-    if !std.bytes.eq(head[0u64..4u64], b"SPIN") { return .None }
+    if !std.bytes.eq(head[0u64..4u64], std.bytes.of_str(word).view_of()) { return .None }
     if word_in(head, 4u64) != NOTE_VERSION.to_u64() { return .None }
     let size = pin.Size { width: word_in(head, 16u64), height: word_in(head, 20u64) }
     let left = word_in(head, 8u64)

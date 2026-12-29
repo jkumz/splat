@@ -1,0 +1,88 @@
+/// A menu under the pointer. The system draws it and follows the pointer; the choice comes back
+/// as an event of our own, because a callback has nowhere to keep anything.
+namespace mac
+
+const ENTRIES_MAX: u64 = 16u64
+const COMMAND_KEY: u64 = 0x10_0000u64
+
+@target(os: "macos")
+pub shareable extern service Menus {
+    fn make_class(parent: Object, name: std.ffi.CStr, extra: u64) -> u64
+        = "objc_allocateClassPair"
+    fn add_method(c: u64, name: u64, call: std.ffi.CFn<fn(u64, u64, u64) -> ()>,
+        types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("mac_picked") fn picked_call() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @objc("tag") fn tag(item: Object) -> i64
+    @objc("setTag:") fn set_tag(item: Object, tag: i64)
+    @objc("setTarget:") fn set_target(item: Object, target: Object)
+    @objc("initWithTitle:action:keyEquivalent:")
+    fn init_item(o: Object, title: Object, action: u64, key: Object) -> Object
+    @objc("setKeyEquivalentModifierMask:") fn set_held(item: Object, flags: u64)
+    @objc("separatorItem") fn line(c: Object) -> Object
+    @objc("addItem:") fn add(menu: Object, item: Object)
+    @objc("popUpMenuPositioningItem:atLocation:inView:")
+    fn open(menu: Object, item: u64, move at: Point, view: u64) -> bool
+}
+
+/// Runs inside `Menu.open` when an entry was chosen.
+@c_fn("mac_picked")
+pub fn on_picked(_this: u64, _name: u64, item: u64) {
+    provide { std.Unsafe } { provide { Shots, Kit, Panes, Menus } { report(item) } }
+}
+
+priv fn report(item: u64) needs { Shots, Kit, Panes, Menus } {
+    assert item != 0u64
+    let tag = Menus.tag(Object { raw: item })
+    assert tag > 0i64
+    post_own(tag)
+}
+
+/// One line of the menu. An empty title is a rule between entries.
+@derive(Copy)
+pub struct Entry {
+    pub title: std.ffi.CStr
+    /// The key that does the same, or nothing.
+    pub key: std.ffi.CStr
+    pub command: bool
+}
+
+pub struct Menu { priv target: Object, priv action: u64 }
+
+pub fn Menu.new() -> Menu needs { Shots, Kit, Layers, Menus } fails { Error } {
+    let made = Menus.make_class(class(c"NSObject")?, c"ShotPicker", 0u64)
+    if made == 0u64 { fail Error.Memory }
+    let action = Layers.selector(c"shotPick:")
+    let added = Menus.add_method(made, action, Menus.picked_call(), c"v@:@")
+    assert added
+    Layers.use_class(made)
+    let target = Kit.init(Kit.alloc(Object { raw: made }))
+    assert target.raw != 0u64
+    Menu { target: target, action: action }
+}
+
+/// Shows the menu and waits until it is gone. A choice arrives later as `Touch.Chosen`, with
+/// `first` plus the place of the entry.
+pub fn Menu.open(m: Menu, entries: [Entry], first: u64, move at: Point)
+    needs { Shots, Kit, Hands, Menus } fails { Error } {
+    assert entries.len > 0u64 && entries.len <= ENTRIES_MAX
+    assert first > 0u64
+    let texts = class(c"NSString")?
+    let kind = class(c"NSMenuItem")?
+    let menu = Kit.init(Kit.alloc(class(c"NSMenu")?))
+    defer Kit.drop(menu)
+    for i in 0u64..entries.len {
+        let e = entries[i]
+        let title = Kit.text(texts, e.title)
+        if Hands.size(title) == 0u64 {
+            Menus.add(menu, Menus.line(kind))
+            continue
+        }
+        let item = Menus.init_item(Kit.alloc(kind), title, m.action, Kit.text(texts, e.key))
+        Menus.set_target(item, m.target)
+        Menus.set_tag(item, (first + i).to_i64())
+        Menus.set_held(item, if e.command { COMMAND_KEY } else { 0u64 })
+        Menus.add(menu, item)
+        Kit.drop(item)
+    }
+    let _ = Menus.open(menu, 0u64, move at, 0u64)
+}

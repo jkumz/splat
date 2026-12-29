@@ -1,0 +1,7 @@
+/// Writes and removes the file for starting at login, for a comparison with another reader.
+Package {
+    name: "login_check"
+    entry: "login_check.main"
+    deps: [Dep { name: "files", caps: [], allow_ffi: true }]
+    ffi: Ffi {}
+}

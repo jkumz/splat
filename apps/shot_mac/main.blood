@@ -160,6 +160,29 @@ priv fn stay(key: mac.Chord) -> u8
     }
 }
 
+/// Makes macOS start the waiting program at login, or no more.
+priv fn change_login(o: Options) -> u8
+    needs { mac.Start, files.Folders, std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    assert o.login != Login.None
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0u64 { return stop("HOME is not set") }
+    if o.login == Login.Off {
+        files.stay_away_at_login(home) catch { _ => return stop("cannot remove the file") }
+        std.sys.Stdio.eprintln("shot does not start at login any more. One that runs goes on.")
+        return 0u8
+    }
+    let program = mac.own_path() catch { _ => return stop("cannot find my own file") }
+    assert program.len() > 0u64
+    let words: [str; 3] = [program.clone(), "--hotkey", o.key_text.clone()]
+    let path = files.start_at_login(home, words) catch {
+        _ => return stop("cannot write to ${home}/Library/LaunchAgents")
+    }
+    std.sys.Stdio.eprintln("shot waits for ${o.key_text} from the next login on.")
+    std.sys.Stdio.eprintln("Leave the program where it is: ${program}")
+    std.sys.Stdio.eprintln("macOS reads ${path}. shot login --off removes it.")
+    0u8
+}
+
 priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     assert text.len() > 0u64
     std.sys.Stdio.eprintln("shot: ${text}")
@@ -182,9 +205,11 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Ran
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Layout, mac.Pasteboard, mac.Local, mac.Start,
-            mac.Keys, mac.Panes, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+            mac.Keys, mac.Panes, mac.Menus, files.Folders, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         } {
+            if o.login != Login.None { return change_login(o) }
             if o.hotkey is .Some(key) { return stay(key) }
+            if o.pack { return if pack(o) { 0u8 } else { 1u8 } }
             if o.pins {
                 let good = true
                 show_pins() catch { _ => { good = false } }

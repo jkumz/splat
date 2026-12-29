@@ -215,38 +215,11 @@ priv fn read_pack(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Optio
     } })
 }
 
-/// Compresses the picture as it is turned, in its own size. That is what stock does.
 priv fn encode_pinned(look: pin.Look, file: i32, key: [u8])
     needs { png.Sink, std.os.Libc, std.os.FdAtSys } fails { png.Error, store.Error } {
-    assert look.is_exact()
     assert file >= 0i32
-    let width = look.shown.width
-    let stride = width * 4u64
-    let painter = pin.Painter.new()
-    painter.unlock(key)
-    let encoder = png.Encoder.new(width)
-    let rows = std.Vec.filled<u8>(stride * pin.BLOCK_ROWS, 0u8)
-    encoder.begin(width, look.shown.height, png.Colour.Rgb)?
-    for band in 0u64..(look.shown.height + pin.BLOCK_ROWS - 1u64) / pin.BLOCK_ROWS {
-        let top = band * pin.BLOCK_ROWS
-        let count = std.num.min(pin.BLOCK_ROWS, look.shown.height - top)
-        for block in 0u64..(width + pin.BLOCK - 1u64) / pin.BLOCK {
-            let left = block * pin.BLOCK
-            let area = raster.Rect {
-                left: left.to_i64(), top: top.to_i64(),
-                right: std.num.min(left + pin.BLOCK, width).to_i64(),
-                bottom: (top + count).to_i64(),
-            }
-            provide { store.Disk.File(file) } {
-                painter.paint(
-                    look, area, mut rows.slice_mut(left * 4u64, stride * count), stride,
-                )?
-            }
-        }
-        x11.to_rgba(mut rows.slice_mut(0u64, stride * count))
-        for y in 0u64..count { encoder.row(rows[y * stride..(y + 1u64) * stride])? }
-    }
-    encoder.finish()?
+    assert key.len == store.KEY_SIZE
+    provide { store.Disk.File(file) } { pin.write_png(look, key, .None)? }
 }
 
 priv fn copy_pinned(look: pin.Look, from: i32, secret: [u8]) -> bool

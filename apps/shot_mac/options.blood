@@ -4,6 +4,7 @@ namespace shot_mac
 pub const HELP: str = "Take a screenshot on macOS.
 
 usage: shot        [--hotkey KEY]
+       shot login  [--hotkey KEY | --off]
        shot gui    [-c] [--pin] [-p PATH] [-r] [-g] [-d MS]
        shot full   [-p PATH] [-r] [-d MS]
        shot screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS]
@@ -11,6 +12,7 @@ usage: shot        [--hotkey KEY]
   (no command)     stay in the background and start gui with a hotkey
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
                    taken by their place on a US keyboard
+  login            start like that at every login, or no more with --off
   gui              select on the display under the pointer, draw, then copy, save or pin
   full             every display, each in a file of its own
   screen           one display, by default the one under the pointer
@@ -24,19 +26,28 @@ usage: shot        [--hotkey KEY]
   -h, --help       show this text
 
 A pinned picture stays on top. Drag it, zoom with the wheel, R and L turn it, 1 to 9 and 0 set
-how solid it is, Escape closes it.
+how solid it is, Cmd+C copies it, Cmd+S saves it, Escape closes it.
 
 Pictures keep the display's own colours and carry its colour profile.
 Exit status: 0 done, 1 error, 2 cancelled"
 const DELAY_MAX: u64 = 3_600_000u64
 pub enum Usage { Bad(str) }
 
+@derive(Copy, Eq)
+pub enum Login { None, On, Off }
+
 pub struct Options {
+    /// Change what happens at login.
+    pub login: Login
+    /// The hotkey as it was written.
+    pub key_text: str
     /// Stay in the background and wait for this.
     pub hotkey: Option<mac.Chord>
     pub gui: bool
     /// Show pins. Only this program starts itself like that.
     pub pins: bool
+    /// Copy or save a pinned picture. Only the pins start this.
+    pub pack: bool
     pub full: bool
     /// Keep the picture on the screen.
     pub pin: bool
@@ -59,16 +70,34 @@ priv fn number_from(text: str, most: u64) -> u64 fails { Usage } {
     value
 }
 
+/// Everything around waiting for the hotkey. The options begin at `from`.
+priv fn parse_stay(mut o: Options, args: Vec<str>, from: u64) fails { Usage } {
+    assert from <= args.len()
+    assert from <= 1u64
+    if from == 1u64 { o.login = Login.On }
+    let count = args.len() - from
+    if from == 1u64 && count == 1u64 && args[from] == "--off" {
+        o.login = Login.Off
+        return
+    }
+    if count > 0u64 {
+        if args[from] != "--hotkey" { fail Usage.Bad("${args[from]} is not for this command") }
+        if count != 2u64 { fail Usage.Bad("--hotkey takes one key") }
+        o.key_text = args[from + 1u64].clone()
+    }
+    o.hotkey = mac.parse_chord(o.key_text)
+    if o.hotkey is .None { fail Usage.Bad("cannot use the hotkey ${o.key_text}") }
+}
+
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
-        hotkey: .None, gui: false, pins: false, pin: false, full: false, copy: false,
+        login: Login.None, key_text: DEFAULT_KEY, hotkey: .None, gui: false, pins: false,
+        pack: false, pin: false, full: false, copy: false,
         geometry: false, number: .None, path: "", raw: false, delay_ms: 0u64, help: false,
     }
-    if args.len() == 0u64 || args[0u64] == "--hotkey" {
-        let text = if args.len() == 2u64 { args[1u64] } else { DEFAULT_KEY }
-        if args.len() == 1u64 || args.len() > 2u64 { fail Usage.Bad("--hotkey takes one key") }
-        o.hotkey = mac.parse_chord(text)
-        if o.hotkey is .None { fail Usage.Bad("cannot use the hotkey ${text}") }
+    let login = args.len() > 0u64 && args[0u64] == "login"
+    if login || args.len() == 0u64 || args[0u64] == "--hotkey" {
+        parse_stay(mut o, args, if login { 1u64 } else { 0u64 })?
         return o
     }
     match args[0u64] {
@@ -76,6 +105,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "gui" => { o.gui = true }
         "screen" => {}
         "pins" => { o.pins = true }
+        "pack" => { o.pack = true }
         "-h" | "--help" => { o.help = true }
         _ => fail Usage.Bad("unknown command ${args[0u64]}"),
     }

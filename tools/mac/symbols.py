@@ -24,7 +24,7 @@ HEADERS = [
     "%s.framework/Versions/%s/Headers/%s.h" % (framework, version, name)
     for framework, version, names in [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
-         "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor"),
+         "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem"),
         ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding"),
         ("QuartzCore", "A", "CALayer CATransaction"),
         ("ScreenCaptureKit", "A", "SCShareableContent SCStream SCScreenshotManager"),

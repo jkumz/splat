@@ -1,0 +1,35 @@
+/// Writes a pinned picture as a PNG: as it is turned, but in its own size. That is what stock does.
+namespace pin
+
+/// `Disk` is the picture's file. `profile` describes its colours, where the system knows them.
+pub fn write_png(look: Look, key: [u8], profile: Option<Vec<u8>>)
+    needs { png.Sink, store.Disk } fails { png.Error, store.Error } {
+    assert look.is_exact()
+    assert key.len == store.KEY_SIZE
+    let width = look.shown.width
+    let stride = width * 4u64
+    let painter = Painter.new()
+    painter.unlock(key)
+    let encoder = png.Encoder.new(width)
+    let rows = std.Vec.filled<u8>(stride * BLOCK_ROWS, 0u8)
+    let line = std.Vec.filled<u8>(stride, 0u8)
+    encoder.begin(width, look.shown.height, png.Colour.Rgb)?
+    if profile is .Some(p) { encoder.profile(p.view_of())? }
+    for band in 0u64..(look.shown.height + BLOCK_ROWS - 1u64) / BLOCK_ROWS {
+        let top = band * BLOCK_ROWS
+        let count = std.num.min(BLOCK_ROWS, look.shown.height - top)
+        for block in 0u64..(width + BLOCK - 1u64) / BLOCK {
+            let left = block * BLOCK
+            let area = raster.Rect {
+                left: left.to_i64(), top: top.to_i64(),
+                right: std.num.min(left + BLOCK, width).to_i64(), bottom: (top + count).to_i64(),
+            }
+            painter.paint(look, area, mut rows.slice_mut(left * 4u64, stride * count), stride)?
+        }
+        for y in 0u64..count {
+            core.turn(rows[y * stride..(y + 1u64) * stride], mut line.slice_mut(0u64, stride))
+            encoder.row(line.view_of())?
+        }
+    }
+    encoder.finish()?
+}

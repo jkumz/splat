@@ -4,7 +4,7 @@ Package {
     entry: "shot_mac.main"
     deps: [
         Dep { name: "core", caps: [] },
-        Dep { name: "files", caps: [] },
+        Dep { name: "files", caps: [], allow_ffi: true },
         Dep { name: "mac", caps: [], allow_ffi: true },
         Dep { name: "overlay", caps: [] },
         Dep { name: "pin", caps: [] },

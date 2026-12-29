@@ -11,17 +11,56 @@ const SLEEP_MS: u64 = 3_600_000u64
 const GUEST_WAIT_MS: u64 = 20u64
 /// A picture never grows beyond this, whatever the display.
 const AREA_MAX: u64 = 33_554_432u64
+/// As many copies and saves can run at once.
+const JOBS_MAX: u64 = 4u64
+const DONE_MS: u64 = 1_500u64
+const FAILED_MS: u64 = 6_000u64
+
+const ESCAPE: u16 = 53u16
+
+/// What a pin can be told to do.
+@derive(Copy, Eq)
+enum Act { Copy, Save, Right, Left, More, Less, Close }
+
+const RULE: mac.Entry = mac.Entry { title: c"", key: c"", command: false }
+/// The same as on Linux.
+const ENTRIES: [mac.Entry; 9] = [
+    mac.Entry { title: c"Copy to clipboard", key: c"c", command: true },
+    mac.Entry { title: c"Save to file", key: c"s", command: true },
+    RULE,
+    mac.Entry { title: c"Rotate right", key: c"r", command: false },
+    mac.Entry { title: c"Rotate left", key: c"l", command: false },
+    mac.Entry { title: c"Increase opacity", key: c"", command: false },
+    mac.Entry { title: c"Decrease opacity", key: c"", command: false },
+    RULE,
+    mac.Entry { title: c"Close", key: c"w", command: true },
+]
+const ACTS: [Option<Act>; 9] = [
+    .Some(Act.Copy), .Some(Act.Save), .None, .Some(Act.Right), .Some(Act.Left),
+    .Some(Act.More), .Some(Act.Less), .None, .Some(Act.Close),
+]
 
 struct Pinned {
+    /// Counts all pins that there ever were.
+    serial: u64
     pane: mac.Pane
+    /// What the window shows. A copy or a save reads it.
+    surface: mac.Surface
     note: Note
     spot: mac.Spot
     scale: f64
     steps: i64
     turns: u64
+    /// How solid it is, of ten.
+    tenths: u32
     /// Where the pointer holds it.
     hold: Option<mac.Point>
+    /// The line around it has another colour until then, or 0.
+    news_until: u64
 }
+
+/// A program that copies or saves the picture of a pin.
+struct Job { line: mac.Line, serial: u64 }
 
 /// A picture that is ready, and the capture that has not decided yet.
 struct Guest { line: mac.Line, pinned: Pinned }
@@ -35,18 +74,27 @@ pub struct Board {
     priv watch: Option<mac.Watch>
     priv pins: Vec<Pinned>
     priv guest: Option<Guest>
+    priv jobs: Vec<Job>
+    priv serial: u64
+    priv menu: mac.Menu
+    /// The pin whose menu was opened last.
+    priv asked: u64
 }
+
+priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
 
 /// Runs until the last pin is closed.
 pub fn show_pins()
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys }
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random }
     fails { mac.Error } {
     let first = mac.line_from(mac.FIRST_GUEST, STEP_MS)?
     let board = Board {
         app: mac.App.start()?, glass: mac.Glass.new()?, input: mac.Input.new(),
         letter: mac.Letter.new(NOTE_SIZE), door: .None, watch: .None,
         pins: std.Vec.with_capacity<Pinned>(PINS_MAX), guest: .None,
+        jobs: std.Vec.with_capacity<Job>(JOBS_MAX), serial: 0u64,
+        menu: mac.Menu.new()?, asked: 0u64,
     }
     // Without a door our pins still work. Later ones go to whoever has it, or to a new program.
     board.door = mac.open_door(DOOR, DOOR_LOCK) catch { _ => .None }
@@ -56,15 +104,84 @@ pub fn show_pins()
     if board.door is .Some(d) { d.close() }
 }
 
+/// How long nothing needs to be done without an event.
+priv fn Board.wait_ms(b: Board) -> u64 {
+    if b.guest is .Some(_) || b.jobs.len() > 0u64 { return GUEST_WAIT_MS }
+    let wait = SLEEP_MS
+    let now = now_ms()
+    for i in 0u64..b.pins.len() {
+        let until = b.pins[i].news_until
+        if until > 0u64 { wait = std.num.min(wait, until.saturating_sub(now)) }
+    }
+    assert wait <= SLEEP_MS
+    wait
+}
+
+/// Copies or saves the picture as it is turned.
+priv fn Board.pack(mut b: Board, i: u64, save: bool)
+    needs { mac.System, mac.Shots, mac.Layers, mac.Local, mac.Start, std.os.Libc,
+        std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    assert i < b.pins.len()
+    let note = b.pins[i].note
+    note.left = if save { 1u64 } else { 0u64 }
+    note.top = b.pins[i].turns
+    let line: Option<mac.Line> = .None
+    if b.jobs.len() < JOBS_MAX { line = start_packing(note, b.pins[i].surface) }
+    if line is .Some(l) {
+        b.jobs.push(Job { line: move l, serial: b.pins[i].serial })
+        return
+    }
+    b.tell(i, false)
+}
+
+/// Nobody else is there to tell the user, so the line around the picture does.
+priv fn Board.tell(mut b: Board, i: u64, good: bool) needs { mac.Layers } {
+    assert i < b.pins.len()
+    b.glass.tell(b.pins[i].pane, if good { mac.News.Done } else { mac.News.Failed })
+    b.pins[i].news_until = now_ms() + (if good { DONE_MS } else { FAILED_MS })
+    assert b.pins[i].news_until > 0u64
+}
+
+/// Hears of copies and saves that are over, and ends old news.
+priv fn Board.look_after_jobs(mut b: Board)
+    needs { mac.System, mac.Layers, mac.Local, mac.Start } {
+    assert b.jobs.len() <= JOBS_MAX
+    let k: u64 = 0u64
+    while k < b.jobs.len() {
+        if !b.jobs[k].line.is_ready() {
+            k += 1u64
+            continue
+        }
+        let Job { line, serial } = b.jobs.remove(k) catch { _ => return }
+        let good = hear_packing(move line, mut b.letter)
+        // The pin may be closed already.
+        for i in 0u64..b.pins.len() { if b.pins[i].serial == serial { b.tell(i, good) } }
+    }
+    let now = now_ms()
+    for i in 0u64..b.pins.len() {
+        if b.pins[i].news_until == 0u64 || b.pins[i].news_until > now { continue }
+        b.pins[i].news_until = 0u64
+        b.glass.tell(b.pins[i].pane, mac.News.None)
+    }
+    mac.forget_ended()
+}
+
+priv fn Board.close(b: Board, move p: Pinned) needs { mac.Shots, mac.Kit, mac.Layers } {
+    assert p.serial > 0u64
+    let Pinned { pane, surface, .. } = move p
+    b.glass.close(pane)
+    surface.drop()
+}
+
 priv fn Board.turn(mut b: Board)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys } fails { mac.Error } {
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } fails { mac.Error } {
     let pool = b.app.open_pool()
     defer b.app.close_pool(pool)
     assert b.pins.len() <= PINS_MAX
-    let wait = if b.guest is .Some(_) { GUEST_WAIT_MS } else { SLEEP_MS }
-    if b.app.next_touch(mut b.input, wait)? is .Some(found) {
+    if b.app.next_touch(mut b.input, b.wait_ms())? is .Some(found) {
         let (window, touch) = found
+        if touch is .Chosen { tag } { b.chosen(tag) }
         for i in 0u64..b.pins.len() {
             if b.pins[i].pane.is_in(window) {
                 b.touched(i, touch)
@@ -72,6 +189,7 @@ priv fn Board.turn(mut b: Board)
             }
         }
     }
+    b.look_after_jobs()
     b.hear_guest()
     if b.guest is .Some(_) { return }
     let visitor: Option<mac.Line> = .None
@@ -94,7 +212,7 @@ priv fn Board.hear_guest(mut b: Board)
     if heard && b.letter.bytes[0u64] == KEEP {
         pinned.pane.show()
         b.pins.push(move pinned)
-    } else { b.glass.close(pinned.pane) }
+    } else { b.close(move pinned) }
     assert b.guest is .None
 }
 
@@ -106,7 +224,7 @@ priv fn Board.welcome(mut b: Board, move line: mac.Line)
     let (heard, file) = b.letter.receive(line, NOTE_SIZE)
     let made: Option<Pinned> = .None
     if heard && file is .Some(fd) {
-        if read_note(b.letter.bytes[0u64..NOTE_SIZE]) is .Some(note) {
+        if read_note(b.letter.bytes[0u64..NOTE_SIZE], PIN_WORD) is .Some(note) {
             if b.has_room(note.size) { made = b.make_pin(note, fd) catch { _ => .None } }
         }
     }
@@ -121,7 +239,7 @@ priv fn Board.welcome(mut b: Board, move line: mac.Line)
     if b.letter.send(line, 1u64, .None) {
         b.guest = .Some(Guest { line: move line, pinned: move pinned })
     } else {
-        b.glass.close(pinned.pane)
+        b.close(move pinned)
         line.close()
     }
 }
@@ -136,29 +254,37 @@ priv fn Board.has_room(b: Board, size: pin.Size) -> bool {
     b.pins.len() < PINS_MAX && pixels <= PIXELS_MAX
 }
 
-priv fn Board.make_pin(b: Board, note: Note, file: i32) -> Option<Pinned>
+priv fn Board.make_pin(mut b: Board, note: Note, file: i32) -> Option<Pinned>
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.os.Libc,
         std.os.FdAtSys } fails { mac.Error } {
     let (spot, scale) = mac.spot_of(
         note.display, note.display_width, note.left, note.top, note.size.width, note.size.height,
     )?
     let surface = mac.new_surface(note.size.width, note.size.height, note.display)?
-    // The layer keeps it afterwards, so there is one owner once this is over.
-    defer { surface.drop() }
-    let to = surface.begin_filling()?
-    let good = true
-    provide { store.Disk.File(file) } {
-        fill(surface, to, note.size, b.letter.bytes[32u64..NOTE_SIZE]) catch {
-            _ => { good = false }
-        }
+    if !fill_from(surface, note.size, file, b.letter.bytes[32u64..NOTE_SIZE]) {
+        surface.drop()
+        return .None
     }
-    surface.end_filling()?
-    if !good { return .None }
+    b.serial += 1u64
     assert spot.width > 0.0
     .Some(Pinned {
-        pane: b.glass.open(surface, spot), note: note, spot: spot, scale: scale, steps: 0i64,
-        turns: 0u64, hold: .None,
+        serial: b.serial, pane: b.glass.open(surface, spot), surface: move surface,
+        note: note, spot: spot, scale: scale, steps: 0i64,
+        turns: 0u64, tenths: 10u32, hold: .None, news_until: 0u64,
     })
+}
+
+priv fn fill_from(surface: mac.Surface, size: pin.Size, file: i32, key: [u8]) -> bool
+    needs { mac.System, mac.Shots, mac.Panes, std.os.Libc, std.os.FdAtSys } {
+    assert file >= 0i32
+    assert key.len == store.KEY_SIZE
+    let to = surface.begin_filling() catch { _ => return false }
+    let good = true
+    provide { store.Disk.File(file) } {
+        fill(surface, to, size, key) catch { _ => { good = false } }
+    }
+    surface.end_filling() catch { _ => return false }
+    good
 }
 
 priv fn fill(surface: mac.Surface, to: u64, size: pin.Size, key: [u8])
@@ -182,7 +308,9 @@ priv fn fill(surface: mac.Surface, to: u64, size: pin.Size, key: [u8])
 }
 
 priv fn Board.touched(mut b: Board, i: u64, touch: mac.Touch)
-    needs { mac.Shots, mac.Kit, mac.Layers, mac.Panes } {
+    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Layers, mac.Panes, mac.Menus,
+        mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
     let at = b.glass.pointer()
     match touch {
@@ -200,7 +328,8 @@ priv fn Board.touched(mut b: Board, i: u64, touch: mac.Touch)
         .Release => { b.pins[i].hold = .None }
         .Wheel { steps } => if steps != 0i64 { b.zoom(i, steps, at) },
         .Key { place, letter, control } => b.key(i, place, letter, control),
-        .None => {}
+        .Menu => b.open_menu(i, move at),
+        .Chosen { .. } | .None => {}
     }
     assert b.pins.len() <= PINS_MAX
 }
@@ -232,27 +361,95 @@ priv fn Pinned.fit(mut p: Pinned) {
     assert p.spot.height > 0.0
 }
 
-priv fn Board.key(mut b: Board, i: u64, place: u16, letter: u32, control: bool)
-    needs { mac.Shots, mac.Kit, mac.Layers, mac.Panes } {
+priv fn Board.key(mut b: Board, i: u64, place: u16, typed: u32, control: bool)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
-    // Escape, or Command with Q or W.
-    if place == 53u16 || control && (letter == 113u32 || letter == 119u32) {
-        let gone = b.pins.remove(i) catch { _ => return }
-        b.glass.close(gone.pane)
+    let letter = typed
+    // A layout without Latin letters is asked by place, as on a US keyboard.
+    if typed >= 128u32 && mac.letter_at(place) is .Some(l) { letter = l.to_u32() }
+    if !control && letter >= 48u32 && letter <= 57u32 {
+        b.set_solid(i, if letter == 48u32 { 10u32 } else { letter - 48u32 })
         return
     }
-    if control { return }
-    // R turns to the right, L to the left. The middle stays.
-    if letter == 114u32 || letter == 108u32 {
-        let old = b.pins[i].spot
-        b.pins[i].turns = (b.pins[i].turns + (if letter == 114u32 { 1u64 } else { 3u64 })) % 4u64
-        b.pins[i].fit()
-        b.pins[i].spot.x += (old.width - b.pins[i].spot.width) / 2.0
-        b.pins[i].spot.y += (old.height - b.pins[i].spot.height) / 2.0
-        b.glass.place(b.pins[i].pane, b.pins[i].spot, b.pins[i].turns)
-        return
+    if act_of(place, letter, control) is .Some(act) { b.act(i, act) }
+}
+
+priv fn act_of(place: u16, letter: u32, control: bool) -> Option<Act> {
+    assert ESCAPE == 53u16
+    if place == ESCAPE { return .Some(Act.Close) }
+    let act: Option<Act> = match letter {
+        99u32 => .Some(Act.Copy),
+        115u32 => .Some(Act.Save),
+        113u32 | 119u32 => .Some(Act.Close),
+        114u32 => .Some(Act.Right),
+        108u32 => .Some(Act.Left),
+        _ => .None,
     }
-    if letter >= 48u32 && letter <= 57u32 {
-        b.pins[i].pane.fade(if letter == 48u32 { 10u32 } else { letter - 48u32 })
+    let .Some(found) = act else { return .None }
+    // Only turning goes without Command.
+    let plain = found == Act.Right || found == Act.Left
+    if plain == control { .None } else { act }
+}
+
+/// Does what a key or an entry of the menu stands for.
+priv fn Board.act(mut b: Board, i: u64, act: Act)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    assert i < b.pins.len()
+    assert b.pins[i].tenths >= 1u32 && b.pins[i].tenths <= 10u32
+    match act {
+        .Copy => b.pack(i, false),
+        .Save => b.pack(i, true),
+        .Right => b.turn_pin(i, 1u64),
+        .Left => b.turn_pin(i, 3u64),
+        .More => b.set_solid(i, std.num.min(b.pins[i].tenths + 1u32, 10u32)),
+        .Less => b.set_solid(i, std.num.max(b.pins[i].tenths, 2u32) - 1u32),
+        .Close => {
+            let gone = b.pins.remove(i) catch { _ => return }
+            b.close(move gone)
+        }
+    }
+}
+
+priv fn Board.set_solid(mut b: Board, i: u64, tenths: u32) needs { mac.Panes } {
+    assert tenths >= 1u32
+    assert tenths <= 10u32
+    b.pins[i].tenths = tenths
+    b.pins[i].pane.fade(tenths)
+}
+
+/// Turns to the right. The middle stays.
+priv fn Board.turn_pin(mut b: Board, i: u64, quarters: u64)
+    needs { mac.Kit, mac.Layers, mac.Panes } {
+    assert quarters < 4u64
+    let old = b.pins[i].spot
+    b.pins[i].turns = (b.pins[i].turns + quarters) % 4u64
+    b.pins[i].fit()
+    b.pins[i].spot.x += (old.width - b.pins[i].spot.width) / 2.0
+    b.pins[i].spot.y += (old.height - b.pins[i].spot.height) / 2.0
+    assert b.pins[i].turns < 4u64
+    b.glass.place(b.pins[i].pane, b.pins[i].spot, b.pins[i].turns)
+}
+
+/// Shows the menu of a pin. The choice comes as an event, by which time the pin may be gone.
+priv fn Board.open_menu(mut b: Board, i: u64, move at: mac.Point)
+    needs { mac.Shots, mac.Kit, mac.Hands, mac.Menus } {
+    assert i < b.pins.len()
+    assert ENTRIES.len == ACTS.len
+    b.asked = b.pins[i].serial
+    b.menu.open(ENTRIES, 1u64, move at) catch { _ => () }
+}
+
+priv fn Board.chosen(mut b: Board, tag: u64)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    if tag == 0u64 || tag > ACTS.len { return }
+    let .Some(act) = ACTS[tag - 1u64] else { return }
+    assert b.pins.len() <= PINS_MAX
+    for i in 0u64..b.pins.len() {
+        if b.pins[i].serial != b.asked { continue }
+        b.act(i, act)
+        return
     }
 }

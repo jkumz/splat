@@ -1,0 +1,129 @@
+/// Copying and saving a pinned picture. A short-lived copy of this program (`shot pack`) makes the
+/// PNG, so that its memory is gone afterwards and the pins never stand still.
+///
+/// It gets the message of `handover` with another word: `left` is 1 to save and 0 to copy, `top`
+/// is how many quarters the picture is turned. The answer is one byte.
+namespace shot_mac
+
+const PACK_WORD: str = "SPAK"
+const PACK_YES: u8 = 89u8
+const PACK_NO: u8 = 78u8
+const PACK_SECONDS: u32 = 60u32
+
+/// Starts the copy or the save. The answer comes on the line that this gives.
+pub fn start_packing(note: Note, from: mac.Surface) -> Option<mac.Line>
+    needs { mac.System, mac.Shots, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Random } {
+    assert note.left <= 1u64
+    assert note.top < 4u64
+    let file = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp") catch {
+        _ => return .None
+    }
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let key = std.sys.Random.bytes(store.KEY_SIZE) catch { _ => return .None }
+    let fd = file.borrow().raw_fd()
+    let good = true
+    seal_surface(note.size, from, key.view_of(), fd) catch { _ => { good = false } }
+    if !good { return .None }
+    let letter = mac.Letter.new(NOTE_SIZE)
+    write_note(mut letter, PACK_WORD, note, key.view_of())
+    let line = send_packing(mut letter, fd) catch { _ => .None }
+    letter.wipe()
+    line
+}
+
+priv fn seal_surface(size: pin.Size, from: mac.Surface, key: [u8], file: i32)
+    needs { mac.System, mac.Shots, std.os.Libc, std.os.FdAtSys }
+    fails { mac.Error, store.Error } {
+    assert from.width == size.width
+    assert from.height == size.height
+    let at = from.lock()?
+    let full = false
+    provide { Frozen(at, from.stride, from.width, from.height), store.Disk.File(file) } {
+        provide { Whole } { seal(size, key) catch { _ => { full = true } } }
+    }
+    from.unlock()?
+    if full { fail store.Error.NoSpace }
+}
+
+priv fn send_packing(mut letter: mac.Letter, file: i32) -> Option<mac.Line>
+    needs { mac.System, mac.Local, mac.Start } fails { mac.Error } {
+    assert file >= 0i32
+    let starter = mac.Starter.new("pack")?
+    let (ours, theirs) = mac.line_pair(STEP_MS)?
+    let started = starter.start_with(theirs)
+    // Or the end of that program would not show as the end of the connection.
+    theirs.close()
+    if started && letter.send(ours, NOTE_SIZE, .Some(file)) { return .Some(move ours) }
+    ours.close()
+    .None
+}
+
+/// Hears how it went, after `Line.is_ready`.
+pub fn hear_packing(move line: mac.Line, mut letter: mac.Letter) -> bool
+    needs { mac.System, mac.Local, mac.Start } {
+    let (heard, extra) = letter.receive(line, 1u64)
+    if extra is .Some(fd) { mac.close_file(fd) }
+    line.close()
+    assert letter.bytes.len() >= 1u64
+    heard && letter.bytes[0u64] == PACK_YES
+}
+
+/// The program that copies or saves one picture. Says if it worked.
+pub fn pack(o: Options) -> bool
+    needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local, mac.Start,
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock } {
+    assert o.pack
+    let _ = mac.System.alarm(PACK_SECONDS)
+    let line = mac.line_from(mac.FIRST_GUEST, STEP_MS) catch { _ => return false }
+    let letter = mac.Letter.new(NOTE_SIZE)
+    let (heard, file) = letter.receive(line, NOTE_SIZE)
+    let good = false
+    let key: [u8; 32] = [0u8; 32]
+    if heard && file is .Some(fd) {
+        let _ = std.slice.copy_bytes(mut key, letter.bytes[32u64..NOTE_SIZE])
+        if read_note(letter.bytes[0u64..NOTE_SIZE], PACK_WORD) is .Some(note) {
+            good = pack_note(note, fd, key, o) catch { _ => false }
+        }
+    }
+    letter.wipe()
+    std.mem.volatile_zero(mut key)
+    letter.bytes[0u64] = if good { PACK_YES } else { PACK_NO }
+    let told = letter.send(line, 1u64, .None)
+    line.close()
+    assert good || letter.bytes[0u64] == PACK_NO
+    good && told
+}
+
+priv fn pack_note(note: Note, file: i32, key: [u8], o: Options) -> bool
+    needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Clock }
+    fails { mac.Error, files.Error, std.sys.IoError } {
+    if note.left > 1u64 || note.top > 3u64 { return false }
+    let look = pin.Look {
+        original: note.size, turns: note.top, shown: note.size.turned(note.top), smooth: true,
+    }
+    let profile = mac.profile_of(note.display)?
+    let failed = false
+    if note.left == 1u64 {
+        let now = std.time.local(std.sys.Clock.wall())?
+        let target = files.create(o.path, std.sys.Env.var("HOME") ?? "", now)?
+        provide { png.Sink.File(target.file.borrow().raw_fd()) } {
+            encode_sealed(look, file, key, profile) catch { _ => { failed = true } }
+        }
+        return target.finish(failed)?.len() > 0u64
+    }
+    let bundle = mac.Bundle.new()?
+    defer { bundle.drop() }
+    provide { Clip(bundle) } {
+        encode_sealed(look, file, key, profile) catch { _ => { failed = true } }
+    }
+    !failed && bundle.offer()?
+}
+
+priv fn encode_sealed(look: pin.Look, file: i32, key: [u8], profile: Option<Vec<u8>>)
+    needs { png.Sink, std.os.Libc, std.os.FdAtSys } fails { png.Error, store.Error } {
+    assert file >= 0i32
+    assert key.len == store.KEY_SIZE
+    provide { store.Disk.File(file) } { pin.write_png(look, key, profile)? }
+}

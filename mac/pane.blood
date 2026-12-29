@@ -17,6 +17,7 @@ const PIXEL_BYTES: i32 = 4i32
 @target(os: "macos")
 pub shareable extern service Panes {
     @objc("window") fn window_of(e: Object) -> Option<Object>
+    @objc("data1") fn first_number(e: Object) -> i64
     @objc("mouseLocation") fn pointer(c: Object) -> Point
     @objc("setFrame:display:") fn set_place(window: Object, move at: Rect, now: bool)
     @objc("setBounds:") fn set_bounds(layer: Object, move at: Rect)
@@ -49,15 +50,16 @@ pub shareable extern service Panes {
 /// Runs in the event loop when somebody is at the door. The loop then looks by itself.
 @c_fn("mac_ready")
 pub fn on_ready(_watched: u64, _what: u64, _user: u64) {
-    provide { std.Unsafe } { provide { Shots, Kit, Panes } { wake() } }
+    provide { std.Unsafe } { provide { Shots, Kit, Panes } { post_own(0i64) } }
 }
 
-priv fn wake() needs { Shots, Kit, Panes } {
+/// Puts an event of our own at the front. 0 only wakes the loop.
+pub fn post_own(tag: i64) needs { Shots, Kit, Panes } {
     let .Some(app) = Shots.class(c"NSApplication") else { return }
     let .Some(events) = Shots.class(c"NSEvent") else { return }
     assert app.raw != events.raw
     let made = Panes.own_event(
-        events, OWN_EVENT, move Point { x: 0.0, y: 0.0 }, 0u64, 0.0, 0i64, 0u64, 0i16, 0i64, 0i64,
+        events, OWN_EVENT, move Point { x: 0.0, y: 0.0 }, 0u64, 0.0, 0i64, 0u64, 0i16, tag, 0i64,
     )
     if made is .Some(e) { Panes.post(Kit.shared(app), e, true) }
 }
@@ -196,20 +198,25 @@ pub struct Glass {
     priv transaction: Object
     priv turn_name: Object
     priv plain: Object
+    priv done: Object
+    priv failed: Object
     priv events: Object
 }
 
 pub fn Glass.new() -> Glass needs { System, Shots, Kit, Layers } fails { Error } {
     let graphics = open_framework("CoreGraphics")?
     let make = symbol(graphics, c"CGColorCreateGenericRGB")?
-    // The same line as on Linux.
+    // The same lines as on Linux.
     let .Some(plain) = Layers.paint(make, 0.455, 0.0, 0.588, 1.0) else { fail Error.Memory }
+    let .Some(done) = Layers.paint(make, 0.118, 0.620, 0.290, 1.0) else { fail Error.Memory }
+    let .Some(failed) = Layers.paint(make, 0.816, 0.078, 0.078, 1.0) else { fail Error.Memory }
     assert plain.raw != 0u64
     Glass {
         panel: panel_class()?, layer: class(c"CALayer")?, numbers: class(c"NSNumber")?,
         transaction: class(c"CATransaction")?,
         turn_name: Kit.keep(Kit.text(class(c"NSString")?, c"transform.rotation.z")),
-        plain: plain, events: class(c"NSEvent")?,
+        plain: plain, done: done, failed: failed,
+        events: class(c"NSEvent")?,
     }
 }
 
@@ -317,6 +324,20 @@ pub fn Pane.fade(p: Pane, tenths: u32) needs { Panes } {
     Panes.set_alpha(p.window, tenths.to_f64() / 10.0)
 }
 
+/// What the line around a picture tells.
+@derive(Copy, Eq)
+pub enum News { None, Done, Failed }
+
+pub fn Glass.tell(g: Glass, p: Pane, news: News) needs { Layers } {
+    assert p.root.raw != 0u64
+    let colour = match news { .None => g.plain, .Done => g.done, .Failed => g.failed }
+    Layers.begin(g.transaction)
+    Layers.no_animation(g.transaction, true)
+    Layers.set_background(p.root, colour)
+    Layers.commit(g.transaction)
+    assert colour.raw != 0u64
+}
+
 /// The window goes, and with it the picture's memory.
 pub fn Glass.close(g: Glass, move p: Pane) needs { Kit, Layers } {
     assert p.window.raw != 0u64
@@ -339,6 +360,10 @@ pub fn Glass.pointer(g: Glass) -> Point needs { Panes } {
 @derive(Copy)
 pub enum Touch {
     Press, Drag, Release
+    /// The user wants a menu here.
+    Menu
+    /// An entry of the menu was chosen.
+    Chosen { tag: u64 }
     Wheel { steps: i64 }
     Key { place: u16, letter: u32, control: bool }
     None
@@ -351,7 +376,15 @@ pub fn App.next_touch(a: App, mut i: Input, wait_ms: u64) -> Option<(Option<Obje
     let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
     let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
     let touch = match Hands.kind(e) {
-        1u64 => Touch.Press,
+        1u64 => {
+            // Control and a click is how a Mac with one button asks for a menu.
+            if (Hands.flags(e) & CONTROL_HELD) != 0u64 { Touch.Menu } else { Touch.Press }
+        }
+        3u64 => Touch.Menu,
+        OWN_EVENT => {
+            let tag = Panes.first_number(e)
+            if tag > 0i64 { Touch.Chosen { tag: tag.to_u64() } } else { Touch.None }
+        }
         2u64 => Touch.Release,
         6u64 => Touch.Drag,
         22u64 => Touch.Wheel { steps: i.steps(e) },

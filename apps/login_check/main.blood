@@ -1,0 +1,15 @@
+/// `login_check HOME WORD...` writes the file and prints its path, `login_check HOME` removes it.
+namespace login_check
+
+pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, files.Error } {
+    let args = std.os.args()
+    if args.len() == 0u64 { return }
+    if args.len() == 1u64 { return files.stay_away_at_login(args[0u64])? }
+    provide { std.Unsafe } {
+        provide { files.Folders } {
+            let path = files.start_at_login(args[0u64], args.view_of()[1u64..args.len()])?
+            std.sys.Stdio.write_out("${path}\n")?
+        }
+    }
+}

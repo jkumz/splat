@@ -5,7 +5,7 @@ Package {
     deps: [
         Dep { name: "bus", caps: [], allow_ffi: true },
         Dep { name: "clip", caps: [], allow_ffi: true },
-        Dep { name: "files", caps: [] },
+        Dep { name: "files", caps: [], allow_ffi: true },
         Dep { name: "host", caps: [], allow_ffi: true },
         Dep { name: "core", caps: [] },
         Dep { name: "ini", caps: [] },
