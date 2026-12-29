@@ -18,7 +18,8 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     let pixels = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
     assert pixels.len() == width * height * 4u64
     let encoder = png.Encoder.new(png.WIDTH_MAX)
-    let out = std.os.open_bytes(args[3u64], std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 384u32)?
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let out = std.os.open_bytes(args[3u64], flags, 384u32)?
     defer { try { std.os.close(move out)? } catch { _ => () } }
     let allocations = std.perf.heap_allocs()
     let started = std.perf.now_ns()

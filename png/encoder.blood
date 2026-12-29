@@ -107,7 +107,8 @@ pub fn Encoder.row(mut e: png.Encoder, rgba: [u8]) needs { png.Sink } fails { pn
     let size = e.width * (if rgb { 3u64 } else { 4u64 }) + 1u64
     assert size <= e.filtered.len()
     e.filter = image.png.filter_row_hint(
-        rgba, e.above[0u64..rgba.len], rgb, e.filter, mut std.Vec.slice_mut(mut e.filtered, 0u64, size),
+        rgba, e.above[0u64..rgba.len], rgb, e.filter,
+        mut std.Vec.slice_mut(mut e.filtered, 0u64, size),
     )
     assert e.filter <= 4u8
     e.adler = std.compress.deflate.adler32_from(e.adler, e.filtered[0u64..size])
@@ -127,7 +128,9 @@ pub fn Encoder.finish(mut e: png.Encoder) needs { png.Sink } fails { png.Error }
     if e.rows_left != 0u64 || e.width == 0u64 { fail png.Error.Shape }
     deflate(mut e, true)?
     align_byte(mut e)?
-    for shift in [24u32, 16u32, 8u32, 0u32] { put_byte(mut e, ((e.adler >> shift) & 255u32).to_u8())? }
+    for shift in [24u32, 16u32, 8u32, 0u32] {
+        put_byte(mut e, ((e.adler >> shift) & 255u32).to_u8())?
+    }
     flush_data(mut e)?
     write_chunk(mut e, b"IEND", 0u64)?
     assert e.chunk_len == 0u64

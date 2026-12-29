@@ -25,6 +25,15 @@ def patterns(width, height):
     yield "text", np.repeat((rng.random((height, width, 1)) < 0.1), 4, 2).astype(np.uint8) * 200
 
 
+def distant(width, height):
+    """Noise repeated 15 rows later, so matches sit near the end of the 32 KiB history."""
+    rows = rng.integers(0, 256, (15, width, 4), np.uint8)
+    pixels = np.tile(rows, (height // 15 + 1, 1, 1))[:height].copy()
+    fresh = rng.random(height) < 0.3
+    pixels[fresh] = rng.integers(0, 256, (int(fresh.sum()), width, 4), np.uint8)
+    return pixels
+
+
 def check(case):
     name, pixels, mode, sized = case
     height, width = pixels.shape[:2]
@@ -57,6 +66,8 @@ cases = [(f"{kind}-{w}x{h}-{mode}", p, mode, False)
          for mode in ("rgb", "rgba") for kind, p in patterns(w, h)]
 cases += [(f"{kind}-tall-{mode}", p, mode, False) for mode in ("rgb", "rgba")
           for kind, p in patterns(700, 900)]
+cases += [("distant-rgb", distant(720, 900), "rgb", False),
+          ("distant-rgba", distant(540, 900), "rgba", False)]
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     failures = [r for r in pool.map(check, cases) if r]
 print(f"{len(cases) - len(failures)} of {len(cases)} generated pictures match", *failures[:10], sep="\n")

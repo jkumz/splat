@@ -88,7 +88,9 @@ priv fn distance_symbol(distance: u64) -> u64 {
 }
 
 @inline
-priv fn distance_extra(symbol: u64) -> u64 { if symbol < 4u64 { 0u64 } else { symbol / 2u64 - 1u64 } }
+priv fn distance_extra(symbol: u64) -> u64 {
+    if symbol < 4u64 { 0u64 } else { symbol / 2u64 - 1u64 }
+}
 
 @inline
 priv fn distance_first(symbol: u64) -> u64 {
@@ -97,7 +99,9 @@ priv fn distance_first(symbol: u64) -> u64 {
 
 /// Code lengths for `uses`, none above `bits_max`. Always gives at least two codes, because some
 /// decoders refuse a single one.
-priv fn build_lengths(uses: [u32], bits_max: u64, mut sorted: [u64], mut tree: [u64], mut bits: [u8]) {
+priv fn build_lengths(
+    uses: [u32], bits_max: u64, mut sorted: [u64], mut tree: [u64], mut bits: [u8],
+) {
     assert uses.len <= bits.len
     assert uses.len <= sorted.len
     let count: u64 = 0u64
@@ -239,7 +243,7 @@ priv fn build_codes(bits: [u8], mut codes: [u16]) {
             let value = next[length]
             next[length] += 1u32
             let turned: u32 = 0u32
-            for i in 0u32..length.to_u32() { turned |= ((value >> i) & 1u32) << (length.to_u32() - 1u32 - i) }
+            for i in 0u64..length { turned = (turned << 1u32) | ((value >> i.to_u32()) & 1u32) }
             codes[symbol] = turned.to_u16()
         }
     }
