@@ -32,4 +32,6 @@ Design reviews are in `docs/reviews`.
 ## Building and testing
 Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `cryptography`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.
 
+`hundred_test.py` measures memory over 100 captures. `handover_model.py` needs no display: it walks through every order of events when a picture is handed over.
+
 Typing text needs `libharfbuzz.so.0` 7 or later. Where the system has no library folder, as on NixOS, set `SHOT_HARFBUZZ` to the file. Everything else works without it.

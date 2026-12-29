@@ -28,7 +28,13 @@ priv struct Names {
 priv struct Held { file: i32, size: u64, sealer: store.Sealer, key: [u8; 32] }
 
 /// What another program needs to take a picture over.
-pub struct Offer { pub file: i32, pub size: u64, pub key: [u8; 32] }
+pub struct Offer {
+    pub file: i32
+    pub size: u64
+    pub key: [u8; 32]
+    /// The server's time since when the clipboard is ours.
+    pub since: u32
+}
 
 @derive(Copy)
 priv struct Transfer {
@@ -97,13 +103,18 @@ pub fn Owner.picture(o: Owner) -> Option<Offer> {
     let held = o.files[o.current]
     assert o.current < FILES
     assert held.file >= 0i32
-    .Some(Offer { file: held.file, size: held.size, key: held.key })
+    .Some(Offer { file: held.file, size: held.size, key: held.key, since: o.since })
 }
 
 /// Offers a new picture and takes over `file`. Gives false if it is not what `size` and `key`
 /// say, or if another program took the clipboard in the meantime. The old picture stays on offer
 /// until the display confirms the new one.
-pub fn Owner.offer(mut o: Owner, mut c: x11.Connection, file: i32, size: u64, key: [u8]) -> bool
+///
+/// `since` is 0 for a new picture. A picture that another program passes on keeps its time, so
+/// it can never push out one that was copied after it.
+pub fn Owner.offer(
+    mut o: Owner, mut c: x11.Connection, file: i32, size: u64, key: [u8], since: u32,
+) -> bool
     needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
     assert file >= 0i32
     assert size > 0u64 && size <= PICTURE_SIZE_MAX
@@ -118,11 +129,13 @@ pub fn Owner.offer(mut o: Owner, mut c: x11.Connection, file: i32, size: u64, ke
     o.files[slot].sealer.restart(key)
     let copied = std.slice.copy_bytes(mut o.files[slot].key, key)
     assert copied == store.KEY_SIZE
-    if !o.looks_right(slot) {
+    // Only a fresh holder takes over a picture with its time. With a picture of our own the
+    // display would ignore the older time, and we would not notice.
+    if !o.looks_right(slot) || (since != 0u32 && o.current != NONE) {
         o.drop_file(slot)
         return false
     }
-    let time = c.time()?
+    let time = if since != 0u32 { since } else { c.time()? }
     c.own_selection(o.names.clipboard, time)?
     if c.owner(o.names.clipboard)? != c.own {
         o.drop_file(slot)

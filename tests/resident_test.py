@@ -358,6 +358,124 @@ def test_pictures():
     assert not holders() and pasted("STRING") == b"text"
     print("pictures go to the resident, survive it, and nobody else's is touched")
 
+def test_quit_race(seed=2):
+    """The resident quits while the command line copies. A copy that reported success is what
+    everybody pastes afterwards, never the resident's older picture."""
+    chance = random.Random(seed)
+    sizes = []
+    for n in range(rounds):
+        r = Resident()
+        r.open()
+        copy_all()
+        until(r.is_ready, 5.0)
+        width = 100 + n
+        p = subprocess.Popen([shot, "full", "-c", "--region", f"{width}x50+0+0"])
+        time.sleep(chance.random() * 0.03)
+        r.p.send_signal(signal.SIGTERM)
+        assert p.wait(10) == 0 and r.p.wait(8) == 0
+        # The older picture may still be on its way to a holder of its own.
+        time.sleep(0.03)
+        got = struct.unpack(">I", pasted()[16:20])[0]
+        assert got == width, ("an old picture came back", n, got, width)
+        assert len(holders()) == 1, "one of them must have given up"
+        for h in holders():
+            os.kill(h, signal.SIGTERM)
+        until(lambda: not holders())
+    print(f"{rounds} copies while the resident quits, the new picture always wins")
+
+def width_of_paste():
+    return struct.unpack(">I", pasted()[16:20])[0]
+
+def end_holders():
+    for h in holders():
+        os.kill(h, signal.SIGTERM)
+    until(lambda: not holders())
+
+def with_old_picture():
+    r = Resident()
+    r.open()
+    copy_all()
+    until(r.is_ready, 5.0)
+    return r
+
+def test_private():
+    """What a real capture left on the disk for the clipboard cannot be read there."""
+    r = with_old_picture()
+    image = pasted()
+    raw = b""
+    for n in os.listdir(f"/proc/{r.p.pid}/fd"):
+        path = f"/proc/{r.p.pid}/fd/{n}"
+        if "deleted" in os.readlink(path) and os.path.isfile(path):
+            with open(path, "rb") as f:
+                raw += f.read()
+    assert b"IHDR" in image and len(raw) >= len(image)
+    pieces = [image[i:i + 16] for i in range(0, len(image) - 16, 997)]
+    assert not any(p in raw for p in pieces if len(set(p)) > 4) and b"IHDR" not in raw
+    r.end()
+    end_holders()
+    print(f"none of {len(pieces)} pieces of the picture found on the disk")
+
+def test_quit_slow():
+    """A stopped capture keeps the leaving resident busy. A copy made now must outlive it."""
+    r = with_old_picture()
+    child = r.open()
+    os.kill(child, signal.SIGSTOP)
+    r.p.send_signal(signal.SIGTERM)
+    time.sleep(0.3)
+    p = subprocess.run([shot, "full", "-c", "--region", "77x50+0+0"], timeout=10)
+    assert p.returncode == 0 and r.p.poll() is None, "the copy came too late to test this"
+    assert r.p.wait(8) == 0
+    assert width_of_paste() == 77, "the copy ended with the resident"
+    end_holders()
+    print("a copy to a leaving resident survives it")
+
+def test_quit_late_holder():
+    """The holder of the old picture is held up until a newer picture was copied."""
+    hits = 0
+    for n in range(8):
+        r = with_old_picture()
+        r.p.send_signal(signal.SIGTERM)
+        late = []
+        end = time.monotonic() + 2.0
+        while not late and time.monotonic() < end:
+            late = children(r.p.pid)
+        if not late:
+            assert r.p.wait(8) == 0
+            end_holders()
+            continue
+        os.kill(late[0], signal.SIGSTOP)
+        p = subprocess.run([shot, "full", "-c", "--region", f"{90 + n}x50+0+0"], timeout=10)
+        os.kill(late[0], signal.SIGCONT)
+        assert p.returncode == 0 and r.p.wait(8) == 0
+        time.sleep(0.1)
+        hits += 1
+        assert width_of_paste() == 90 + n, "the old picture pushed out the new one"
+        end_holders()
+    assert hits >= 4, ("the holder was never caught in time", hits)
+    print(f"{hits} holders held up, the newer picture stays")
+
+def test_two_captures():
+    """Two captures at random times: never two selectors, and the display is free afterwards."""
+    chance = random.Random(4)
+    refused = 0
+    for n in range(rounds):
+        programs = []
+        for _ in range(2):
+            programs.append(subprocess.Popen([shot, "gui"], stderr=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL))
+            time.sleep(chance.random() * 0.02)
+        until(lambda: sum(p.poll() is None for p in programs) == 1 and grabbed(),
+              what=f"round {n}: not exactly one selector")
+        codes = [p.poll() for p in programs]
+        assert 3 in codes, codes
+        refused += 1
+        next(p for p in programs if p.poll() is None).send_signal(
+            chance.choice([signal.SIGTERM, signal.SIGKILL]))
+        for p in programs:
+            p.wait(5)
+        until(lambda: not grabbed(), what="the display stayed locked")
+    print(f"{rounds} pairs of captures, {refused} times the second was refused")
+
 def test_again():
     """A press while a capture is only writing starts the next one, a double press does not."""
     for wait, more in ((0.0, False), (1.2, True)):

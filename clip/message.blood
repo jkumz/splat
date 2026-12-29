@@ -1,6 +1,6 @@
 /// What a capture tells the resident, over one packet, and how the resident answers.
 ///
-/// Packet: "SHOT", version, kind, text size (4 bytes each), picture size (8), key (32), text.
+/// Packet: "SHOT", version, kind, text size, picture size and time (4 bytes each), key (32), text.
 /// Numbers are little-endian. The answer is one byte.
 namespace clip
 
@@ -21,7 +21,7 @@ pub enum Kind {
 }
 
 @derive(Copy)
-pub struct Note { pub kind: Kind, pub size: u64, pub text_size: u64 }
+pub struct Note { pub kind: Kind, pub size: u64, pub text_size: u64, pub since: u32 }
 
 priv fn number_of(kind: Kind) -> u32 {
     let number = match kind { .Picture => 1u32, .Saved => 2u32, .Failed => 3u32 }
@@ -44,11 +44,13 @@ priv fn put_head(mut m: host.Mail, kind: Kind, text_size: u64, size: u64) {
 }
 
 /// Sends a picture and says if the other side now owns the clipboard with it.
-pub fn send_picture(mut m: host.Mail, socket: i32, file: i32, size: u64, key: [u8]) -> bool
-    needs { host.Sys, std.os.Libc } {
+pub fn send_picture(
+    mut m: host.Mail, socket: i32, file: i32, size: u64, key: [u8], since: u32,
+) -> bool needs { host.Sys, std.os.Libc } {
     assert key.len == store.KEY_SIZE
     assert size > 0u64
     put_head(mut m, Kind.Picture, 0u64, size)
+    x11.put32(mut m.bytes.slice_mut(20u64, 24u64), 0u64, since)
     m.bytes.copy_from_slice(24u64, key, 0u64, key.len)
     m.send(socket, HEAD_SIZE, file) catch { _ => return false }
     wipe(mut m)
@@ -83,7 +85,7 @@ pub fn read_note(m: host.Mail, parcel: host.Parcel) -> Option<Note> {
     let text_size = x11.get32(head, 12u64).to_u64()
     let size = x11.get32(head, 16u64).to_u64()
     if text_size > TEXT_SIZE_MAX || parcel.size != HEAD_SIZE + text_size { return .None }
-    if x11.get32(head, 20u64) != 0u32 { return .None }
+    let since = x11.get32(head, 20u64)
     let kind = match x11.get32(head, 8u64) {
         1u32 => Kind.Picture,
         2u32 => Kind.Saved,
@@ -92,8 +94,9 @@ pub fn read_note(m: host.Mail, parcel: host.Parcel) -> Option<Note> {
     }
     let picture = kind == Kind.Picture
     if picture != (parcel.file >= 0i32) { return .None }
+    if !picture && since != 0u32 { return .None }
     if picture && (size == 0u64 || size > PICTURE_SIZE_MAX || text_size > 0u64) { return .None }
-    .Some(Note { kind: kind, size: size, text_size: text_size })
+    .Some(Note { kind: kind, size: size, text_size: text_size, since: since })
 }
 
 /// The text of a note, where `receive` put it.
@@ -115,7 +118,7 @@ pub fn take_picture(
     wipe(mut m)
     let good = is_regular(file, stored_size(note.size))
     if !good { host.close(file) }
-    let done = good && o.offer(mut c, file, note.size, key)?
+    let done = good && o.offer(mut c, file, note.size, key, note.since)?
     std.mem.volatile_zero(mut key)
     m.bytes[0u64] = if done { ANSWER_YES } else { ANSWER_NO }
     // If the capture has gone the picture still counts: the user asked for it.

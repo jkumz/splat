@@ -414,9 +414,17 @@ priv fn Resident.leave(mut r: Resident, link: i32)
         host.signal(r.child, host.TERMINATE)
         r.child_deadline = now_ms() + PATIENCE_MS
     }
+    // A capture that comes now must find nobody and start a holder itself. If we took its
+    // picture, that would end with us.
+    host.close(r.door)
+    r.door = NO_ONE
+    if r.guest >= 0i32 { host.close(r.guest) }
+    r.guest = NO_ONE
     if r.owner.picture() is .Some(offer) {
         // If this fails there is no one to tell. The clipboard then ends with us.
-        let _ = start_holder(mut r.mail, offer.file, offer.size, offer.key) catch { _ => false }
+        let _ = start_holder(
+            mut r.mail, offer.file, offer.size, offer.key, offer.since,
+        ) catch { _ => false }
     }
     let end = now_ms() + 2u64 * PATIENCE_MS
     while now_ms() < end && (r.child >= 0i32 || r.owner.is_busy()) { r.turn(link)? }
