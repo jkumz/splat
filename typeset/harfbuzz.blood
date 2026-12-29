@@ -90,6 +90,18 @@ pub extern service Hb {
         f: u64, path: u64, @ptr mut to: [u32],
         call: std.ffi.CFn<fn(std.ffi.MutPtr<u32>, std.ffi.Ptr<u64>) -> ()>,
     )
+    @indirect fn ct_traits(f: u64, font: u64) -> u32
+    @indirect fn ct_boxes(
+        f: u64, font: u64, way: u32, @ptr glyphs: [u16], @ptr mut to: [f64], count: i64,
+    )
+    @indirect fn ct_sized(f: u64, font: u64, size: f64, matrix: u64, looks: u64) -> u64
+    @indirect fn ct_canvas(
+        f: u64, @ptr mut to: [u8], width: u64, height: u64, bits: u64, stride: u64, space: u64,
+        layout: u32,
+    ) -> u64
+    @indirect fn ct_paint(
+        f: u64, font: u64, @ptr glyphs: [u16], @ptr places: [f64], count: u64, canvas: u64,
+    )
     @c_symbol("type_element")
     fn ct_element_call() -> std.ffi.CFn<fn(std.ffi.MutPtr<u32>, std.ffi.Ptr<u64>) -> ()>
     @c_symbol("type_move")
@@ -382,4 +394,20 @@ pub fn Library.draw(mut l: Library, f: Font, glyph: u32) -> Option<u64> needs { 
     let used = l.words[0u64].to_u64()
     assert used < WORDS_MAX
     if used + 1u64 >= WORDS_MAX { .None } else { .Some(used) }
+}
+
+/// Whether the font's glyphs may be coloured pictures. Only on macOS yet.
+pub fn Library.is_coloured(l: Library, f: Font) -> bool needs { Hb } {
+    assert f.font != 0u64
+    std.os.target() is .MacOs && l.apple.is_coloured(f.font)
+}
+
+/// Paints a coloured glyph `side` pixels large, and gives the square it covers: left, top, right
+/// and bottom from its place on the baseline. None if nothing shows.
+pub fn Library.paint(
+    mut l: Library, f: Font, glyph: u32, side: u64, mut to: [u8],
+) -> Option<[i32; 4]> needs { Hb, std.Unsafe } {
+    assert std.os.target() is .MacOs
+    assert to.len == side * side * 4u64
+    l.apple.paint(f.font, glyph, side, mut to)
 }

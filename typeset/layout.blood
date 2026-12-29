@@ -14,6 +14,8 @@ const GLYPHS_MAX: u64 = 4u64 * TEXT_MAX
 /// What is left for outlines when everything else in a record is at its largest.
 const OUTLINES_MAX: u64 = core.TEXT_RECORD_MAX - core.TEXT_HEADER - TEXT_MAX
     - GLYPHS_MAX * core.TEXT_GLYPH
+/// Up to where pictures of 128, 64 and 32 pixels are stored, in 1/32 of the room.
+const PICTURE_SHARES: [u64; 3] = [12u64, 20u64, 23u64]
 
 @derive(Copy)
 priv struct Open { priv font: Font, priv face: u32, priv used: bool }
@@ -214,9 +216,47 @@ priv fn point_at(text: [u8], at: u64) -> (u32, u64) {
     (point, d.len)
 }
 
+/// Whether a character asks for its coloured form. Text fonts have some of those as well, such as
+/// the heart and the digits.
+priv fn wants_colour(text: [u8]) -> bool {
+    assert text.len > 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        let (point, size) = point_at(text, at)
+        if point == 0xFE0Fu32 { return true }
+        assert size > 0u64
+        at += size
+    }
+    false
+}
+
+/// A font with coloured pictures for a character.
+priv fn Typesetter.coloured_font(mut t: Typesetter, text: [u8]) -> Option<u8>
+    needs { Hb, std.Unsafe } {
+    for i in 0u64..t.font_count {
+        let font = t.fonts[i].font
+        if t.library.is_coloured(font) && t.covers(font, text) {
+            t.fonts[i].used = true
+            return .Some(i.to_u8())
+        }
+    }
+    let .Some(font) = t.library.open_other(t.fonts[0u64].font, text) else { return .None }
+    if !t.library.is_coloured(font) || !t.covers(font, text) {
+        t.library.close_font(font)
+        return .None
+    }
+    let .Some(place) = t.keep_font(font, 0u32) else { return .None }
+    t.fonts[place.to_u64()].used = true
+    assert place > 0u8
+    .Some(place)
+}
+
 /// The font for one user-perceived character. Font 0 also stands for "none has it".
 priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std.Unsafe } {
     assert t.is_ready()
+    if std.os.target() is .MacOs && wants_colour(text) {
+        if t.coloured_font(text) is .Some(place) { return place }
+    }
     for i in 0u64..t.font_count {
         if t.covers(t.fonts[i].font, text) {
             t.fonts[i].used = true
@@ -494,6 +534,45 @@ priv fn Typesetter.place(mut t: Typesetter, font: u8, g: Glyph, x: i32, y: i32)
     t.bottom = std.num.max(t.bottom, y + box[3u64])
 }
 
+/// Stores a coloured glyph as a picture. Gives none for a glyph that shows nothing. Many different
+/// ones in a text get smaller pictures, so that there is room for the largest number of them.
+priv fn Typesetter.add_picture(mut t: Typesetter, font: u8, id: u32) -> Option<u32>
+    needs { Hb, std.Unsafe } {
+    let font_used = t.fonts[font.to_u64()].font
+    if !t.library.is_coloured(font_used) { return .None }
+    let start = t.outlines.len()
+    let power = core.PICTURE_MOST
+    // The last share holds the smallest picture for every character that a text can have.
+    for i in 0u64..3u64 {
+        let limit = OUTLINES_MAX / 32u64 * PICTURE_SHARES[i]
+        if start + 10u64 + core.picture_bytes(power) <= limit { break }
+        power -= 1u32
+    }
+    assert power >= core.PICTURE_LEAST
+    let size = 10u64 + core.picture_bytes(power)
+    if start + size > OUTLINES_MAX {
+        t.cut = true
+        return .None
+    }
+    t.outlines.resize_u8(start + size, 0u8)
+    let side = 1u64 << power
+    let largest = t.outlines.slice_mut(start + 10u64, start + 10u64 + side * side * 4u64)
+    let .Some(box) = t.library.paint(font_used, id, side, mut largest) else {
+        t.outlines.resize_u8(start, 0u8)
+        return .None
+    }
+    core.shrink_picture(mut t.outlines.slice_mut(start + 10u64, start + size), power)
+    for i in 0u64..4u64 {
+        let biased = box[i] + BIAS
+        assert biased >= 0i32 && biased <= 0xFFFFi32
+        t.outlines[start + i * 2u64] = (biased & 255i32).to_u8()
+        t.outlines[start + i * 2u64 + 1u64] = (biased >> 8i32).to_u8()
+    }
+    t.outlines[start + 8u64] = core.PICTURE_COMMAND
+    t.outlines[start + 9u64] = power.to_u8()
+    .Some(start.to_u32())
+}
+
 /// Stores a glyph's outline: its box, then its commands. Gives none for an empty one.
 priv fn Typesetter.add_outline(mut t: Typesetter, font: u8, id: u32) -> Option<u32>
     needs { Hb, std.Unsafe } {
@@ -503,7 +582,7 @@ priv fn Typesetter.add_outline(mut t: Typesetter, font: u8, id: u32) -> Option<u
         t.cut = true
         return .None
     }
-    if words == 0u64 { return .None }
+    if words == 0u64 { return t.add_picture(font, id) }
     let start = t.outlines.len()
     // Four bytes for each word is more than enough.
     if start + 9u64 + words * 4u64 > OUTLINES_MAX {

@@ -1,0 +1,148 @@
+/// A coloured glyph, such as an emoji: a square picture in several sizes, inside a stored text.
+///
+/// The sizes halve down to 16 pixels a side. Painting takes the smallest one that is large
+/// enough, so each pixel averages at most three rows and a small window holds them all.
+namespace core
+
+/// The command that a picture stands for among an outline's commands.
+pub const PICTURE_COMMAND: u8 = 5u8
+/// Sides are powers of two, from 16 to 128 pixels.
+pub const PICTURE_LEAST: u32 = 4u32
+pub const PICTURE_MOST: u32 = 7u32
+
+/// All sizes of a picture together, 4 bytes a pixel: red, green, blue, alpha. The colours are
+/// multiplied with alpha.
+pub fn picture_bytes(power: u32) -> u64 {
+    assert power >= PICTURE_LEAST
+    assert power <= PICTURE_MOST
+    let total: u64 = 0u64
+    for p in PICTURE_LEAST..power + 1u32 { total += 4u64 << (2u32 * p) }
+    total
+}
+
+/// Makes the smaller sizes from the largest one, which `bytes` starts with.
+pub fn shrink_picture(mut bytes: [u8], power: u32) {
+    assert bytes.len == picture_bytes(power)
+    let from: u64 = 0u64
+    let p = power
+    while p > PICTURE_LEAST {
+        let side = 1u64 << p
+        let to = from + side * side * 4u64
+        let half = side / 2u64
+        for y in 0u64..half {
+            for x in 0u64..half * 4u64 {
+                let c = x % 4u64
+                let at = from + (y * 2u64 * side + x / 4u64 * 2u64) * 4u64 + c
+                let below = at + side * 4u64
+                let sum = bytes[at].to_u32() + bytes[at + 4u64].to_u32()
+                    + bytes[below].to_u32() + bytes[below + 4u64].to_u32()
+                bytes[to + y * half * 4u64 + x] = ((sum + 2u32) / 4u32).to_u8()
+            }
+        }
+        from = to
+        p -= 1u32
+    }
+    assert from + (4u64 << (2u32 * PICTURE_LEAST)) == bytes.len
+}
+
+/// A picture's largest size starts at `from` in the payload. It covers `side` pixels from `at`.
+@derive(Copy)
+struct Picture { from: u64, power: u32, at: raster.Point, side: f64 }
+
+/// The size to paint from.
+priv fn Picture.fitting(p: Picture) -> Picture {
+    assert p.power <= PICTURE_MOST
+    let fit = p
+    while fit.power > PICTURE_LEAST && (1u64 << (fit.power - 1u32)).to_f64() >= fit.side {
+        fit.from += 4u64 << (2u32 * fit.power)
+        fit.power -= 1u32
+    }
+    assert fit.power >= PICTURE_LEAST
+    fit
+}
+
+/// The part of one side that a pixel averages, in the picture's own pixels. Never narrower than
+/// one of them, which makes enlarged pictures smooth.
+@derive(Copy)
+priv struct Span { from: f64, to: f64, first: u64, end: u64 }
+
+priv fn span_at(place: f64, count: f64, side: f64) -> Span {
+    assert count >= 16.0
+    assert side > 0.0
+    let ratio = count / side
+    let half = std.num.max(ratio, 1.0) / 2.0
+    let centre = place * ratio
+    let first = std.num.max(std.num.min((centre - half).floor(), count), 0.0)
+    let end = std.num.max(std.num.min((centre + half).ceil(), count), first)
+    Span { from: centre - half, to: centre + half, first: first.to_u64(), end: end.to_u64() }
+}
+
+/// How much of the span lies on pixel `i`. All shares of a span add up to 1.
+priv fn Span.share(s: Span, i: u64) -> f64 {
+    assert s.to > s.from
+    let left = std.num.max(s.from, i.to_f64())
+    let right = std.num.min(s.to, i.to_f64() + 1.0)
+    std.num.max(right - left, 0.0) / (s.to - s.from)
+}
+
+/// Paints the picture's part of `area`.
+fn Picture.draw(
+    whole: Picture, mut pool: store.Pool, mut chunk: Vec<u8>, area: raster.Rect,
+    mut pixels: [u8], stride: u64,
+) needs { store.Disk } fails { store.Error } {
+    let p = whole.fitting()
+    let count = 1u64 << p.power
+    let row_bytes = count * 4u64
+    let r = area.meet(raster.Rect {
+        left: p.at.x.floor().to_i64(), top: p.at.y.floor().to_i64(),
+        right: (p.at.x + p.side).ceil().to_i64(), bottom: (p.at.y + p.side).ceil().to_i64(),
+    })
+    if r.is_empty() { return }
+    assert stride >= (area.right - area.left).to_u64() * 4u64
+    for y in r.top..r.bottom {
+        let rows = span_at(y.to_f64() + 0.5 - p.at.y, count.to_f64(), p.side)
+        if rows.first == rows.end { continue }
+        let size = (rows.end - rows.first) * row_bytes
+        assert size <= CHUNK_SIZE
+        pool.read(STREAM_PAYLOAD, p.from + rows.first * row_bytes, mut chunk.slice_mut(0u64, size))?
+        let start = (y - area.top).to_u64() * stride
+        for x in r.left..r.right {
+            let columns = span_at(x.to_f64() + 0.5 - p.at.x, count.to_f64(), p.side)
+            let mean = average(chunk[0u64..size], row_bytes, rows, columns)
+            let at = start + (x - area.left).to_u64() * 4u64
+            cover_pixel(mut pixels[at..at + 4u64], mean)
+        }
+    }
+}
+
+/// `chunk` starts with row `rows.first`.
+priv fn average(chunk: [u8], row_bytes: u64, rows: Span, columns: Span) -> [f64; 4] {
+    assert chunk.len == (rows.end - rows.first) * row_bytes
+    assert columns.end * 4u64 <= row_bytes
+    let sum: [f64; 4] = [0.0; 4]
+    for y in rows.first..rows.end {
+        let height = rows.share(y)
+        let row = (y - rows.first) * row_bytes
+        for x in columns.first..columns.end {
+            let share = height * columns.share(x)
+            for c in 0u64..4u64 { sum[c] += share * chunk[row + x * 4u64 + c].to_f64() }
+        }
+    }
+    sum
+}
+
+/// Puts one averaged pixel over what is there.
+priv fn cover_pixel(mut to: [u8], from: [f64; 4]) {
+    assert to.len == 4u64
+    let alpha = (from[3u64] + 0.5).to_u32()
+    assert alpha <= 255u32
+    if alpha == 0u32 { return }
+    let keep = 255u32 - alpha
+    for c in 0u64..3u64 {
+        // A broken picture could be brighter than its alpha allows.
+        let add = std.num.min((from[c] + 0.5).to_u32(), alpha)
+        let product = to[c].to_u32() * keep + 128u32
+        to[c] = (add + ((product + (product >> 8u32)) >> 8u32)).to_u8()
+    }
+    to[3u64] = 255u8
+}

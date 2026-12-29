@@ -15,14 +15,20 @@ const UTF8: u32 = 0x0800_0100u32
 /// "Override" makes CoreText keep the direction that we found.
 const FORCE_LEFT_TO_RIGHT: i32 = 2i32
 const FORCE_RIGHT_TO_LEFT: i32 = 3i32
-const CT_SYMBOLS: u64 = 33u64
+const CT_SYMBOLS: u64 = 40u64
 const CT_GLYPHS_MAX: u64 = 4u64 * core.TEXT_MAX
 /// A line has few runs, because it has one font and one direction.
 const CT_RUNS_MAX: u64 = core.TEXT_MAX
 
+/// A font's trait: its glyphs are coloured pictures.
+const COLOUR_GLYPHS: u32 = 1u32 << 13u32
+/// Red, green, blue, alpha in this order, the colours multiplied with alpha.
+const RGBA: u32 = 1u32
+const FILLING_TRIES: u64 = 8u64
+
 pub struct Apple {
     /// Addresses of functions and constants, 0 before `open`.
-    priv at: [u64; 33]
+    priv at: [u64; 40]
     priv units: Vec<u16>
     /// The byte where each unit's character starts, and one more for the end.
     priv bytes: Vec<u16>
@@ -40,7 +46,7 @@ pub fn Apple.new() -> Apple {
     let most = if std.os.target() is .MacOs { CT_GLYPHS_MAX } else { 0u64 }
     let units = most / 4u64
     Apple {
-        at: [0u64; 33], units: std.Vec.with_capacity<u16>(units + 1u64),
+        at: [0u64; 40], units: std.Vec.with_capacity<u16>(units + 1u64),
         bytes: std.Vec.with_capacity<u16>(units + 1u64), ids: std.Vec.filled<u16>(most, 0u16),
         pairs: std.Vec.filled<f64>(2u64 * most, 0.0), places: std.Vec.filled<i64>(most, 0i64),
         found: std.Vec.with_capacity<Glyph>(most),
@@ -52,7 +58,7 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
     assert a.at[0u64] == 0u64
     let lib = Dl.open(CORETEXT, RTLD_NOW)
     if lib == 0u64 { fail Error.NoLibrary }
-    let found: [u64; 33] = [
+    let found: [u64; 40] = [
         Dl.sym(lib, c"CFStringCreateWithCharacters"), Dl.sym(lib, c"CFStringCreateWithCString"),
         Dl.sym(lib, c"CFNumberCreate"), Dl.sym(lib, c"CFArrayCreate"),
         Dl.sym(lib, c"CFDictionaryCreate"), Dl.sym(lib, c"CFAttributedStringCreate"),
@@ -69,14 +75,18 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
         Dl.sym(lib, c"CGPathApply"), Dl.sym(lib, c"kCFTypeArrayCallBacks"),
         Dl.sym(lib, c"kCFTypeDictionaryKeyCallBacks"),
         Dl.sym(lib, c"kCFTypeDictionaryValueCallBacks"), Dl.sym(lib, c"kCTFontAttributeName"),
-        Dl.sym(lib, c"kCTWritingDirectionAttributeName"),
+        Dl.sym(lib, c"kCTWritingDirectionAttributeName"), Dl.sym(lib, c"CTFontGetSymbolicTraits"),
+        Dl.sym(lib, c"CTFontGetBoundingRectsForGlyphs"),
+        Dl.sym(lib, c"CTFontCreateCopyWithAttributes"), Dl.sym(lib, c"CTFontDrawGlyphs"),
+        Dl.sym(lib, c"CGBitmapContextCreate"), Dl.sym(lib, c"CGColorSpaceCreateWithName"),
+        Dl.sym(lib, c"kCGColorSpaceSRGB"),
     ]
     for i in 0u64..CT_SYMBOLS { if found[i] == 0u64 { fail Error.NoLibrary } }
     a.at = found
 }
 
 pub fn Apple.is_open(a: Apple) -> bool {
-    assert CT_SYMBOLS == 33u64
+    assert CT_SYMBOLS == 40u64
     a.at[0u64] != 0u64
 }
 
@@ -303,7 +313,8 @@ pub fn Apple.join_clusters(mut a: Apple, from: u64, backwards: bool) {
     assert a.found[first].cluster.to_u64() == from
 }
 
-/// Puts an outline into `words`, or nothing for a glyph without one, such as an emoji.
+/// Puts an outline into `words`, or nothing for a glyph without one, such as an emoji. Those are
+/// painted.
 pub fn Apple.draw(a: Apple, font: u64, glyph: u32, mut words: [u32]) needs { Hb } {
     assert font != 0u64
     assert glyph <= 0xFFFFu32
@@ -311,6 +322,84 @@ pub fn Apple.draw(a: Apple, font: u64, glyph: u32, mut words: [u32]) needs { Hb 
     if path == 0u64 { return }
     Hb.ct_walk(a.at[27u64], path, mut words, Hb.ct_element_call())
     Hb.ct_drop(a.at[6u64], path)
+}
+
+pub fn Apple.is_coloured(a: Apple, font: u64) -> bool needs { Hb } {
+    assert a.is_open()
+    assert font != 0u64
+    (Hb.ct_traits(a.at[33u64], font) & COLOUR_GLYPHS) != 0u32
+}
+
+/// The square around a glyph's box, one pixel larger on each side when it is `side` pixels large:
+/// left, bottom and length, counted upwards. None for a glyph without a size.
+priv fn Apple.square_of(a: Apple, font: u64, glyph: u16, side: u64) -> Option<[i32; 3]>
+    needs { Hb } {
+    assert side >= 16u64
+    // Left, bottom, width, height.
+    let box: [f64; 4] = [0.0; 4]
+    Hb.ct_boxes(a.at[34u64], font, 0u32, [glyph], mut box, 1i64)
+    let far = 4.0 * CT_SIZE
+    for i in 0u64..4u64 { if !(box[i].abs() < far) { return .None } }
+    let longest = std.num.max(box[2u64], box[3u64])
+    if !(longest > 0.0) { return .None }
+    let length = (longest * CT_SCALE * side.to_f64() / (side - 2u64).to_f64()).ceil()
+    let left = ((box[0u64] + box[2u64] / 2.0) * CT_SCALE - length / 2.0).round()
+    let bottom = ((box[1u64] + box[3u64] / 2.0) * CT_SCALE - length / 2.0).round()
+    assert length >= 1.0
+    .Some([left.to_i32(), bottom.to_i32(), length.to_i32()])
+}
+
+/// The font in the size that makes a glyph fill a square but for one pixel on each side. Apple's
+/// emoji are a quarter larger in small sizes, so sizes are tried instead of computed.
+priv fn Apple.font_filling(a: Apple, font: u64, glyph: [u16; 1], side: u64) -> u64
+    needs { Hb } {
+    assert side >= 16u64
+    let wanted = (side - 2u64).to_f64()
+    let size = wanted
+    for _ in 0u64..FILLING_TRIES {
+        let sized = Hb.ct_sized(a.at[35u64], font, size, 0u64, 0u64)
+        if sized == 0u64 { return 0u64 }
+        let box: [f64; 4] = [0.0; 4]
+        Hb.ct_boxes(a.at[34u64], sized, 0u32, glyph, mut box, 1i64)
+        let longest = std.num.max(box[2u64], box[3u64])
+        if longest <= wanted + 0.5 && longest >= wanted * 0.9 { return sized }
+        Hb.ct_drop(a.at[6u64], sized)
+        if !(longest > 0.0 && longest < 64.0 * wanted) { return 0u64 }
+        size = size * wanted / longest
+        assert size > 0.0
+    }
+    // Smaller than the square is always possible.
+    Hb.ct_sized(a.at[35u64], font, wanted / 2.0, 0u64, 0u64)
+}
+
+/// Paints a coloured glyph into a square of `side` pixels. See `Library.paint`.
+pub fn Apple.paint(a: Apple, font: u64, glyph: u32, side: u64, mut to: [u8]) -> Option<[i32; 4]>
+    needs { Hb, std.Unsafe } {
+    assert glyph <= 0xFFFFu32
+    let ids: [u16; 1] = [glyph.to_u16()]
+    let .Some(square) = a.square_of(font, ids[0u64], side) else { return .None }
+    let sized = a.font_filling(font, ids, side)
+    if sized == 0u64 { return .None }
+    defer Hb.ct_drop(a.at[6u64], sized)
+    let space = Hb.ct_one(a.at[38u64], a.constant(39u64))
+    if space == 0u64 { return .None }
+    defer Hb.ct_drop(a.at[6u64], space)
+    let canvas = Hb.ct_canvas(a.at[37u64], mut to, side, side, 8u64, side * 4u64, space, RGBA)
+    if canvas == 0u64 { return .None }
+    // In the middle. The canvas counts upwards from the lower left corner.
+    let box: [f64; 4] = [0.0; 4]
+    Hb.ct_boxes(a.at[34u64], sized, 0u32, ids, mut box, 1i64)
+    let middle = side.to_f64() / 2.0
+    let place: [f64; 2] = [
+        middle - box[0u64] - box[2u64] / 2.0, middle - box[1u64] - box[3u64] / 2.0,
+    ]
+    Hb.ct_paint(a.at[36u64], sized, ids, place, 1u64, canvas)
+    Hb.ct_drop(a.at[6u64], canvas)
+    let seen = false
+    for i in 0u64..side * side { if to[i * 4u64 + 3u64] != 0u8 { seen = true; break } }
+    if !seen { return .None }
+    let top = -square[1u64] - square[2u64]
+    .Some([square[0u64], top, square[0u64] + square[2u64], top + square[2u64]])
 }
 
 /// One step of an outline: its kind, then the address of its points.

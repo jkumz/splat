@@ -1,6 +1,6 @@
-/// Stored text: what was typed, and the outlines it became.
+/// Stored text: what was typed, and the outlines and coloured pictures it became.
 ///
-/// A text brings its own outlines, so showing, moving and saving it needs no font and no library.
+/// A text brings its own shapes, so showing, moving and saving it needs no font and no library.
 /// All places are in 1/2048 of the font size, counted from the top left corner of the text.
 namespace core
 
@@ -9,9 +9,9 @@ pub const TEXT_HEADER: u64 = 32u64
 pub const TEXT_VERSION: u64 = 1u64
 /// One placed glyph: x, y, and where its outline starts.
 pub const TEXT_GLYPH: u64 = 12u64
-/// Most bytes of typed text, and of a whole record.
+/// Most bytes of typed text, and of a whole record. Coloured pictures need most of it.
 pub const TEXT_MAX: u64 = 4_096u64
-pub const TEXT_RECORD_MAX: u64 = 1u64 << 20u64
+pub const TEXT_RECORD_MAX: u64 = 4u64 << 20u64
 /// Most commands of one outline. More would mean a broken record.
 const TEXT_COMMANDS_MAX: u64 = 65_536u64
 /// Sizes are points for a screen of 96 dots per inch, and start at 8, as in stock.
@@ -119,10 +119,38 @@ pub fn draw_text(
             && at.x + small(box, 4u64) * unit >= area.left.to_f64()
             && at.y + small(box, 6u64) * unit >= area.top.to_f64()
         if !near { continue }
+        if picture_at(box, mut pool, m.payload_at + from, at, unit, end - from)? is .Some(p) {
+            p.draw(mut pool, mut chunk, area, mut pixels, stride)?
+            continue
+        }
         let r = TextReader { base: m.payload_at, window: 0u64, filled: 0u64 }
         draw_outline(mut r, mut pool, mut chunk, mut tile, from + 8u64, end, at, unit)?
     }
     tile.paint(m.colour, raster.Blend.Over, mut pixels, stride)
+}
+
+/// The picture at `from` in the payload, if there is one instead of an outline. `size` is what the
+/// record still holds from there on.
+priv fn picture_at(
+    box: [u8], mut pool: store.Pool, from: u64, at: raster.Point, unit: f64, size: u64,
+) -> Option<Picture> needs { store.Disk } fails { store.Error } {
+    assert box.len == 8u64
+    assert size > 8u64
+    let head: [u8; 2] = [0u8; 2]
+    pool.read(STREAM_PAYLOAD, from + 8u64, mut head[0u64..1u64])?
+    if head[0u64] != PICTURE_COMMAND { return .None }
+    if size < 10u64 { fail store.Error.Corrupt }
+    pool.read(STREAM_PAYLOAD, from + 9u64, mut head[1u64..2u64])?
+    let power = head[1u64].to_u32()
+    if power < PICTURE_LEAST || power > PICTURE_MOST { fail store.Error.Corrupt }
+    if 10u64 + picture_bytes(power) > size { fail store.Error.Corrupt }
+    let side = (small(box, 4u64) - small(box, 0u64)) * unit
+    if !(side > 0.0) { fail store.Error.Corrupt }
+    .Some(Picture {
+        from: from + 10u64, power: power,
+        at: raster.Point { x: at.x + small(box, 0u64) * unit, y: at.y + small(box, 2u64) * unit },
+        side: side,
+    })
 }
 
 priv fn small(from: [u8], at: u64) -> f64 {

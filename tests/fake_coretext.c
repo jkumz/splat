@@ -28,7 +28,7 @@ void hb_draw_funcs_set_line_to_func(hb_x *, void *, void *, void *);
 void hb_draw_funcs_set_quadratic_to_func(hb_x *, void *, void *, void *);
 void hb_draw_funcs_set_cubic_to_func(hb_x *, void *, void *, void *);
 
-enum { STRING = 71, NUMBER, ARRAY, DICTIONARY, STYLED, FONT, LINE, RUN, PATH };
+enum { STRING = 71, NUMBER, ARRAY, DICTIONARY, STYLED, FONT, LINE, RUN, PATH, SPACE, CANVAS };
 typedef struct object {
     int kind, refs;
     long count;
@@ -36,7 +36,9 @@ typedef struct object {
     int32_t number;
     struct object *a[2];
     hb_x *font;
+    int colour;
     double size;
+    uint8_t *pixels;
     uint32_t glyph;
     info *infos;
     place *places;
@@ -64,7 +66,7 @@ static object *is(object *o, int kind) {
 }
 static object *keep(object *o) { o->refs++; return o; }
 void CFRelease(object *o) {
-    if (o->refs < 1 || o->kind < STRING || o->kind > PATH) abort();
+    if (o->refs < 1 || o->kind < STRING || o->kind > CANVAS) abort();
     if (--o->refs) return;
     alive--;
     for (int i = 0; i < 2; i++) if (o->a[i]) CFRelease(o->a[i]);
@@ -131,6 +133,7 @@ static object *font_of(const char *path, double size) {
     object *o = make(FONT);
     o->font = known[i].font;
     o->size = size;
+    o->colour = strstr(path, "Emoji") != NULL;
     return o;
 }
 object *CTFontCreateUIFontForLanguage(uint32_t kind, double size, void *language) {
@@ -271,7 +274,56 @@ void CTRunGetPositions(object *o, long from, long count, double *to) {
     }
 }
 
+/* Emoji: like Apple's, a quarter larger in small sizes, a little to the right of the pen and below
+ * the line. The picture is a disc whose colours tell the glyph and run from side to side. */
+const char *kCGColorSpaceSRGB = "srgb";
+uint32_t CTFontGetSymbolicTraits(object *o) { return is(o, FONT)->colour ? 1u << 13 : 1; }
+object *CTFontCreateCopyWithAttributes(object *o, double size, void *matrix, void *looks) {
+    object *f = make(FONT);
+    f->font = is(o, FONT)->font;
+    f->colour = o->colour;
+    f->size = size;
+    return f;
+}
+static double emoji_side(double size) { return (getenv("FAKE_SMALL") ? 0.5 : 1) * size * (size <= 24 ? 1.25 : size < 32 ? 1.25 - (size - 24) / 32 : 1); }
+double CTFontGetBoundingRectsForGlyphs(object *o, uint32_t way, const uint16_t *glyphs, double *to, long count) {
+    double side = emoji_side(is(o, FONT)->size);
+    if (count != 1 || way != 0 || !o->colour) abort();
+    to[0] = o->size / 16;
+    to[1] = -o->size / 8;
+    to[2] = side;
+    to[3] = getenv("FAKE_FLAT") ? side / 2 : side;
+    return 0;
+}
+object *CGColorSpaceCreateWithName(const char *name) { if (name != kCGColorSpaceSRGB) abort(); return make(SPACE); }
+object *CGBitmapContextCreate(uint8_t *to, uint64_t width, uint64_t height, uint64_t bits, uint64_t stride,
+                              object *space, uint32_t layout) {
+    is(space, SPACE);
+    if (width != height || bits != 8 || stride != 4 * width || layout != 1) abort();
+    object *o = make(CANVAS);
+    o->pixels = to;
+    o->count = width;
+    return o;
+}
+void CTFontDrawGlyphs(object *o, const uint16_t *glyphs, const double *places, uint64_t count, object *canvas) {
+    long side = is(canvas, CANVAS)->count;
+    double box[4];
+    CTFontGetBoundingRectsForGlyphs(o, 0, glyphs, box, 1);
+    if (count != 1) abort();
+    if (getenv("FAKE_EMPTY")) return;
+    for (long y = 0; y < side; y++) for (long x = 0; x < side; x++) {
+        double u = (x + 0.5 - places[0] - box[0]) / box[2], v = (side - y - 0.5 - places[1] - box[1]) / box[3];
+        if ((u - 0.5) * (u - 0.5) + (v - 0.5) * (v - 0.5) > 0.25) continue;
+        uint8_t *p = canvas->pixels + (y * side + x) * 4;
+        p[3] = 255 - glyphs[0] % 2 * 100;
+        p[0] = u * p[3];
+        p[1] = v * p[3];
+        p[2] = glyphs[0] * 40 % 256 * p[3] / 255;
+    }
+}
+
 object *CTFontCreatePathForGlyph(object *o, uint16_t glyph, void *matrix) {
+    if (is(o, FONT)->colour) return NULL;
     object *p = make(PATH);
     p->font = is(o, FONT)->font;
     p->size = o->size;
