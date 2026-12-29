@@ -1,0 +1,14 @@
+/// Runs the selector on a recorded session, with a picture in memory instead of windows.
+Package {
+    name: "select_check"
+    entry: "select_check.main"
+    deps: [
+        Dep { name: "core", caps: [] },
+        Dep { name: "overlay", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "select", caps: [], allow_ffi: true },
+        Dep { name: "store", caps: [] },
+        Dep { name: "typeset", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

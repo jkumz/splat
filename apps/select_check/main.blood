@@ -1,0 +1,265 @@
+namespace select_check
+
+const HELP: str = "usage: select_check SESSION DESKTOP packed|shown WIDTH HEIGHT OUTPUT SCRATCH_DIR
+DESKTOP is raw: `packed` is red, green, blue; `shown` is blue, green, red, any, and 192 bytes more
+after each row. OUTPUT gets the kept part as red, green, blue, 255. Session lines:
+  n LEFT TOP RIGHT BOTTOM   a monitor, before everything else
+  p BUTTON X Y | r BUTTON X Y | m X Y
+  k CODE MODS               ASCII letter, or 256 and up; 1 shift, 2 control
+  w MS                      time passes
+  c                         everything shown must be what a full repaint shows
+Prints the decision, the selection, and what the windows and the kept part hash to."
+const GAP: u64 = 192u64
+const FILE_MAX: u64 = 1u64 << 30u64
+const LINES_MAX: u64 = 100_000u64
+/// One slice of work takes milliseconds, so this many means that it never ends.
+const SLICES_MAX: u64 = 100_000u64
+
+/// Stands where a window system would: it shows the parts, and its clock is part of the session.
+priv struct Front {
+    inner: select.Selector
+    /// What the windows show: red, green, blue, 255.
+    window: Vec<u8>
+    part: Vec<u8>
+    width: u64
+    height: u64
+    now_ms: u64
+    parts: u64
+}
+
+/// The numbers of one line.
+@derive(Copy)
+priv struct Line { what: u8, n: [i64; 4] }
+
+/// Reads one line and gives the place after it.
+priv fn read_line(text: [u8], from: u64) -> (Line, u64) fails { std.Malformed } {
+    assert from < text.len
+    let line = Line { what: text[from], n: [0i64; 4] }
+    let at = from + 1u64
+    let k: u64 = 0u64
+    let minus = false
+    let inside = false
+    while at < text.len && text[at] != 10u8 {
+        let c = text[at]
+        if c == 32u8 {
+            if inside { k += 1u64 }
+            inside = false
+            minus = false
+        } else {
+            if k == 4u64 { fail std.Malformed { at: at } }
+            if c == 45u8 && !inside { minus = true } else {
+                if c < 48u8 || c > 57u8 || line.n[k].abs() > 100_000i64 {
+                    fail std.Malformed { at: at }
+                }
+                let digit = (c - 48u8).to_i64()
+                line.n[k] = line.n[k] * 10i64 + (if minus { -digit } else { digit })
+                inside = true
+            }
+        }
+        at += 1u64
+    }
+    (line, at + 1u64)
+}
+
+priv fn key_of(code: i64) -> overlay.Key {
+    if code >= 97i64 && code <= 122i64 { return overlay.Key.Letter(code.to_u8()) }
+    if code >= 65i64 && code <= 90i64 { return overlay.Key.Letter((code + 32i64).to_u8()) }
+    match code {
+        256i64 => overlay.Key.Escape,
+        257i64 => overlay.Key.Enter,
+        258i64 => overlay.Key.Left,
+        259i64 => overlay.Key.Right,
+        260i64 => overlay.Key.Up,
+        261i64 => overlay.Key.Down,
+        262i64 => overlay.Key.Home,
+        263i64 => overlay.Key.End,
+        264i64 => overlay.Key.Delete,
+        265i64 => overlay.Key.Backspace,
+        _ => overlay.Key.Other,
+    }
+}
+
+/// Works until nothing is left to do, and shows every part.
+priv fn Front.show(mut f: Front)
+    needs { core.Original, store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
+    for slice in 0u64..SLICES_MAX {
+        if f.inner.work(f.now_ms)? { break }
+        assert slice + 1u64 < SLICES_MAX
+    }
+    while f.inner.next_part() is .Some(part) {
+        let a = part.area
+        let stride = (a.right - a.left).to_u64() * 4u64
+        let size = stride * (a.bottom - a.top).to_u64()
+        assert size <= select.PART_SIZE
+        f.inner.render(a, mut f.part.slice_mut(0u64, size))?
+        for y in a.top.to_u64()..a.bottom.to_u64() {
+            let at = (y - a.top.to_u64()) * stride
+            let to = (y * f.width + a.left.to_u64()) * 4u64
+            f.window.copy_from_slice(to, f.part[at..at + stride], 0u64, stride)
+        }
+        f.parts += 1u64
+    }
+}
+
+/// Paints everything again and compares. Says if a part had been forgotten.
+priv fn Front.is_stale(mut f: Front) -> bool
+    needs { core.Original, store.Disk, typeset.Hb, std.Unsafe } fails { store.Error } {
+    f.show()?
+    let before = f.window.clone()
+    std.slice.fill(mut f.window.slice_mut(0u64, before.len()), 0u8)
+    f.inner.damage_area(raster.Rect {
+        left: 0i64, top: 0i64, right: f.width.to_i64(), bottom: f.height.to_i64(),
+    })
+    f.show()?
+    assert before.len() == f.window.len()
+    !std.bytes.eq(before.view_of(), f.window.view_of())
+}
+
+priv fn Front.input_of(f: Front, line: Line) -> overlay.Input fails { std.Malformed } {
+    let n = line.n
+    match line.what {
+        112u8 => overlay.Input.Press {
+            button: n[0u64].to_u8(), at: overlay.Place { x: n[1u64], y: n[2u64] },
+            time_ms: f.now_ms.to_u32(),
+        },
+        114u8 => overlay.Input.Release {
+            button: n[0u64].to_u8(), at: overlay.Place { x: n[1u64], y: n[2u64] },
+        },
+        109u8 => overlay.Input.Motion {
+            at: overlay.Place { x: n[0u64], y: n[1u64] }, control: false,
+        },
+        107u8 => {
+            let types = f.inner.is_typing() && n[0u64] < 256i64 && (n[1u64] & 2i64) == 0i64
+            overlay.Input.Key {
+                key: key_of(n[0u64]), point: if types { n[0u64].to_u32() } else { 0u32 },
+                control: (n[1u64] & 2i64) != 0i64, shift: (n[1u64] & 1i64) != 0i64,
+            }
+        }
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}
+
+/// Plays the session from `from` on.
+priv fn Front.play(mut f: Front, text: [u8], from: u64) -> select.Verdict
+    needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys, std.sys.Stdio } fails { store.Error, std.Malformed } {
+    let at = from
+    for count in 0u64..LINES_MAX {
+        if at >= text.len { break }
+        let (line, next) = read_line(text, at)?
+        at = next
+        match line.what {
+            119u8 => {
+                assert line.n[0u64] >= 0i64
+                f.now_ms += line.n[0u64].to_u64()
+                f.show()?
+            }
+            99u8 => if f.is_stale()? {
+                std.sys.Stdio.eprintln("line ${count}: parts were not painted")
+                fail std.Malformed { at: count }
+            }
+            _ => {
+                f.now_ms += 1u64
+                let verdict = f.inner.input(f.input_of(line)?, false, f.now_ms)?
+                if verdict != select.Verdict.Open { return verdict }
+                f.show()?
+            }
+        }
+    }
+    select.Verdict.Open
+}
+
+priv fn name_of(v: select.Verdict) -> str {
+    match v {
+        .Open => "open", .Cancel => "cancel", .Accept => "accept", .Save => "save",
+        .Copy => "copy", .Pin => "pin",
+    }
+}
+
+/// Plays the session and writes the part to keep.
+priv fn run(mut f: Front, text: [u8], from: u64, path: str)
+    needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys, std.sys.Stdio }
+    fails { store.Error, std.os.Errno, std.Malformed } {
+    let verdict = f.play(text, from)?
+    let shown = std.hash.crc32(f.window.view_of())
+    if verdict == select.Verdict.Open || verdict == select.Verdict.Cancel {
+        std.sys.Stdio.eprintln("${name_of(verdict)} - ${shown} parts=${f.parts}")
+        return
+    }
+    for _ in 0u64..SLICES_MAX { if f.inner.settle()? { break } }
+    let area = f.inner.result()
+    let size = (area.right - area.left).to_u64() * 4u64
+    let row = std.Vec.filled<u8>(size, 0u8)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let out = std.os.open_bytes(path, flags, 384u32)?
+    defer { try { std.os.close(move out)? } catch { _ => () } }
+    for y in area.top.to_u64()..area.bottom.to_u64() {
+        f.inner.editor.canvas.read_span(area.left.to_u64(), y, mut row.slice_mut(0u64, size))
+        std.os.write_raw_all(out.borrow().raw_fd(), row.view_of())?
+    }
+    std.sys.Stdio.eprintln(
+        "${name_of(verdict)} ${f.inner.geometry()} ${shown} parts=${f.parts}",
+    )
+}
+
+priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
+    needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let monitors: Vec<raster.Rect> = []
+    let at: u64 = 0u64
+    while at < text.len && text[at] == 110u8 {
+        let (line, next) = read_line(text, at)?
+        let n = line.n
+        monitors.push(raster.Rect {
+            left: n[0u64], top: n[1u64], right: n[2u64], bottom: n[3u64],
+        })
+        at = next
+    }
+    assert monitors.len() > 0u64
+    let start = select.Start {
+        scale: 1.0, monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
+        output: true, hasty: false, sizes: [0u32; 12], colour: .None, preset: .None, font: "",
+    }
+    let size = raster.Rect {
+        left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),
+    }
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    (Front {
+        inner: select.Selector.new(move start, size, key.view_of()),
+        window: std.Vec.filled<u8>(width * height * 4u64, 0u8),
+        part: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
+        width: width, height: height, now_ms: 0u64, parts: 0u64,
+    }, at)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, store.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 7u64 {
+        std.sys.Stdio.eprintln(HELP)
+        fail std.Malformed { at: 0u64 }
+    }
+    let text = std.sys.Fs.read_regular_bounded(args[0u64], FILE_MAX)?
+    let desktop = std.sys.Fs.read_regular_bounded(args[1u64], FILE_MAX)?
+    let width = std.text.parse_u64(args[3u64])?
+    let height = std.text.parse_u64(args[4u64])?
+    let scratch = store.open_scratch(args[6u64])?
+    defer { try { std.os.close(move scratch)? } catch { _ => () } }
+    let (f, from) = open_front(text.view_of(), width, height)?
+    provide { std.os.FdAtSys, typeset.Dl, std.Unsafe, store.Disk.File(scratch.borrow().raw_fd()) } {
+        provide { typeset.Hb } {
+            if args[2u64] == "shown" {
+                let stride = width * 4u64 + GAP
+                assert desktop.len() == stride * height
+                provide { core.Shown(desktop.view_of(), width, stride) } {
+                    run(mut f, text.view_of(), from, args[5u64])?
+                }
+            } else {
+                assert desktop.len() == width * height * core.PACKED
+                provide { core.Packed(desktop.view_of(), width) } {
+                    run(mut f, text.view_of(), from, args[5u64])?
+                }
+            }
+        }
+    }
+}
