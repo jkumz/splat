@@ -36,8 +36,9 @@ colours() {
     screencapture -x -m "$work/apple.png"
     wait "$pid"; pid=""
     if pixels "$work/ours.png" "$work/ours.bmp" && pixels "$work/apple.png" "$work/apple.bmp"; then
-        if cmp -s "$work/ours.bmp" "$work/apple.bmp"; then echo "PASS same pixels as Apple's screencapture"
-        else echo "FAIL other pixels than Apple's: $(cmp -l "$work/ours.bmp" "$work/apple.bmp" | wc -l) bytes"; fi
+        if ./same_check "$work/ours.bmp" "$work/apple.bmp" 2>&1; then
+            echo "PASS same pixels as Apple's screencapture"
+        else echo "FAIL other pixels than Apple's screencapture"; fi
     else echo "FAIL no pictures to compare"; fi
     sips -g profile -g pixelWidth -g pixelHeight "$work/ours.png" "$work/apple.png" | grep -v '^/'
 }

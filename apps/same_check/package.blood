@@ -1,0 +1,6 @@
+/// Compares two BMP files pixel by pixel, for `tools/mac/check.sh`.
+Package {
+    name: "same_check"
+    entry: "same_check.main"
+    deps: []
+}
