@@ -1,0 +1,6 @@
+/// Letters, digits and icons that are built into the program, so the controls need no font.
+Package {
+    name: "outline"
+    caps: []
+    deps: [Dep { name: "raster", caps: [] }]
+}

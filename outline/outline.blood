@@ -1,0 +1,79 @@
+/// Draws built-in outlines.
+namespace outline
+
+/// The first glyph of each group in the table.
+const LETTERS: u64 = 0u64
+pub const DIGITS: u64 = 95u64
+pub const ICONS: u64 = 105u64
+/// More commands than the longest outline has.
+const COMMANDS_MAX: u64 = 1_024u64
+
+priv fn number(at: u64) -> f64 {
+    assert at + 2u64 <= DATA.len
+    let value = DATA[at].to_i64() | (DATA[at + 1u64].to_i64() << 8i64)
+    assert value >= 0i64
+    (if value >= 32_768i64 { value - 65_536i64 } else { value }).to_f64()
+}
+
+/// Adds a glyph to the tile. `at` is the start of the baseline for letters and the top left
+/// corner for icons. `scale` is pixels per outline unit.
+pub fn add(mut t: raster.Tile, glyph: u64, at: raster.Point, scale: f64) {
+    assert glyph < GLYPHS
+    assert scale > 0.0
+    let next = INDEX[glyph].to_u64()
+    let start = at
+    let last = at
+    for _ in 0u64..COMMANDS_MAX {
+        let kind = DATA[next]
+        next += 1u64
+        if kind <= 1u8 { t.line(last, start) }
+        if kind == 0u8 { return }
+        let a = raster.Point {
+            x: at.x + number(next) * scale, y: at.y + number(next + 2u64) * scale,
+        }
+        next += 4u64
+        if kind == 1u8 { start = a }
+        if kind == 2u8 { t.line(last, a) }
+        if kind == 3u8 {
+            let b = raster.Point {
+                x: at.x + number(next) * scale, y: at.y + number(next + 2u64) * scale,
+            }
+            next += 4u64
+            t.curve(last, a, b)
+            last = b
+            continue
+        }
+        last = a
+    }
+    assert false
+}
+
+priv fn glyph_of(letter: u8) -> u64 {
+    assert ICONS > DIGITS
+    // Anything outside ASCII shows as a question mark. The controls only use ASCII.
+    let glyph = if letter < 32u8 || letter > 126u8 { 31u64 } else { (letter - 32u8).to_u64() }
+    assert glyph < DIGITS
+    LETTERS + glyph
+}
+
+/// The width of one line of ASCII text at `size` pixels per em.
+pub fn text_width(text: [u8], size: f64) -> f64 {
+    assert text.len <= 256u64
+    assert size > 0.0
+    let units: u64 = 0u64
+    for i in 0u64..text.len { units += WIDTHS[glyph_of(text[i])].to_u64() }
+    units.to_f64() * size / UNITS_LETTER
+}
+
+/// Adds one line of ASCII text whose baseline starts at `at`.
+pub fn add_text(mut t: raster.Tile, text: [u8], at: raster.Point, size: f64) {
+    assert text.len <= 256u64
+    assert size > 0.0
+    let x = at.x
+    for i in 0u64..text.len {
+        let glyph = glyph_of(text[i])
+        add(mut t, glyph, raster.Point { x: x, y: at.y }, size / UNITS_LETTER)
+        x += WIDTHS[glyph].to_f64() * size / UNITS_LETTER
+    }
+    assert x >= at.x
+}
