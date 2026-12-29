@@ -207,12 +207,19 @@ def ask(win, first, second=0):
 
 def test_close():
     """The window manager closes one pin and leaves the other."""
+    look_a, look_b = part(X + 20, Y + 20, 100, 100), part(X + 200, Y + 20, 100, 100)
     a, b = pin(X + 20, Y + 20, 100, 100), pin(X + 200, Y + 20, 100, 100)
+    time.sleep(0.4)
+    for w in (a, b):  # Elsewhere, so that we see the pins and not what is below them.
+        x, y = place(w)[:2]
+        c.drag((x + 30, y + 30), (x + 40, y + 100), (x + 50, y + 180))
+    shows(a, look_a, (X + 40, Y + 170))
+    shows(b, look_b, (X + 220, Y + 170))
     assert len(processes()) == 1, "one program for all pins"
     ask(a, atom("WM_DELETE_WINDOW"))
     until(lambda: pins() == [b], what="one closes")
     # The program that goes on takes new ones.
-    pin(X + 20, Y + 200, 100, 100)
+    pin(X + 20, Y + 300, 100, 50)
     assert len(processes()) == 1
     end_all()
 
