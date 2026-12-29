@@ -323,11 +323,11 @@ pub fn Selector.render(mut s: Selector, area: raster.Rect, mut pixels: [u8])
 }
 
 /// For systems that show the untouched picture themselves, and darken it around `clear_area`.
-/// Fills `pixels` like `render`, and says if they differ from what is shown then. `plain` is only
-/// room to work in, of the same size.
+/// Fills `pixels` like `render`, and gives the smallest part that differs from what is shown then,
+/// or an empty one. `plain` is only room to work in, of the same size.
 pub fn Selector.render_change(
     mut s: Selector, area: raster.Rect, mut pixels: [u8], mut plain: [u8],
-) -> bool needs { core.Original, store.Disk } fails { store.Error } {
+) -> raster.Rect needs { core.Original, store.Disk } fails { store.Error } {
     assert plain.len == pixels.len
     s.render(area, mut pixels)?
     let stride = (area.right - area.left).to_u64() * 4u64
@@ -337,7 +337,33 @@ pub fn Selector.render_change(
     }
     overlay.paint_dim(s.shown, area, mut plain)
     assert stride > 0u64
-    !std.bytes.eq(pixels, plain)
+    changed_part(area, pixels, plain)
+}
+
+/// The smallest part of `area` outside of which both show the same.
+priv fn changed_part(area: raster.Rect, one: [u8], two: [u8]) -> raster.Rect {
+    assert one.len == two.len
+    let stride = (area.right - area.left).to_u64() * 4u64
+    let part = raster.Rect {
+        left: area.right, top: area.bottom, right: area.left, bottom: area.top,
+    }
+    for y in area.top..area.bottom {
+        let at = (y - area.top).to_u64() * stride
+        if std.bytes.eq(one[at..at + stride], two[at..at + stride]) { continue }
+        part.top = std.num.min(part.top, y)
+        part.bottom = y + 1i64
+        let first: u64 = 0u64
+        while one[at + first] == two[at + first] { first += 1u64 }
+        let last = stride - 1u64
+        while one[at + last] == two[at + last] { last -= 1u64 }
+        part.left = std.num.min(part.left, area.left + (first / 4u64).to_i64())
+        part.right = std.num.max(part.right, area.left + (last / 4u64).to_i64() + 1i64)
+    }
+    if part.top == area.bottom {
+        return raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    }
+    assert !part.is_empty()
+    part
 }
 
 /// The part of the monitor in use that is not darkened, as the windows show it. Empty when nothing

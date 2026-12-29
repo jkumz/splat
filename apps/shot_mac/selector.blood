@@ -156,11 +156,37 @@ priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
     let size = width * height * 4u64
     assert size > 0u64
     assert size <= mac.CELL_SIZE
-    let differs = f.inner.render_change(
+    let part = f.inner.render_change(
         cell, mut f.cell.slice_mut(0u64, size), mut f.plain.slice_mut(0u64, size),
     )?
-    if differs { f.cover.show_cell(left, top, width, height, f.cell[0u64..size])? }
-    else { f.cover.clear_cell(left, top) }
+    if part.is_empty() {
+        f.cover.clear_cell(left, top)
+        return
+    }
+    let kept = squeeze(mut f.cell, cell, part)
+    f.cover.show_cell(
+        part.left.to_u64(), part.top.to_u64(), (part.right - part.left).to_u64(),
+        (part.bottom - part.top).to_u64(), f.cell[0u64..kept],
+    )?
+}
+
+/// Moves the rows of `part` to the front of the cell's pixels, without gaps. Gives their size.
+///
+/// Why: a line that crosses a cell changes few of its pixels, and macOS keeps all that it gets.
+priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
+    assert part.meet(cell) == part
+    let stride = (cell.right - cell.left).to_u64() * 4u64
+    let size = (part.right - part.left).to_u64() * 4u64
+    let line: [u8; 256] = [0u8; 256]
+    let to: u64 = 0u64
+    for y in part.top..part.bottom {
+        let from = (y - cell.top).to_u64() * stride + (part.left - cell.left).to_u64() * 4u64
+        let _ = std.slice.copy_bytes(mut line[0u64..size], pixels[from..from + size])
+        let _ = std.slice.copy_bytes(mut pixels[to..to + size], line[0u64..size])
+        to += size
+    }
+    assert to <= pixels.len
+    to
 }
 
 /// Handles what the user did. Movement is skipped when newer movement waits, except while a

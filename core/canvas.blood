@@ -1,22 +1,30 @@
-/// The edited picture: the original stays as it is, and changed parts live in 512 pixel tiles.
+/// The edited picture: the original stays as it is, and only cells of 64 x 64 pixels that look
+/// different are kept.
+///
+/// Why single cells: a thin line across the screen passes through few of them. Larger pieces keep
+/// mostly pixels that the original has too.
 ///
 /// Repainting starts from the original and goes through the slots in order, but only over damaged
 /// cells. It runs in slices, so input never waits for it.
 namespace core
 
 const TILE: u64 = raster.TILE_SIZE
-const TILE_STRIDE: u64 = TILE * 4u64
-const TILE_BYTES: u64 = TILE * TILE_STRIDE
-const TILE_ABSENT: u32 = 0xFFFF_FFFFu32
+/// A strip is a row of cells of one tile. Annotations are painted there, and then kept by cell.
+const STRIP_STRIDE: u64 = TILE * 4u64
+const STRIP_CELLS: u64 = TILE / CELL
+const CELL_STRIDE: u64 = CELL * 4u64
+const CELL_BYTES: u64 = CELL * CELL_STRIDE
+const ABSENT: u32 = 0xFFFF_FFFFu32
 
 pub struct Canvas {
-    /// Room for every tile is reserved at start, but a tile enters only when something is drawn
-    /// there. Untouched room costs no memory.
+    /// Room for every cell is reserved at start, but one enters only when it looks different.
+    /// Untouched room costs no memory.
     priv drawn: Vec<u8>
-    /// Where each tile sits in `drawn`, counted in tiles, or `TILE_ABSENT`.
+    /// Where each cell sits in `drawn`, counted in cells, or `ABSENT` if it is as the original.
     priv places: Vec<u32>
-    /// Per cell: the picture shows the drawn copy instead of the original.
-    priv copied: Vec<u8>
+    /// Places in `drawn` that a cell has left. The last one is used first.
+    priv free: Vec<u32>
+    priv strip: Vec<u8>
     pub damage: Damage
     priv tile: raster.Tile
     priv fringe: raster.Fringe
@@ -32,13 +40,13 @@ pub fn Canvas.new(width: u64, height: u64) -> Canvas {
     assert width <= 16_384u64
     assert height > 0u64
     assert height <= 16_384u64
-    let tiles = ((width + TILE - 1u64) / TILE) * ((height + TILE - 1u64) / TILE)
     let damage = Damage.new(width, height)
     let cells = damage.memory_bytes()
     Canvas {
-        drawn: std.Vec.with_capacity<u8>(tiles * TILE_BYTES),
-        places: std.Vec.filled<u32>(tiles, TILE_ABSENT),
-        copied: std.Vec.filled<u8>(cells, 0u8),
+        drawn: std.Vec.with_capacity<u8>(cells * CELL_BYTES),
+        places: std.Vec.filled<u32>(cells, ABSENT),
+        free: std.Vec.with_capacity<u32>(cells),
+        strip: std.Vec.filled<u8>(CELL * STRIP_STRIDE, 0u8),
         damage: move damage,
         tile: raster.Tile.new(),
         fringe: raster.Fringe.new(std.num.max(width, height)),
@@ -49,12 +57,12 @@ pub fn Canvas.new(width: u64, height: u64) -> Canvas {
     }
 }
 
-/// Bytes in use, counting only tiles that were drawn on.
+/// Bytes in use, counting only cells that were drawn on.
 pub fn Canvas.memory_bytes(c: Canvas) -> u64 {
-    assert c.drawn.len() % TILE_BYTES == 0u64
-    assert c.copied.len() == c.damage.memory_bytes()
-    c.drawn.len() + c.places.len() * 4u64 + c.copied.len() + c.damage.memory_bytes()
-        + c.tile.memory_bytes()
+    assert c.drawn.len() % CELL_BYTES == 0u64
+    assert c.places.len() == c.damage.memory_bytes()
+    c.drawn.len() + (c.places.len() + c.free.len()) * 4u64 + c.strip.len()
+        + c.damage.memory_bytes() + c.tile.memory_bytes()
         + c.fringe.memory_bytes() + c.chunk.len()
 }
 
@@ -63,40 +71,55 @@ pub fn Canvas.is_finished(c: Canvas) -> bool { c.next == NONE && c.damage.is_emp
 
 priv fn Canvas.columns(c: Canvas) -> u64 { (c.width + CELL - 1u64) / CELL }
 
-priv fn Canvas.tile_number(c: Canvas, x: u64, y: u64) -> u64 {
+priv fn Canvas.cell_number(c: Canvas, x: u64, y: u64) -> u64 {
     assert x < c.width
     assert y < c.height
-    y / TILE * ((c.width + TILE - 1u64) / TILE) + x / TILE
+    y / CELL * c.columns() + x / CELL
 }
 
-/// Where a pixel sits in `drawn`. Its tile must be there already.
-priv fn Canvas.offset(c: Canvas, x: u64, y: u64) -> u64 {
-    assert y % TILE * TILE_STRIDE < TILE_BYTES
-    let place = c.places[c.tile_number(x, y)]
-    assert place != TILE_ABSENT
-    place.to_u64() * TILE_BYTES + y % TILE * TILE_STRIDE + x % TILE * 4u64
+/// Where a pixel sits in `drawn`, or `None` if it is as in the original.
+priv fn Canvas.offset(c: Canvas, x: u64, y: u64) -> Option<u64> {
+    let place = c.places[c.cell_number(x, y)]
+    if place == ABSENT { return .None }
+    let at = place.to_u64() * CELL_BYTES + y % CELL * CELL_STRIDE + x % CELL * 4u64
+    assert at < c.drawn.len()
+    .Some(at)
 }
 
-/// Gives a tile its place on first use, inside the room reserved at start.
-priv fn Canvas.add_tile(mut c: Canvas, number: u64) {
-    if c.places[number] != TILE_ABSENT { return }
+/// Gives a cell its place, inside the room reserved at start.
+priv fn Canvas.keep_cell(mut c: Canvas, number: u64) {
+    assert c.places[number] == ABSENT
+    if c.free.len() > 0u64 {
+        c.places[number] = c.free.pop() catch { _ => ABSENT }
+        assert c.places[number] != ABSENT
+        return
+    }
     let used = c.drawn.len()
-    assert used % TILE_BYTES == 0u64
-    assert used + TILE_BYTES <= c.drawn.cap()
-    c.places[number] = (used / TILE_BYTES).to_u32()
-    c.drawn.resize_u8(used + TILE_BYTES, 0u8)
+    assert used + CELL_BYTES <= c.drawn.cap()
+    c.places[number] = (used / CELL_BYTES).to_u32()
+    c.drawn.resize_u8(used + CELL_BYTES, 0u8)
+}
+
+/// The cell is as the original again, and another one may have its place.
+priv fn Canvas.forget_cell(mut c: Canvas, number: u64) {
+    let place = c.places[number]
+    if place == ABSENT { return }
+    assert c.free.len() < c.free.cap()
+    c.free.push(place)
+    c.places[number] = ABSENT
+    assert c.free.len() * CELL_BYTES <= c.drawn.len()
 }
 
 /// Starts or restarts painting after edits added to `damage`.
 pub fn Canvas.begin(mut c: Canvas, mut h: History)
-    needs { store.Disk, Original } fails { store.Error } {
+    needs { store.Disk } fails { store.Error } {
     assert h.scale() > 0.0
     if c.damage.is_empty() { return }
     c.next = 0u64
     c.grow_over_pixelates(mut h)?
     for row in 0u64..(c.height + CELL - 1u64) / CELL {
         for column in 0u64..c.columns() {
-            if c.damage.has(column, row) { c.restore_cell(column, row) }
+            if c.damage.has(column, row) { c.forget_cell(row * c.columns() + column) }
         }
     }
 }
@@ -107,7 +130,7 @@ pub fn Canvas.begin(mut c: Canvas, mut h: History)
 priv fn Canvas.grow_over_pixelates(mut c: Canvas, mut h: History)
     needs { store.Disk } fails { store.Error } {
     assert !c.damage.is_empty()
-    let limit = c.copied.len() + 1u64
+    let limit = c.places.len() + 1u64
     for _ in 0u64..limit {
         let changed = false
         for i in 0u64..h.slots() {
@@ -130,23 +153,9 @@ priv fn ring_of(box: raster.Rect) -> raster.Rect {
     }
 }
 
-priv fn Canvas.restore_cell(mut c: Canvas, column: u64, row: u64) needs { Original } {
-    let left = column * CELL
-    let right = std.num.min(left + CELL, c.width)
-    let bottom = std.num.min((row + 1u64) * CELL, c.height)
-    assert left < right
-    assert row * CELL < bottom
-    c.add_tile(c.tile_number(left, row * CELL))
-    for y in row * CELL..bottom {
-        let to = c.offset(left, y)
-        Original.read(left, y, mut c.drawn.slice_mut(to, to + (right - left) * 4u64))
-    }
-    c.copied[row * c.columns() + column] = 1u8
-}
-
 /// Paints until about `budget` pixels are done, then returns. Says if the picture is finished.
 pub fn Canvas.work(mut c: Canvas, mut h: History, budget: u64) -> bool
-    needs { store.Disk } fails { store.Error } {
+    needs { store.Disk, Original } fails { store.Error } {
     assert c.next <= h.slots() || c.next == NONE
     assert budget > 0u64
     if c.next == NONE { return c.damage.is_empty() }
@@ -172,7 +181,7 @@ pub fn Canvas.work(mut c: Canvas, mut h: History, budget: u64) -> bool
 
 /// Paints one annotation over every damaged part of its box, tile by tile.
 priv fn Canvas.paint(mut c: Canvas, mut h: History, m: Mark, box: raster.Rect)
-    needs { store.Disk } fails { store.Error } {
+    needs { store.Disk, Original } fails { store.Error } {
     assert !m.hidden
     assert !box.is_empty()
     if m.kind is .Pixelate { c.load_fringe(box) }
@@ -188,24 +197,12 @@ priv fn Canvas.paint(mut c: Canvas, mut h: History, m: Mark, box: raster.Rect)
     }
 }
 
-/// Splits a tile's part into the fewest simple rectangles: all of it when every cell is damaged,
-/// otherwise runs of damaged cells in each row of cells.
+/// Splits a tile's part into runs of damaged cells in each row of cells.
 priv fn Canvas.paint_part(mut c: Canvas, mut h: History, m: Mark, part: raster.Rect)
-    needs { store.Disk } fails { store.Error } {
+    needs { store.Disk, Original } fails { store.Error } {
     assert !part.is_empty()
     assert !c.damage.is_empty()
     let cells = c.damage.span(part)
-    let hit: i64 = 0i64
-    for row in cells.top..cells.bottom {
-        for column in cells.left..cells.right {
-            if c.damage.has(column.to_u64(), row.to_u64()) { hit += 1i64 }
-        }
-    }
-    if hit == 0i64 { return }
-    if hit == (cells.right - cells.left) * (cells.bottom - cells.top) {
-        c.paint_rect(mut h, m, part)?
-        return
-    }
     let cell = CELL.to_i64()
     for row in cells.top..cells.bottom {
         let column = cells.left
@@ -218,37 +215,105 @@ priv fn Canvas.paint_part(mut c: Canvas, mut h: History, m: Mark, part: raster.R
                 column += 1i64
                 continue
             }
-            c.paint_rect(mut h, m, raster.Rect {
+            let run = raster.Rect {
                 left: start * cell, top: row * cell,
                 right: column * cell, bottom: (row + 1i64) * cell,
-            }.meet(part))?
+            }
+            c.load_strip(run)
+            c.paint_strip(mut h, m, run.meet(part))?
+            c.keep_strip(run)
         }
     }
 }
 
-priv fn Canvas.paint_rect(mut c: Canvas, mut h: History, m: Mark, area: raster.Rect)
+/// The part of a run's cell that begins at column `left` which lies inside the picture.
+priv fn Canvas.inside(c: Canvas, left: u64, top: u64) -> (u64, u64) {
+    assert left < c.width
+    assert top < c.height
+    (std.num.min(CELL, c.width - left) * 4u64, std.num.min(CELL, c.height - top))
+}
+
+/// Fills the strip with a run of cells as they are now.
+priv fn Canvas.load_strip(mut c: Canvas, run: raster.Rect) needs { Original } {
+    let top = run.top.to_u64()
+    let count = ((run.right - run.left) / CELL.to_i64()).to_u64()
+    assert count > 0u64
+    assert count <= STRIP_CELLS
+    for i in 0u64..count {
+        let left = run.left.to_u64() + i * CELL
+        let (size, rows) = c.inside(left, top)
+        let from = c.offset(left, top)
+        for y in 0u64..rows {
+            let to = y * STRIP_STRIDE + i * CELL_STRIDE
+            if from is .Some(at) {
+                let line = at + y * CELL_STRIDE
+                c.strip.copy_from_slice(to, c.drawn[line..line + size], 0u64, size)
+            } else { Original.read(left, top + y, mut c.strip.slice_mut(to, to + size)) }
+        }
+    }
+}
+
+/// Keeps the cells of the strip that differ from the original.
+priv fn Canvas.keep_strip(mut c: Canvas, run: raster.Rect) needs { Original } {
+    let top = run.top.to_u64()
+    let count = ((run.right - run.left) / CELL.to_i64()).to_u64()
+    assert count > 0u64
+    assert count <= STRIP_CELLS
+    for i in 0u64..count {
+        let left = run.left.to_u64() + i * CELL
+        if c.offset(left, top) is .None {
+            if !c.is_changed(left, top, i) { continue }
+            c.keep_cell(c.cell_number(left, top))
+        }
+        let .Some(to) = c.offset(left, top) else { assert false }
+        let (size, rows) = c.inside(left, top)
+        for y in 0u64..rows {
+            let from = y * STRIP_STRIDE + i * CELL_STRIDE
+            c.drawn.copy_from_slice(
+                to + y * CELL_STRIDE, c.strip[from..from + size], 0u64, size,
+            )
+        }
+    }
+}
+
+/// Says if cell `i` of the strip looks different from the original.
+priv fn Canvas.is_changed(c: Canvas, left: u64, top: u64, i: u64) -> bool needs { Original } {
+    assert i < STRIP_CELLS
+    assert left % CELL == 0u64
+    let line: [u8; 256] = [0u8; 256]
+    let (size, rows) = c.inside(left, top)
+    for y in 0u64..rows {
+        let from = y * STRIP_STRIDE + i * CELL_STRIDE
+        Original.read(left, top + y, mut line[0u64..size])
+        if !std.bytes.eq(line[0u64..size], c.strip[from..from + size]) { return true }
+    }
+    false
+}
+
+priv fn Canvas.paint_strip(mut c: Canvas, mut h: History, m: Mark, area: raster.Rect)
     needs { store.Disk } fails { store.Error } {
     assert !m.hidden
     assert !area.is_empty()
-    let at = c.offset(area.left.to_u64(), area.top.to_u64())
-    let end = (at / TILE_BYTES + 1u64) * TILE_BYTES
-    let pixels = c.drawn.slice_mut(at, end)
+    let at = area.top.to_u64() % CELL * STRIP_STRIDE
+    // The strip begins with the run, and only its first cell can be cut off on the left.
+    let from = at + area.left.to_u64() % CELL * 4u64
+    let pixels = c.strip.slice_mut(from, CELL * STRIP_STRIDE)
     match m.kind {
         .Shape(kind) => {
-            m.shape(kind, h.scale()).draw(mut c.tile, area, mut pixels, TILE_STRIDE)
+            m.shape(kind, h.scale()).draw(mut c.tile, area, mut pixels, STRIP_STRIDE)
             if kind is .Counter && m.number > 0u32 {
                 paint_number(m, h.scale(), mut c.tile, area, mut pixels)
             }
         }
-        .Pixelate => c.fringe.paint(m.width, h.scale(), area, mut pixels, TILE_STRIDE),
+        .Pixelate => c.fringe.paint(m.width, h.scale(), area, mut pixels, STRIP_STRIDE),
         .Stroke => {
             draw_stroke(
-                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, TILE_STRIDE,
+                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, STRIP_STRIDE,
             )?
         }
         .Text => {
             draw_text(
-                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, TILE_STRIDE,
+                m, h.scale(), mut h.pool, mut c.chunk, mut c.tile, area, mut pixels, STRIP_STRIDE,
             )?
         }
     }
@@ -264,11 +329,11 @@ priv fn paint_number(
     let centre = raster.Point { x: m.ax.to_f64(), y: m.ay.to_f64() }
     tile.begin(area)
     outline.add_number(mut tile, m.number, centre, radius, radius)
-    tile.paint(m.colour.contrast(), raster.Blend.Over, mut pixels, TILE_STRIDE)
+    tile.paint(m.colour.contrast(), raster.Blend.Over, mut pixels, STRIP_STRIDE)
 }
 
 /// Reads the ring of pixels just outside the box, leaving out sides beyond the picture.
-priv fn Canvas.load_fringe(mut c: Canvas, box: raster.Rect) {
+priv fn Canvas.load_fringe(mut c: Canvas, box: raster.Rect) needs { Original } {
     c.fringe.begin(box)
     let left = box.left.to_u64()
     let top = box.top.to_u64()
@@ -286,11 +351,17 @@ priv fn Canvas.load_fringe(mut c: Canvas, box: raster.Rect) {
     }
 }
 
-priv fn Canvas.take(mut c: Canvas, side: u64, index: u64, x: u64, y: u64) {
+priv fn Canvas.take(mut c: Canvas, side: u64, index: u64, x: u64, y: u64)
+    needs { Original } {
     assert x < c.width
     assert y < c.height
-    let at = c.offset(x, y)
-    c.fringe.take(side, index, c.drawn[at..at + 4u64])
+    let pixel: [u8; 4] = [0u8; 4]
+    if c.offset(x, y) is .Some(at) {
+        c.fringe.take(side, index, c.drawn[at..at + 4u64])
+        return
+    }
+    Original.read(x, y, mut pixel)
+    c.fringe.take(side, index, pixel)
 }
 
 /// Copies row `y` of the finished picture into `row`.
@@ -310,8 +381,7 @@ pub fn Canvas.read_span(c: Canvas, left: u64, y: u64, mut row: [u8]) needs { Ori
         let end = std.num.min((x / CELL + 1u64) * CELL, right)
         let to = (x - left) * 4u64
         let to_end = to + (end - x) * 4u64
-        if c.copied[y / CELL * c.columns() + x / CELL] != 0u8 {
-            let at = c.offset(x, y)
+        if c.offset(x, y) is .Some(at) {
             let copied = std.slice.copy_bytes(
                 mut row[to..to_end], c.drawn[at..at + to_end - to],
             )

@@ -120,14 +120,19 @@ priv fn Front.keep_cells(mut f: Front, a: raster.Rect)
         }
         let size = ((cell.right - cell.left) * (cell.bottom - cell.top)).to_u64() * 4u64
         let row = (cell.right - cell.left).to_u64() * 4u64
-        let differs = f.inner.render_change(
+        let part = f.inner.render_change(
             cell, mut f.part.slice_mut(0u64, size), mut f.plain.slice_mut(0u64, size),
         )?
         for y in 0u64..(cell.bottom - cell.top).to_u64() {
             let to = ((cell.top.to_u64() + y) * f.width + cell.left.to_u64()) * 4u64
             f.sparse.copy_from_slice(to, f.part[y * row..(y + 1u64) * row], 0u64, row)
             // One mark for each pixel, since monitors may begin inside a cell.
-            for x in 0u64..row / 4u64 { f.cells[to / 4u64 + x] = differs }
+            for x in 0u64..row / 4u64 {
+                let p = overlay.Place {
+                    x: cell.left + x.to_i64(), y: cell.top + y.to_i64(),
+                }
+                f.cells[to / 4u64 + x] = !part.is_empty() && overlay.contains(part, p)
+            }
         }
         left = cell.right
     }

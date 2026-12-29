@@ -2,7 +2,7 @@
 # text.sh: how fast typing is, and where the selector's memory goes. Needs somebody at the keyboard.
 #
 # Covers the display under the pointer twice, for at most 60 seconds each, and saves two pictures.
-# It changes no clipboard. Nothing looks into the program while somebody types: that may stop it.
+# With "look" only the second part runs. It changes no clipboard. Nothing looks into the program while somebody types: that may stop it.
 set -u
 cd "$(dirname "$0")" || exit 1
 mkdir -p pictures
@@ -20,10 +20,12 @@ export SHOT_STATS=1
         kill "$guard" 2>/dev/null
         pid=""
     }
+    if [ "${1:-}" != look ]; then
     echo "1. Drag a selection, press T, click inside it. Type a few lines, also with Backspace and"
     echo "   with a key held down. Press Escape once to finish the text, then Enter."
     read -r -p "   Press Return to start " _ < /dev/tty
     session type
+    fi
     echo "2. Drag a large selection, press D and draw two long lines. Then wait until 25 seconds"
     echo "   are over, and press Enter."
     read -r -p "   Press Return to start " _ < /dev/tty

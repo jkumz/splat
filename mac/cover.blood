@@ -231,12 +231,13 @@ pub fn Cover.darken(c: Cover, left: u64, top: u64, right: u64, bottom: u64) need
     }
 }
 
-/// Shows these pixels, red first, in the cell that begins at `left`, `top`.
+/// Shows these pixels, red first, in a part of one cell. The rest of the cell stays as the
+/// picture and the darkening show it.
 pub fn Cover.show_cell(
     mut c: Cover, left: u64, top: u64, width: u64, height: u64, pixels: [u8],
 ) needs { Shots, Kit, Layers } fails { Error } {
-    assert left % CELL == 0u64 && top % CELL == 0u64
-    assert width <= CELL && height <= CELL
+    assert width > 0u64 && height > 0u64
+    assert left % CELL + width <= CELL && top % CELL + height <= CELL
     assert pixels.len == width * height * 4u64
     let at = top / CELL * c.columns + left / CELL
     let .Some(data) = Layers.data(c.calls.data, 0u64, pixels, pixels.len.to_i64()) else {
@@ -250,10 +251,8 @@ pub fn Cover.show_cell(
         0u64, false, 0i32,
     ) else { fail Error.Memory }
     defer Shots.drop(image)
-    if c.cells[at] == NOTHING {
-        c.cells[at] = c.new_layer()
-        Layers.set_frame(c.cells[at], c.place(left, top, left + width, top + height))
-    }
+    if c.cells[at] == NOTHING { c.cells[at] = c.new_layer() }
+    Layers.set_frame(c.cells[at], c.place(left, top, left + width, top + height))
     Kit.set_contents(c.cells[at], .Some(image))
     if !c.shown[at] { Layers.set_hidden(c.cells[at], false) }
     c.shown[at] = true
