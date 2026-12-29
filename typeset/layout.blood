@@ -98,6 +98,11 @@ pub fn Typesetter.is_ready(t: Typesetter) -> bool { t.font_count > 0u64 }
 pub fn Typesetter.start(mut t: Typesetter)
     needs { Dl, Hb, std.Unsafe, std.sys.Env, std.os.Libc, std.os.FdAtSys } fails { Error } {
     assert !t.is_ready()
+    if std.os.target() is .MacOs {
+        let font = t.library.open_first(t.catalog.wanted_family())?
+        let _ = t.keep_font(font, 0u32)
+        return
+    }
     if !t.library.is_open() {
         // Systems without a library folder, such as NixOS, name the file.
         if std.sys.Env.var("SHOT_HARFBUZZ") is .Some(path) {
@@ -138,21 +143,42 @@ priv fn find_folders(mut c: Catalog) needs { std.sys.Env, std.os.Libc, std.os.Fd
     assert at >= shared.len()
 }
 
-/// Opens a face from the list in a free place, or in that of a font this text does not use.
+/// A free place for a font, or that of a font this text does not use.
+priv fn Typesetter.free_place(mut t: Typesetter) -> Option<u64> needs { Hb, std.Unsafe } {
+    assert t.font_count <= FONTS_MAX
+    if t.font_count < FONTS_MAX {
+        t.font_count += 1u64
+        return .Some(t.font_count - 1u64)
+    }
+    // The first font is the main one and always stays.
+    let place = FONTS_MAX
+    for i in 1u64..FONTS_MAX { if !t.fonts[i].used { place = i } }
+    if place == FONTS_MAX { return .None }
+    t.library.close_font(t.fonts[place].font)
+    assert place > 0u64
+    .Some(place)
+}
+
+/// Keeps an open font, or closes it when there is no room.
+priv fn Typesetter.keep_font(mut t: Typesetter, font: Font, face: u32) -> Option<u8>
+    needs { Hb, std.Unsafe } {
+    assert font.font != 0u64
+    let .Some(place) = t.free_place() else {
+        t.library.close_font(font)
+        return .None
+    }
+    t.fonts[place] = Open { font: font, face: face, used: false }
+    assert place < t.font_count
+    .Some(place.to_u8())
+}
+
+/// Opens a face from the list.
 priv fn Typesetter.open_face(mut t: Typesetter, face: u32) -> Option<u8> needs { Hb, std.Unsafe } {
     assert face.to_u64() < t.catalog.count()
-    let place = t.font_count
-    if place == FONTS_MAX {
-        // The first font is the main one and always stays.
-        for i in 1u64..FONTS_MAX { if !t.fonts[i].used { place = i } }
-        if place == FONTS_MAX { return .None }
-        t.library.close_font(t.fonts[place].font)
-    } else { t.font_count += 1u64 }
     let f = t.catalog.face(face.to_u64())
     let font = t.library.open_font(t.catalog.path_of(f), f.member)
-    t.fonts[place] = Open { font: font, face: face, used: false }
     assert t.font_count <= FONTS_MAX
-    .Some(place.to_u8())
+    t.keep_font(font, face)
 }
 
 /// Characters that never need a picture: joiners, direction marks, variation selectors.
@@ -199,6 +225,14 @@ priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std
     }
     let (first, _) = point_at(text, 0u64)
     for i in 0u64..MISSING_MAX { if t.missing[i] == first { return 0u8 } }
+    if std.os.target() is .MacOs {
+        // macOS knows a font for everything, if only one that says "unknown".
+        if t.library.open_other(t.fonts[0u64].font, text) is .Some(font) {
+            let .Some(place) = t.keep_font(font, 0u32) else { return 0u8 }
+            t.fonts[place.to_u64()].used = true
+            return place
+        }
+    }
     for i in 0u64..t.catalog.count() {
         let f = t.catalog.face(i)
         let font = t.library.open_font(t.catalog.path_of(f), f.member)

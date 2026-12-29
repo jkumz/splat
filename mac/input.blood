@@ -42,35 +42,40 @@ pub enum Event {
     /// Steps of the wheel, up is positive.
     Wheel { steps: i64, x: i64, y: i64, time_ms: u32, flags: u64 }
     /// The key's place, its letter without Command, and the character that it types.
-    Key { place: u16, letter: u32, point: u32, flags: u64 }
+    /// An accent and a letter that do not fit together come as two.
+    Key { place: u16, letter: u32, point: u32, second: u32, flags: u64 }
     Other
 }
 
-/// The part of a wheel step that has not been reported yet.
-pub struct Input { priv rest: f64 }
+pub struct Input {
+    /// The part of a wheel step that has not been reported yet.
+    priv rest: f64
+    priv composer: Composer
+}
 
-pub fn Input.new() -> Input { Input { rest: 0.0 } }
+pub fn Input.new() -> Input { Input { rest: 0.0, composer: Composer.new() } }
 
 /// The next event, or nothing after `wait_ms`.
 pub fn App.next(a: App, c: Cover, mut i: Input, wait_ms: u64) -> Option<Event>
-    needs { Shots, Kit, Hands } fails { Error } {
+    needs { System, Shots, Kit, Hands, Layout } fails { Error } {
     assert wait_ms <= 60_000u64
     let pool = Kit.push()
     defer Kit.pop(pool)
     let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
     let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
-    let event = i.read(c, e)
+    let event = i.read(c, e)?
     // Ours are handled here. AppKit gets the rest, such as changes of the screen.
     if event is .Other { Kit.send_event(a.app, e) }
     assert pool != 0u64
     .Some(event)
 }
 
-priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event needs { Shots, Hands } {
+priv fn Input.read(mut i: Input, c: Cover, e: Object) -> Event
+    needs { System, Shots, Hands, Layout } fails { Error } {
     let kind = Hands.kind(e)
     let flags = Hands.flags(e)
     assert c.width > 0u64
-    if kind == 10u64 { return key_event(e, flags) }
+    if kind == 10u64 { return i.key_event(e, flags)? }
     let mouse = kind >= 1u64 && kind <= 7u64 || kind == 22u64 || kind >= 25u64 && kind <= 27u64
     if !mouse { return Event.Other }
     let (x, y) = c.pixel_at(Hands.place(e))
@@ -118,33 +123,55 @@ priv fn Cover.pixel_at(c: Cover, p: Point) -> (i64, i64) {
     (left, top)
 }
 
-/// The first character of a text, or 0. Two halves of one character are put together.
-priv fn first_of(text: Option<Object>) -> u32 needs { Hands } {
-    let .Some(from) = text else { return 0u32 }
-    let size = Hands.size(from)
-    if size == 0u64 || size > 64u64 { return 0u32 }
-    let one = Hands.letter(from, 0u64).to_u32()
-    if one < 0xD800u32 || one > 0xDFFFu32 { return one }
-    if one > 0xDBFFu32 || size < 2u64 { return 0u32 }
-    let two = Hands.letter(from, 1u64).to_u32()
-    if two < 0xDC00u32 || two > 0xDFFFu32 { return 0u32 }
+/// The first character of some units and the number of its units, or 0.
+priv fn point_from(units: [u16], at: u64) -> (u32, u64) {
+    assert at <= units.len
+    if at == units.len { return (0u32, 0u64) }
+    let one = units[at].to_u32()
+    if one < 0xD800u32 || one > 0xDFFFu32 { return (one, 1u64) }
+    if one > 0xDBFFu32 || at + 1u64 == units.len { return (0u32, 1u64) }
+    let two = units[at + 1u64].to_u32()
+    if two < 0xDC00u32 || two > 0xDFFFu32 { return (0u32, 1u64) }
     let point = 0x1_0000u32 + ((one - 0xD800u32) << 10u32) + (two - 0xDC00u32)
-    assert point >= 0x1_0000u32
     assert point <= 0x10_FFFFu32
-    point
+    (point, 2u64)
 }
 
-priv fn key_event(e: Object, flags: u64) -> Event needs { Hands } {
-    let place = Hands.key(e)
-    let letter = first_of(Hands.plain_letters(e))
-    let point = first_of(Hands.letters(e))
-    // Apple gives the arrow and function keys numbers in the private range.
-    let types = point >= 32u32 && point != 127u32 && (point < 0xF700u32 || point > 0xF8FFu32)
-    let held = (flags & (CONTROL_HELD | COMMAND_HELD)) != 0u64
+/// The first two characters of some units, or 0 in their place.
+pub fn points_of(units: [u16]) -> (u32, u32) {
+    assert units.len <= 64u64
+    let (one, used) = point_from(units, 0u64)
+    let (two, _) = point_from(units, used)
+    assert used <= units.len
+    (one, two)
+}
+
+priv fn letters_of(text: Option<Object>) -> (u32, u32) needs { Hands } {
+    let .Some(from) = text else { return (0u32, 0u32) }
+    let units: [u16; 4] = [0u16; 4]
+    let size = std.num.min(Hands.size(from), 4u64)
+    for i in 0u64..size { units[i] = Hands.letter(from, i) }
+    assert size <= 4u64
+    points_of(units[0u64..size])
+}
+
+/// Keeps what is text. Apple gives the arrow and function keys numbers in the private range.
+priv fn typed(point: u32) -> u32 {
     assert point <= 0x10_FFFFu32
+    let shows = point >= 32u32 && point != 127u32 && (point < 0xF700u32 || point > 0xF8FFu32)
+    if shows { point } else { 0u32 }
+}
+
+priv fn Input.key_event(mut i: Input, e: Object, flags: u64) -> Event
+    needs { System, Hands, Layout } fails { Error } {
+    let place = Hands.key(e)
+    let (letter, _) = letters_of(Hands.plain_letters(e))
+    let own = letters_of(Hands.letters(e))
+    let held = (flags & (CONTROL_HELD | COMMAND_HELD)) != 0u64
+    let points = if held { (0u32, 0u32) } else { i.composer.press(place, flags)? ?? own }
     assert letter <= 0x10_FFFFu32
     Event.Key {
-        place: place, letter: letter, point: if types && !held { point } else { 0u32 },
+        place: place, letter: letter, point: typed(points.0), second: typed(points.1),
         flags: flags,
     }
 }

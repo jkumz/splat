@@ -52,6 +52,11 @@ pub fn Catalog.new(move wanted: str) -> Catalog {
     }
 }
 
+pub fn Catalog.wanted_family(c: Catalog) -> str {
+    assert c.wanted.len() < 256u64
+    c.wanted.clone()
+}
+
 pub fn Catalog.count(c: Catalog) -> u64 {
     assert c.faces.len() <= FACES_MAX
     c.faces.len()

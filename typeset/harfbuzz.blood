@@ -1,6 +1,7 @@
 /// HarfBuzz, opened by hand when text is first typed, so that nobody else pays for it.
 ///
-/// This is the only external library on Linux. Every call to it is in this file.
+/// This is the only external library on Linux. Every call to it is in this file. On macOS the
+/// same functions ask CoreText.
 namespace typeset
 
 @derive(Copy, Eq)
@@ -22,6 +23,7 @@ pub extern service Dl {
     fn sym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
 }
 
+/// Both text systems, each used on its own system only.
 pub extern service Hb {
     @indirect fn blob(f: u64, @ptr path: [u8]) -> u64
     @indirect fn make_face(f: u64, blob: u64, member: u32) -> u64
@@ -56,6 +58,40 @@ pub extern service Hb {
         user: u64, destroy: u64,
     )
     @indirect fn draw(f: u64, font: u64, glyph: u32, d: u64, @ptr mut data: [u32])
+    // CoreText's, for macOS. A range is two numbers: processors pass it like two single ones.
+    @indirect fn ct_string(f: u64, allocator: u64, @ptr units: [u16], count: i64) -> u64
+    @indirect fn ct_named(f: u64, allocator: u64, @ptr name: [u8], encoding: u32) -> u64
+    @indirect fn ct_number(f: u64, allocator: u64, kind: i64, @ptr from: [i32]) -> u64
+    @indirect fn ct_array(f: u64, allocator: u64, @ptr from: [u64], count: i64, calls: u64) -> u64
+    @indirect fn ct_dictionary(
+        f: u64, allocator: u64, @ptr keys: [u64], @ptr values: [u64], count: i64, key_calls: u64,
+        value_calls: u64,
+    ) -> u64
+    /// Functions that take one object, or two.
+    @indirect fn ct_one(f: u64, a: u64) -> u64
+    @indirect fn ct_two(f: u64, a: u64, b: u64) -> u64
+    @indirect fn ct_three(f: u64, a: u64, b: u64, c: u64) -> u64
+    @indirect fn ct_drop(f: u64, a: u64)
+    @indirect fn ct_equal(f: u64, a: u64, b: u64) -> u8
+    @indirect fn ct_count(f: u64, a: u64) -> i64
+    @indirect fn ct_at(f: u64, a: u64, index: i64) -> u64
+    @indirect fn ct_system_font(f: u64, kind: u32, size: f64, language: u64) -> u64
+    @indirect fn ct_font(f: u64, name: u64, size: f64, matrix: u64) -> u64
+    @indirect fn ct_length(f: u64, font: u64) -> f64
+    @indirect fn ct_glyphs(
+        f: u64, font: u64, @ptr units: [u16], @ptr mut to: [u16], count: i64,
+    ) -> u8
+    @indirect fn ct_for_string(f: u64, font: u64, text: u64, from: i64, count: i64) -> u64
+    @indirect fn ct_path(f: u64, font: u64, glyph: u16, matrix: u64) -> u64
+    @indirect fn ct_ids(f: u64, run: u64, from: i64, count: i64, @ptr mut to: [u16])
+    @indirect fn ct_sizes(f: u64, run: u64, from: i64, count: i64, @ptr mut to: [f64])
+    @indirect fn ct_places(f: u64, run: u64, from: i64, count: i64, @ptr mut to: [i64])
+    @indirect fn ct_walk(
+        f: u64, path: u64, @ptr mut to: [u32],
+        call: std.ffi.CFn<fn(std.ffi.MutPtr<u32>, std.ffi.Ptr<u64>) -> ()>,
+    )
+    @c_symbol("type_element")
+    fn ct_element_call() -> std.ffi.CFn<fn(std.ffi.MutPtr<u32>, std.ffi.Ptr<u64>) -> ()>
     @c_symbol("type_move")
     fn move_call()
         -> std.ffi.CFn<fn(u64, std.ffi.MutPtr<u32>, u64, f32, f32, u64) -> ()>
@@ -143,6 +179,8 @@ pub struct Library {
     priv buffer: u64
     priv unicode: u64
     priv pen: u64
+    /// Does all the work on macOS.
+    priv apple: Apple
     words: Vec<u32>
 }
 
@@ -172,11 +210,13 @@ pub fn Library.new() -> Library {
     assert WORDS_MAX < 1u64 << 32u64
     Library {
         at: [0u64; 25], buffer: 0u64, unicode: 0u64, pen: 0u64,
+        apple: Apple.new(),
         words: std.Vec.filled<u32>(WORDS_MAX, 0u32),
     }
 }
 
 pub fn Library.is_open(l: Library) -> bool {
+    if std.os.target() is .MacOs { return l.apple.is_open() }
     assert l.words.len() == WORDS_MAX
     l.buffer != 0u64
 }
@@ -241,7 +281,27 @@ pub fn Library.open_font(l: Library, path: [u8], member: u16) -> Font needs { Hb
     }
 }
 
+/// macOS only: the font to start with.
+pub fn Library.open_first(mut l: Library, family: str) -> Font needs { Dl, Hb }
+    fails { Error } {
+    assert std.os.target() is .MacOs
+    if !l.apple.is_open() { l.apple.open()? }
+    assert l.is_open()
+    l.apple.first_font(family)?
+}
+
+/// macOS only: a font for a character that `f` lacks.
+pub fn Library.open_other(mut l: Library, f: Font, text: [u8]) -> Option<Font> needs { Hb } {
+    assert std.os.target() is .MacOs
+    assert l.is_open()
+    l.apple.other_font(f.font, text)
+}
+
 pub fn Library.close_font(l: Library, f: Font) needs { Hb } {
+    if std.os.target() is .MacOs {
+        l.apple.close_font(f.font)
+        return
+    }
     assert l.is_open()
     assert f.font != 0u64
     Hb.drop(l.at[5u64], f.font)
@@ -251,6 +311,7 @@ pub fn Library.close_font(l: Library, f: Font) needs { Hb } {
 
 /// Whether the font has a picture for a character.
 pub fn Library.has(l: Library, f: Font, point: u32) -> bool needs { Hb } {
+    if std.os.target() is .MacOs { return l.apple.has(f.font, point) }
     assert l.is_open()
     assert f.font != 0u64
     assert point <= 0x10_FFFFu32
@@ -260,6 +321,8 @@ pub fn Library.has(l: Library, f: Font, point: u32) -> bool needs { Hb } {
 
 /// The ISO 15924 tag of a character's script.
 pub fn Library.script_of(l: Library, point: u32) -> u32 needs { Hb } {
+    // CoreText finds the scripts itself.
+    if std.os.target() is .MacOs { return COMMON }
     assert l.is_open()
     assert point <= 0x10_FFFFu32
     Hb.script(l.at[19u64], l.unicode, point)
@@ -268,11 +331,14 @@ pub fn Library.script_of(l: Library, point: u32) -> u32 needs { Hb } {
 /// Shapes `text[from..to]`. The rest of `text` only gives context. Gives the number of glyphs,
 /// from left to right.
 pub fn Library.shape(
-    l: Library, f: Font, text: [u8], from: u64, to: u64, script: u32, backwards: bool,
-) -> u64 needs { Hb } {
+    mut l: Library, f: Font, text: [u8], from: u64, to: u64, script: u32, backwards: bool,
+) -> u64 needs { Hb, std.Unsafe } {
     assert from < to
     assert to <= text.len
     assert text.len <= core.TEXT_MAX
+    if std.os.target() is .MacOs {
+        return l.apple.shape(f.font, text, from, to, backwards)
+    }
     Hb.drop(l.at[10u64], l.buffer)
     Hb.add(
         l.at[11u64], l.buffer, text, text.len.to_i32(), from.to_u32(), (to - from).to_i32(),
@@ -286,6 +352,7 @@ pub fn Library.shape(
 
 /// Glyph `index` of the last `shape`.
 pub fn Library.glyph(l: Library, index: u64) -> Glyph needs { Hb, std.Unsafe } {
+    if std.os.target() is .MacOs { return l.apple.found[index] }
     assert l.is_open()
     assert index < Hb.length(l.at[15u64], l.buffer).to_u64()
     let what: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(
@@ -310,7 +377,8 @@ pub fn Library.draw(mut l: Library, f: Font, glyph: u32) -> Option<u64> needs { 
     assert l.words.len() == WORDS_MAX
     l.words[0u64] = 0u32
     let to = l.words.slice_mut(0u64, WORDS_MAX)
-    Hb.draw(l.at[24u64], f.font, glyph, l.pen, mut to)
+    if std.os.target() is .MacOs { l.apple.draw(f.font, glyph, mut to) }
+    else { Hb.draw(l.at[24u64], f.font, glyph, l.pen, mut to) }
     let used = l.words[0u64].to_u64()
     assert used < WORDS_MAX
     if used + 1u64 >= WORDS_MAX { .None } else { .Some(used) }

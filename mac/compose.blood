@@ -1,0 +1,80 @@
+/// Dead keys: turns a key into the characters it types, with accents typed before their letter.
+///
+/// AppKit would do this only for a view that takes part in text input. The same table of the
+/// keyboard is open to everybody. Chinese and Japanese need more than a table: they give their
+/// Latin letters here, and words can only be pasted.
+namespace mac
+
+const ACTION_DOWN: u16 = 0u16
+const TYPED_MAX: u64 = 4u64
+const SHIFT_BIT: u32 = 2u32
+const CAPITALS_BIT: u32 = 4u32
+const OPTION_BIT: u32 = 8u32
+const CAPITALS_HELD: u64 = 0x1_0000u64
+const OPTION_HELD: u64 = 0x8_0000u64
+
+@target(os: "macos")
+pub shareable extern service Layout {
+    @indirect fn source(f: u64) -> u64
+    @indirect fn property(f: u64, source: u64, key: u64) -> u64
+    @indirect fn bytes(f: u64, data: u64) -> u64
+    @indirect fn keyboard(f: u64) -> u8
+    @indirect fn drop(f: u64, thing: u64)
+    @indirect fn translate(
+        f: u64, layout: u64, key: u16, action: u16, held: u32, keyboard: u32, options: u32,
+        mut dead: u32, most: u64, mut count: u64, @ptr mut to: [u16],
+    ) -> i32
+    fn load_word(@ptr mut to: [u64], from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+pub struct Composer {
+    /// The accent that waits for its letter, or 0.
+    priv dead: u32
+    /// The layout that `dead` belongs to.
+    priv layout: u64
+}
+
+pub fn Composer.new() -> Composer { Composer { dead: 0u32, layout: 0u64 } }
+
+/// What a key types: none, one or two characters. Gives none if the keyboard has no table.
+pub fn Composer.press(mut c: Composer, key: u16, flags: u64) -> Option<(u32, u32)>
+    needs { System, Layout } fails { Error } {
+    assert key < 256u16
+    // Asked each time, because the user can switch the keyboard while typing.
+    let source = Layout.source(symbol_anywhere(c"TISCopyCurrentKeyboardLayoutInputSource")?)
+    if source == 0u64 { return .None }
+    let release = symbol_anywhere(c"CFRelease")?
+    defer Layout.drop(release, source)
+    let name: [u64; 1] = [0u64]
+    let at = symbol_anywhere(c"kTISPropertyUnicodeKeyLayoutData")?
+    let _ = Layout.load_word(mut name, at, std.ffi.CSize.from_u64(8u64))
+    let get = symbol_anywhere(c"TISGetInputSourceProperty")?
+    let data = Layout.property(get, source, name[0u64])
+    if data == 0u64 { return .None }
+    let layout = Layout.bytes(symbol_anywhere(c"CFDataGetBytePtr")?, data)
+    if layout == 0u64 { return .None }
+    if layout != c.layout { c.dead = 0u32 }
+    c.layout = layout
+    let to: [u16; 4] = [0u16; 4]
+    let count: u64 = 0u64
+    let code = Layout.translate(
+        symbol_anywhere(c"UCKeyTranslate")?, layout, key, ACTION_DOWN, held_bits(flags),
+        Layout.keyboard(symbol_anywhere(c"LMGetKbdType")?).to_u32(), 0u32, mut c.dead, TYPED_MAX,
+        mut count, mut to,
+    )
+    if code != 0i32 {
+        c.dead = 0u32
+        return .None
+    }
+    assert count <= TYPED_MAX
+    .Some(points_of(to[0u64..count]))
+}
+
+priv fn held_bits(flags: u64) -> u32 {
+    let held: u32 = 0u32
+    if (flags & SHIFT_HELD) != 0u64 { held |= SHIFT_BIT }
+    if (flags & CAPITALS_HELD) != 0u64 { held |= CAPITALS_BIT }
+    if (flags & OPTION_HELD) != 0u64 { held |= OPTION_BIT }
+    assert held < 16u32
+    held
+}

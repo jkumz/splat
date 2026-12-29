@@ -1,0 +1,334 @@
+/// CoreText, the text system of macOS, opened by hand when text is first typed.
+///
+/// It takes HarfBuzz's place there: the same questions, the same answers. Lines, directions and
+/// carets stay ours, so a text is stored alike everywhere. Every call to it is in this file.
+namespace typeset
+
+const CORETEXT: [u8] = "/System/Library/Frameworks/CoreText.framework/CoreText\0"
+/// The system font has other shapes for large sizes. Annotations are mostly near this one.
+const CT_SIZE: f64 = 16.0
+/// From lengths at that size to 1/2048 of it.
+const CT_SCALE: f64 = 128.0
+const SYSTEM_FONT: u32 = 2u32
+const INTEGER_32: i64 = 3i64
+const UTF8: u32 = 0x0800_0100u32
+/// "Override" makes CoreText keep the direction that we found.
+const FORCE_LEFT_TO_RIGHT: i32 = 2i32
+const FORCE_RIGHT_TO_LEFT: i32 = 3i32
+const CT_SYMBOLS: u64 = 33u64
+const CT_GLYPHS_MAX: u64 = 4u64 * core.TEXT_MAX
+/// A line has few runs, because it has one font and one direction.
+const CT_RUNS_MAX: u64 = core.TEXT_MAX
+
+pub struct Apple {
+    /// Addresses of functions and constants, 0 before `open`.
+    priv at: [u64; 33]
+    priv units: Vec<u16>
+    /// The byte where each unit's character starts, and one more for the end.
+    priv bytes: Vec<u16>
+    priv ids: Vec<u16>
+    /// Two numbers for each glyph.
+    priv pairs: Vec<f64>
+    priv places: Vec<i64>
+    pub found: Vec<Glyph>
+}
+
+/// Takes all memory, on macOS. Elsewhere nothing is ever used.
+pub fn Apple.new() -> Apple {
+    assert CT_SIZE * CT_SCALE == EM.to_f64()
+    assert core.TEXT_MAX < 65_536u64
+    let most = if std.os.target() is .MacOs { CT_GLYPHS_MAX } else { 0u64 }
+    let units = most / 4u64
+    Apple {
+        at: [0u64; 33], units: std.Vec.with_capacity<u16>(units + 1u64),
+        bytes: std.Vec.with_capacity<u16>(units + 1u64), ids: std.Vec.filled<u16>(most, 0u16),
+        pairs: std.Vec.filled<f64>(2u64 * most, 0.0), places: std.Vec.filled<i64>(most, 0i64),
+        found: std.Vec.with_capacity<Glyph>(most),
+    }
+}
+
+/// CoreText opens CoreFoundation and CoreGraphics itself, and `dlsym` looks there as well.
+pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
+    assert a.at[0u64] == 0u64
+    let lib = Dl.open(CORETEXT, RTLD_NOW)
+    if lib == 0u64 { fail Error.NoLibrary }
+    let found: [u64; 33] = [
+        Dl.sym(lib, c"CFStringCreateWithCharacters"), Dl.sym(lib, c"CFStringCreateWithCString"),
+        Dl.sym(lib, c"CFNumberCreate"), Dl.sym(lib, c"CFArrayCreate"),
+        Dl.sym(lib, c"CFDictionaryCreate"), Dl.sym(lib, c"CFAttributedStringCreate"),
+        Dl.sym(lib, c"CFRelease"), Dl.sym(lib, c"CFEqual"), Dl.sym(lib, c"CFArrayGetCount"),
+        Dl.sym(lib, c"CFArrayGetValueAtIndex"), Dl.sym(lib, c"CFDictionaryGetValue"),
+        Dl.sym(lib, c"CTFontCreateUIFontForLanguage"), Dl.sym(lib, c"CTFontCreateWithName"),
+        Dl.sym(lib, c"CTFontGetAscent"), Dl.sym(lib, c"CTFontGetDescent"),
+        Dl.sym(lib, c"CTFontGetLeading"), Dl.sym(lib, c"CTFontGetGlyphsForCharacters"),
+        Dl.sym(lib, c"CTFontCreateForString"), Dl.sym(lib, c"CTFontCreatePathForGlyph"),
+        Dl.sym(lib, c"CTLineCreateWithAttributedString"), Dl.sym(lib, c"CTLineGetGlyphRuns"),
+        Dl.sym(lib, c"CTRunGetGlyphCount"), Dl.sym(lib, c"CTRunGetGlyphs"),
+        Dl.sym(lib, c"CTRunGetPositions"), Dl.sym(lib, c"CTRunGetAdvances"),
+        Dl.sym(lib, c"CTRunGetStringIndices"), Dl.sym(lib, c"CTRunGetAttributes"),
+        Dl.sym(lib, c"CGPathApply"), Dl.sym(lib, c"kCFTypeArrayCallBacks"),
+        Dl.sym(lib, c"kCFTypeDictionaryKeyCallBacks"),
+        Dl.sym(lib, c"kCFTypeDictionaryValueCallBacks"), Dl.sym(lib, c"kCTFontAttributeName"),
+        Dl.sym(lib, c"kCTWritingDirectionAttributeName"),
+    ]
+    for i in 0u64..CT_SYMBOLS { if found[i] == 0u64 { fail Error.NoLibrary } }
+    a.at = found
+}
+
+pub fn Apple.is_open(a: Apple) -> bool {
+    assert CT_SYMBOLS == 33u64
+    a.at[0u64] != 0u64
+}
+
+/// The font that the user named, or the system's. macOS gives another one for unknown names.
+pub fn Apple.first_font(a: Apple, family: str) -> Font needs { Hb } fails { Error } {
+    assert a.is_open()
+    assert family.len() < 256u64
+    let font: u64 = 0u64
+    if family.len() == 0u64 { font = Hb.ct_system_font(a.at[11u64], SYSTEM_FONT, CT_SIZE, 0u64) }
+    else {
+        let name = Hb.ct_named(a.at[1u64], 0u64, std.bytes.of_str("${family}\0"), UTF8)
+        if name == 0u64 { fail Error.NoFont }
+        font = Hb.ct_font(a.at[12u64], name, CT_SIZE, 0u64)
+        Hb.ct_drop(a.at[6u64], name)
+    }
+    if font == 0u64 { fail Error.NoFont }
+    a.measured(font)
+}
+
+pub fn Apple.measured(a: Apple, font: u64) -> Font needs { Hb } {
+    assert font != 0u64
+    let sizes: [i32; 3] = [0i32; 3]
+    let most = (8i32 * EM).to_f64()
+    for i in 0u64..3u64 {
+        let size = Hb.ct_length(a.at[13u64 + i], font) * CT_SCALE
+        // A broken font may answer anything, also "not a number".
+        if size > 0.0 { sizes[i] = std.num.min(size, most).round().to_i32() }
+    }
+    let empty = sizes[0u64] + sizes[1u64] == 0i32
+    assert sizes[2u64] >= 0i32
+    Font {
+        blob: 0u64, face: 0u64, font: font, above: if empty { EM } else { sizes[0u64] },
+        below: sizes[1u64], gap: sizes[2u64],
+    }
+}
+
+pub fn Apple.has(a: Apple, font: u64, point: u32) -> bool needs { Hb } {
+    assert font != 0u64
+    assert point <= 0x10_FFFFu32
+    let units: [u16; 2] = [0u16; 2]
+    let glyphs: [u16; 2] = [0u16; 2]
+    let count = units_of(point, mut units)
+    let _ = Hb.ct_glyphs(a.at[16u64], font, units[0u64..count], mut glyphs, count.to_i64())
+    // The second half of a pair never has its own glyph.
+    glyphs[0u64] != 0u16
+}
+
+/// Writes a character as UTF-16 and gives the number of units.
+priv fn units_of(point: u32, mut to: [u16; 2]) -> u64 {
+    assert point <= 0x10_FFFFu32
+    if point < 0x1_0000u32 {
+        to[0u64] = point.to_u16()
+        return 1u64
+    }
+    let rest = point - 0x1_0000u32
+    assert rest < 0x10_0000u32
+    to[0u64] = (0xD800u32 + (rest >> 10u32)).to_u16()
+    to[1u64] = (0xDC00u32 + (rest & 0x3FFu32)).to_u16()
+    2u64
+}
+
+/// Turns `text[from..to]` into units, and notes the byte of each. Gives a string.
+pub fn Apple.string_of(mut a: Apple, text: [u8], from: u64, to: u64) -> u64 needs { Hb } {
+    assert from < to
+    assert to <= text.len
+    a.units.clear()
+    a.bytes.clear()
+    let at = from
+    while at < to {
+        let (point, size) = point_at(text, at)
+        let both: [u16; 2] = [0u16; 2]
+        let count = units_of(point, mut both)
+        for i in 0u64..count {
+            a.units.push(both[i])
+            a.bytes.push(at.to_u16())
+        }
+        at += size
+    }
+    assert a.units.len() <= core.TEXT_MAX
+    Hb.ct_string(a.at[0u64], 0u64, a.units.view_of(), a.units.len().to_i64())
+}
+
+/// The font that macOS takes for a character that `font` lacks.
+pub fn Apple.other_font(mut a: Apple, font: u64, text: [u8]) -> Option<Font> needs { Hb } {
+    assert font != 0u64
+    let string = a.string_of(text, 0u64, text.len)
+    if string == 0u64 { return .None }
+    defer Hb.ct_drop(a.at[6u64], string)
+    let found = Hb.ct_for_string(a.at[17u64], font, string, 0i64, a.units.len().to_i64())
+    if found == 0u64 { return .None }
+    assert string != found
+    .Some(a.measured(found))
+}
+
+pub fn Apple.close_font(a: Apple, font: u64) needs { Hb } {
+    assert a.is_open()
+    assert font != 0u64
+    Hb.ct_drop(a.at[6u64], font)
+}
+
+/// Lays out `text[from..to]` in one direction. Gives the number of glyphs, from left to right.
+/// Without memory for it there are none, and the characters stand in one place.
+pub fn Apple.shape(
+    mut a: Apple, font: u64, text: [u8], from: u64, to: u64, backwards: bool,
+) -> u64 needs { Hb, std.Unsafe } {
+    assert a.is_open()
+    assert font != 0u64
+    a.found.clear()
+    let string = a.string_of(text, from, to)
+    if string == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], string)
+    let looks = a.looks_of(font, backwards)
+    if looks == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], looks)
+    let styled = Hb.ct_three(a.at[5u64], 0u64, string, looks)
+    if styled == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], styled)
+    let line = Hb.ct_one(a.at[19u64], styled)
+    if line == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], line)
+    // Belongs to the line.
+    let runs = Hb.ct_one(a.at[20u64], line)
+    if runs == 0u64 { return 0u64 }
+    let count = Hb.ct_count(a.at[8u64], runs)
+    assert count >= 0i64
+    assert count.to_u64() <= CT_RUNS_MAX
+    for i in 0i64..count { a.take_run(Hb.ct_at(a.at[9u64], runs, i), font) }
+    a.join_clusters(from, backwards)
+    a.found.len()
+}
+
+/// The value of one of CoreText's constants: a string.
+priv fn Apple.constant(a: Apple, index: u64) -> u64 needs { std.Unsafe } {
+    assert index < CT_SYMBOLS
+    let from: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(a.at[index])
+    assert !from.is_null()
+    from.read()
+}
+
+/// "This font, this direction", as CoreText wants it.
+pub fn Apple.looks_of(a: Apple, font: u64, backwards: bool) -> u64
+    needs { Hb, std.Unsafe } {
+    let font_key = a.constant(31u64)
+    let way_key = a.constant(32u64)
+    let way: [i32; 1] = [if backwards { FORCE_RIGHT_TO_LEFT } else { FORCE_LEFT_TO_RIGHT }]
+    let number = Hb.ct_number(a.at[2u64], 0u64, INTEGER_32, way)
+    if number == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], number)
+    let ways = Hb.ct_array(a.at[3u64], 0u64, [number], 1i64, a.at[28u64])
+    if ways == 0u64 { return 0u64 }
+    defer Hb.ct_drop(a.at[6u64], ways)
+    assert font != 0u64
+    assert font_key != way_key
+    Hb.ct_dictionary(
+        a.at[4u64], 0u64, [font_key, way_key], [font, ways], 2i64, a.at[29u64], a.at[30u64],
+    )
+}
+
+/// Adds the glyphs of one run. Our fonts have every character, so a run with another font is
+/// rare; its glyphs would be nonsense in ours and show as missing.
+pub fn Apple.take_run(mut a: Apple, run: u64, font: u64) needs { Hb, std.Unsafe } {
+    assert run != 0u64
+    let count = Hb.ct_count(a.at[21u64], run)
+    assert count >= 0i64
+    if a.found.len() + count.to_u64() > CT_GLYPHS_MAX { return }
+    if count == 0i64 { return }
+    let looks = Hb.ct_one(a.at[26u64], run)
+    let used = Hb.ct_two(a.at[10u64], looks, a.constant(31u64))
+    let ours = used != 0u64 && Hb.ct_equal(a.at[7u64], used, font) != 0u8
+    let size = count.to_u64()
+    Hb.ct_ids(a.at[22u64], run, 0i64, count, mut a.ids.slice_mut(0u64, size))
+    Hb.ct_places(a.at[25u64], run, 0i64, count, mut a.places.slice_mut(0u64, size))
+    Hb.ct_sizes(a.at[24u64], run, 0i64, count, mut a.pairs.slice_mut(0u64, 2u64 * size))
+    let first = a.found.len()
+    for i in 0u64..size {
+        let place = a.places[i]
+        assert place >= 0i64
+        assert place.to_u64() < a.bytes.len()
+        a.found.push(Glyph {
+            id: if ours { a.ids[i].to_u32() } else { 0u32 },
+            cluster: a.bytes[place.to_u64()].to_u32(), advance: length_of(a.pairs[2u64 * i]),
+            x: 0i32, y: 0i32,
+        })
+    }
+    // Where a glyph stands, against where the ones before it end.
+    Hb.ct_sizes(a.at[23u64], run, 0i64, count, mut a.pairs.slice_mut(0u64, 2u64 * size))
+    let pen: i32 = 0i32
+    for i in 0u64..first { pen += a.found[i].advance }
+    for i in 0u64..size {
+        let g = a.found[first + i]
+        g.x = length_of(a.pairs[2u64 * i]) - pen
+        g.y = length_of(a.pairs[2u64 * i + 1u64])
+        a.found[first + i] = g
+        pen += g.advance
+    }
+}
+
+priv fn length_of(points: f64) -> i32 {
+    // The longest text, all in the widest letters, is a tenth of this.
+    let most = 1_000_000_000.0
+    let size = points * CT_SCALE
+    // Also false for "not a number".
+    if !(size.abs() < most) { return 0i32 }
+    assert size < most
+    size.round().to_i32()
+}
+
+/// Makes the text places of the glyphs run in one direction, as the caller expects: glyphs that
+/// were moved in front of their neighbours share one place with them.
+pub fn Apple.join_clusters(mut a: Apple, from: u64, backwards: bool) {
+    let count = a.found.len()
+    assert count <= CT_GLYPHS_MAX
+    if count == 0u64 { return }
+    let low = std.u32.MAX
+    for i in 0u64..count {
+        let at = if backwards { i } else { count - 1u64 - i }
+        low = std.num.min(low, a.found[at].cluster)
+        a.found[at].cluster = low
+    }
+    // Characters without a glyph at the very start belong to the first one.
+    let first = if backwards { count - 1u64 } else { 0u64 }
+    let old = a.found[first].cluster
+    for i in 0u64..count { if a.found[i].cluster == old { a.found[i].cluster = from.to_u32() } }
+    assert a.found[first].cluster.to_u64() == from
+}
+
+/// Puts an outline into `words`, or nothing for a glyph without one, such as an emoji.
+pub fn Apple.draw(a: Apple, font: u64, glyph: u32, mut words: [u32]) needs { Hb } {
+    assert font != 0u64
+    assert glyph <= 0xFFFFu32
+    let path = Hb.ct_path(a.at[18u64], font, glyph.to_u16(), 0u64)
+    if path == 0u64 { return }
+    Hb.ct_walk(a.at[27u64], path, mut words, Hb.ct_element_call())
+    Hb.ct_drop(a.at[6u64], path)
+}
+
+/// One step of an outline: its kind, then the address of its points.
+@c_fn("type_element")
+pub fn on_element(to: std.ffi.MutPtr<u32>, element: std.ffi.Ptr<u64>) {
+    provide { std.Unsafe } {
+        let kind = element.read_at(0u64) & 0xFFFF_FFFFu64
+        // Closing needs no word: every outline is closed when it is painted.
+        if kind < 4u64 {
+            let count = if kind == 0u64 { 1u64 } else { kind }
+            put(to, kind.to_u32() + 1u32)
+            let points: std.ffi.MutPtr<f64> = std.ffi.MutPtr.from_raw(element.read_at(1u64))
+            assert !points.is_null()
+            for i in 0u64..count {
+                let x = points.read_at(2u64 * i) * CT_SCALE
+                let y = points.read_at(2u64 * i + 1u64) * CT_SCALE
+                put_point(to, x.to_f32(), y.to_f32())
+            }
+        }
+    }
+}

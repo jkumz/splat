@@ -73,7 +73,8 @@ pub fn open_front(number: u32, picture: mac.Surface, output: bool, key: [u8]) ->
 
 /// Runs until the user decides, then removes the window and finishes the picture.
 pub fn Front.run(mut f: Front) -> select.Verdict
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, core.Original, store.Disk,
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands,
+        mac.Layout, core.Original, store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { mac.Error, store.Error } {
     let verdict = select.Verdict.Open
@@ -148,7 +149,8 @@ priv fn Front.paint_cell(mut f: Front, cell: raster.Rect)
 /// Handles what the user did. Movement is skipped when newer movement waits, except while a
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
-    needs { mac.Shots, mac.Kit, mac.Hands, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
+    needs { mac.System, mac.Shots, mac.Kit, mac.Hands,
+        mac.Layout, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         std.Unsafe, std.sys.Env, std.os.Libc } fails { mac.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<mac.Event> = .None
@@ -211,13 +213,18 @@ priv fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
             }
             select.Verdict.Open
         }
-        .Key { place, letter, point, flags } => {
+        .Key { place, letter, point, second, flags } => {
             f.inner.combine(0u32)
             let what = overlay.Input.Key {
                 key: key_of(place, letter), point: point, control: has_control(flags),
                 shift: (flags & mac.SHIFT_HELD) != 0u64,
             }
-            f.inner.input(what, has_control(flags), now)?
+            let verdict = f.inner.input(what, has_control(flags), now)?
+            if second == 0u32 || verdict != select.Verdict.Open { return verdict }
+            let rest = overlay.Input.Key {
+                key: overlay.Key.Other, point: second, control: false, shift: false,
+            }
+            f.inner.input(rest, false, now)?
         }
         .Other => select.Verdict.Open,
     }

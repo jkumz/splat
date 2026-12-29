@@ -1,6 +1,7 @@
-/// Turns typed text into outlines: finds fonts, shapes with HarfBuzz and places lines.
+/// Turns typed text into outlines: finds fonts, shapes with HarfBuzz, or CoreText on macOS, and
+/// places lines.
 ///
-/// HarfBuzz is the system's own and is opened when text is first typed. Nothing here is needed to
+/// Both are the system's own and are opened when text is first typed. Nothing here is needed to
 /// show, move or save a text again.
 Package {
     name: "typeset"
@@ -13,6 +14,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "@indirect", "dlopen", "dlsym", "type_move", "type_line", "type_quad", "type_cubic",
+            "type_element",
         ]
     }
 }

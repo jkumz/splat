@@ -33,6 +33,8 @@ OPENED.append("System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/
               "HIToolbox.framework/Versions/A/HIToolbox.tbd")
 OPENED.append("System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/"
               "HIServices.framework/Versions/A/HIServices.tbd")
+OPENED.append("System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
+              "CarbonCore.framework/Versions/A/CarbonCore.tbd")
 
 
 def fetch(apple, path):
@@ -114,7 +116,7 @@ def looked_up(apple, files):
     missing = []
     for file in files:
         text = pathlib.Path(file).read_text()
-        for name in re.findall(r"symbol(?:_anywhere)?\([^()]*?c\"(\w+)\"", text):
+        for name in re.findall(r"(?:symbol(?:_anywhere)?|Dl\.sym)\([^()]*?c\"(\w+)\"", text):
             count += 1
             missing += [] if "_" + name in known else [name]
         for name in re.findall(r"class\(c\"(\w+)\"\)", text):

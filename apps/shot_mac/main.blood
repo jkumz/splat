@@ -33,7 +33,8 @@ priv fn shoot(number: u32, o: Options) -> str
 
 /// Lets the user select and draw on the display under the pointer. Gives what to print.
 priv fn draw(number: u32, o: Options) -> str
-    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+        mac.Layout, mac.Pasteboard,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -79,7 +80,8 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 }
 
 priv fn run(o: Options)
-    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+    needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+        mac.Layout, mac.Pasteboard,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -151,7 +153,8 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Ran
     }
     provide { std.Unsafe } {
         provide {
-            mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Pasteboard,
+            mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+        mac.Layout, mac.Pasteboard,
             mac.Keys, mac.Start, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         } {
             if o.hotkey is .Some(key) { return stay(key) }
