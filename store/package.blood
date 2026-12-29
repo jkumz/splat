@@ -1,0 +1,5 @@
+/// Append-only record streams in fixed memory, spilling encrypted pages to an unnamed file.
+Package {
+    name: "store"
+    caps: []
+}

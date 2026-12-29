@@ -1,0 +1,103 @@
+namespace store_check
+
+/// Marker the outside test searches for in the scratch file.
+const MARKER: str = "PLAINTEXT-MARKER"
+
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state = state ^ (state << 13u64)
+    state = state ^ (state >> 7u64)
+    state = state ^ (state << 17u64)
+    state * 0x2545_F491_4F6C_DD1Du64 >> 16u64
+}
+
+priv struct Model { pool: store.Pool, copies: Vec<Vec<u8>>, state: u64, refused: u64 }
+
+/// Compares one random piece, or with `whole` every byte of every stream.
+priv fn compare(mut m: Model, whole: bool, mut buffer: Vec<u8>)
+    needs { store.Disk } fails { store.Error } {
+    for stream in 0u64..store.STREAMS {
+        let length = m.copies[stream].len()
+        assert m.pool.length(stream) == length
+        let at: u64 = 0u64
+        while at < length {
+            if !whole { at = next(mut m.state) % length }
+            let step = std.num.min(length - at, 1u64 + next(mut m.state) % 5_000u64)
+            m.pool.read(stream, at, mut buffer.slice_mut(0u64, step))?
+            assert std.bytes.eq(buffer[0u64..step], m.copies[stream][at..at + step])
+            if !whole { break }
+            at += step
+        }
+    }
+}
+
+priv fn step(mut m: Model, mut buffer: Vec<u8>) needs { store.Disk } fails { store.Error } {
+    let stream = next(mut m.state) % store.STREAMS
+    let length = m.copies[stream].len()
+    let choice = next(mut m.state) % 100u64
+    if choice < 60u64 {
+        let size = if choice < 45u64 { 64u64 } else { 1u64 + next(mut m.state) % 40_000u64 }
+        for i in 0u64..size { buffer[i] = (next(mut m.state) & 255u64).to_u8() }
+        for i in 0u64..std.num.min(size, 16u64) { buffer[i] = MARKER.byte(i) }
+        let at = m.pool.append(stream, buffer[0u64..size]) catch {
+            store.Error.NoSpace => {
+                m.refused += 1u64
+                assert m.pool.length(stream) == length
+                return
+            }
+            _ => fail store.Error.Disk
+        }
+        assert at == length
+        m.copies[stream].push_bytes(buffer[0u64..size])
+    } else if choice < 80u64 && length >= 64u64 {
+        let at = next(mut m.state) % (length / 32u64) * 32u64
+        for i in 0u64..32u64 { buffer[i] = (next(mut m.state) & 255u64).to_u8() }
+        m.pool.write(stream, at, buffer[0u64..32u64])?
+        m.copies[stream].copy_from_slice(at, buffer.view_of(), 0u64, 32u64)
+    } else if choice < 85u64 {
+        let keep = length - length / (2u64 + next(mut m.state) % 20u64)
+        m.pool.truncate(stream, keep)
+        m.copies[stream].truncate(keep)
+    } else {
+        compare(mut m, false, mut buffer)?
+    }
+}
+
+/// Arguments: directory, seed, operations, frames, and optionally the byte of the file to damage.
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.Random }
+    fails { std.os.Errno, store.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    assert args.len() >= 4u64
+    let file = store.open_scratch(args[0u64])?
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let raw = file.borrow().raw_fd()
+    let seed = std.text.parse_u64(args[1u64])?
+    let count = std.text.parse_u64(args[2u64])?
+    let key = std.sys.Random.bytes(store.KEY_SIZE)?
+    let m = Model {
+        pool: store.Pool.new(std.text.parse_u64(args[3u64])?, key.view_of()),
+        copies: Vec.new(),
+        state: seed * 7_919u64 + 1u64,
+        refused: 0u64,
+    }
+    for _ in 0u64..store.STREAMS { m.copies.push(Vec.with_capacity_u8(1u64 << 24u64)) }
+    let buffer = std.Vec.filled<u8>(65_536u64, 0u8)
+    provide { std.os.FdAtSys, store.Disk.File(raw) } {
+        for _ in 0u64..count { step(mut m, mut buffer)? }
+        compare(mut m, true, mut buffer)?
+        // The same reads again: the pool may not allocate at all.
+        let allocations = std.perf.heap_allocs()
+        compare(mut m, true, mut buffer)?
+        assert std.perf.heap_allocs() == allocations
+        if args.len() == 5u64 {
+            let at = std.text.parse_u64(args[4u64])?
+            store.Disk.read_at(mut buffer.slice_mut(0u64, 1u64), at)?
+            buffer[0u64] = buffer[0u64] ^ 1u8
+            store.Disk.write_at(buffer[0u64..1u64], at)?
+            compare(mut m, true, mut buffer)?
+        }
+    }
+    std.sys.Stdio.eprintln(
+        "ok spills=${m.pool.spills()} refused=${m.refused} memory=${m.pool.memory_bytes()}",
+    )
+}

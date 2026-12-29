@@ -1,0 +1,7 @@
+/// Test program: random operations on the page pool against a plain copy in memory.
+Package {
+    name: "store_check"
+    entry: "store_check.main"
+    deps: [Dep { name: "store", caps: [] }]
+    ffi: Ffi {}
+}

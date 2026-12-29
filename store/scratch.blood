@@ -1,0 +1,159 @@
+/// Encrypted pages on disk.
+///
+/// Why encrypted: removing a file does not erase its blocks, and these pages hold what the user
+/// typed and drew. The key lives only in memory, so what stays on the disk is noise.
+namespace store
+
+pub const PAGE_SIZE: u64 = 16_384u64
+/// Stored page: write counter (8), reserved zeros (8), ciphertext, tag (16).
+const HEADER_SIZE: u64 = 16u64
+const TAG_SIZE: u64 = 16u64
+pub const STORED_SIZE: u64 = HEADER_SIZE + PAGE_SIZE + TAG_SIZE
+const NONCE_SIZE: u64 = 12u64
+pub const KEY_SIZE: u64 = 32u64
+
+pub enum Error {
+    /// The disk is full. Nothing changed and everything stored is still readable.
+    NoSpace
+    /// The disk failed.
+    Disk
+    /// A page is not what was written.
+    Corrupt
+}
+
+/// Where encrypted pages go. Each call moves every byte or fails.
+pub service Disk {
+    fn read_at(mut to: [u8], at: u64) fails { store.Error }
+    fn write_at(from: [u8], at: u64) fails { store.Error }
+}
+
+pub layer store.Disk.File(fd: i32): store.Disk needs { std.os.Libc, std.os.FdAtSys } {
+    fn read_at(mut to: [u8], at: u64) fails { store.Error } {
+        let done: u64 = 0u64
+        let size = to.len
+        while done < size {
+            let step = std.os.Libc.pread(
+                fd, mut to[done..size], (at + done).to_i64(),
+            ) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EINTR { continue }
+                    fail store.Error.Disk
+                }
+            }
+            if step <= 0i64 { fail store.Error.Disk }
+            done += step.to_u64()
+        }
+    }
+    fn write_at(from: [u8], at: u64) fails { store.Error } {
+        let done: u64 = 0u64
+        while done < from.len {
+            let step = std.os.FdAtSys.pwrite(
+                fd, from[done..from.len], (at + done).to_i64(),
+            ) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EINTR { continue }
+                    if is_full(code) { fail store.Error.NoSpace }
+                    fail store.Error.Disk
+                }
+            }
+            if step <= 0i64 { fail store.Error.Disk }
+            done += step.to_u64()
+        }
+    }
+}
+
+/// A full disk or a full quota. Blood names no quota error, so both systems' numbers are here.
+priv fn is_full(code: i32) -> bool {
+    assert code != 0i32
+    let quota = if std.os.target() is .Linux { 122i32 } else { 69i32 }
+    code == std.os.ENOSPC || code == quota
+}
+
+/// Creates a private file in `directory` and removes its name before anything is written, so a
+/// crash can leave at most an empty file.
+pub fn open_scratch(directory: str) -> std.os.Fd
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    assert directory.len() > 0u64
+    let name = "${directory}/.scratch-"
+    let random = std.sys.Random.bytes(16u64)?
+    for byte in random.view_of() { name.push("${byte}.") }
+    let flags = std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL
+    let file = std.os.open_bytes(name, flags, 384u32)?
+    std.os.unlink_bytes(name) catch {
+        std.os.Errno { code } => {
+            try { std.os.close(move file)? } catch { _ => () }
+            fail std.os.Errno { code: code }
+        }
+    }
+    file
+}
+
+/// Seals and opens single pages, with its own fixed buffers.
+pub struct Sealer {
+    priv key: std.crypto.AesGcmKey
+    /// Counts every page ever written, because a nonce must never repeat under one key.
+    priv writes: u64
+    priv sealed: Vec<u8>
+    priv plain: std.bytes.Bytes
+}
+
+pub fn Sealer.new(key: [u8]) -> Sealer {
+    assert key.len == KEY_SIZE
+    Sealer {
+        key: std.crypto.AesGcmKey.new(key) catch { _ => assert false },
+        writes: 0u64,
+        sealed: std.Vec.filled<u8>(STORED_SIZE, 0u8),
+        plain: std.bytes.Bytes.with_capacity(PAGE_SIZE),
+    }
+}
+
+/// Forgets the key. Every page on the disk becomes unreadable.
+pub fn Sealer.forget(mut s: Sealer) {
+    s.key.wipe()
+    assert s.key.is_wiped()
+}
+
+pub fn Sealer.memory_bytes(s: Sealer) -> u64 { s.sealed.len() + PAGE_SIZE }
+
+/// Writes `page` as page number `number`. The number is authenticated, so pages cannot swap.
+pub fn Sealer.write(mut s: Sealer, number: u64, page: [u8])
+    needs { store.Disk } fails { store.Error } {
+    assert page.len == PAGE_SIZE
+    assert s.writes < (1u64 << 32u64)
+    s.writes += 1u64
+    let nonce: [u8; 12] = [0u8; 12]
+    let label: [u8; 8] = [0u8; 8]
+    store_le64(mut s.sealed.slice_mut(0u64, 8u64), s.writes)
+    for i in 0u64..8u64 {
+        nonce[i] = s.sealed[i]
+        label[i] = ((number >> (8u64 * i)) & 255u64).to_u8()
+    }
+    let body = s.sealed.slice_mut(HEADER_SIZE, STORED_SIZE)
+    s.key.seal_into(nonce, label, page, mut body) catch { _ => assert false }
+    store.Disk.write_at(s.sealed.view_of(), number * STORED_SIZE)?
+}
+
+/// Reads page `number` back into `page`, or fails without changing `page`.
+pub fn Sealer.read(mut s: Sealer, number: u64, mut page: [u8])
+    needs { store.Disk } fails { store.Error } {
+    assert page.len == PAGE_SIZE
+    store.Disk.read_at(mut s.sealed.slice_mut(0u64, STORED_SIZE), number * STORED_SIZE)?
+    let nonce: [u8; 12] = [0u8; 12]
+    let label: [u8; 8] = [0u8; 8]
+    for i in 0u64..8u64 {
+        nonce[i] = s.sealed[i]
+        label[i] = ((number >> (8u64 * i)) & 255u64).to_u8()
+    }
+    s.plain.clear()
+    s.key.open(nonce, label, s.sealed[HEADER_SIZE..STORED_SIZE], mut s.plain) catch {
+        _ => fail store.Error.Corrupt
+    }
+    assert s.plain.len() == PAGE_SIZE
+    let copied = std.slice.copy_bytes(mut page, s.plain.view_of())
+    assert copied == PAGE_SIZE
+}
+
+priv fn store_le64(mut to: [u8], value: u64) {
+    assert to.len == 8u64
+    for i in 0u64..8u64 { to[i] = ((value >> (8u64 * i)) & 255u64).to_u8() }
+}
