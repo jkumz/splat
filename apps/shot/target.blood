@@ -1,0 +1,65 @@
+/// Where the picture goes: a new file whose name is not taken, or standard output.
+namespace shot
+
+const TAKEN_MAX: u64 = 10_000u64
+
+pub enum TargetError { Suffix, Open(i32), Taken }
+
+pub struct Target { pub file: std.os.Fd, pub path: str }
+
+priv fn is_folder(path: str) -> bool needs { std.os.Libc } {
+    assert path.len() > 0u64
+    // Only a folder contains ".", so this fails for a file.
+    let inside = "${path}/."
+    assert inside.len() == path.len() + 2u64
+    let folder = std.os.open_bytes(inside, std.os.O_RDONLY, 0u32) catch { _ => return false }
+    try { std.os.close(move folder)? } catch { _ => () }
+    true
+}
+
+/// The path without `.png`: the user's, or a folder plus the date and time as stock names it.
+priv fn stem(wanted: str, home: str, now: std.time.DateTime) -> str
+    needs { std.os.Libc } fails { TargetError } {
+    let folder = wanted.clone()
+    if wanted.len() == 0u64 {
+        folder = "${home}/Pictures"
+        if home.len() == 0u64 { folder = "." }
+        if home.len() > 0u64 && !is_folder(folder) { folder = home.clone() }
+    }
+    assert folder.len() > 0u64
+    if is_folder(folder) {
+        let clock = "${now.time}"
+        assert clock.len() >= 5u64
+        return "${folder}/${now.date}_${clock[0u64..2u64]}-${clock[3u64..5u64]}"
+    }
+    if folder.ends_with(".png") { return folder[0u64..folder.len() - 4u64].clone() }
+    // A name with another suffix would promise a format that this program does not write.
+    let name_at: u64 = 0u64
+    let dot_at: u64 = 0u64
+    for i in 0u64..folder.len() {
+        if folder.byte(i) == 47u8 { name_at = i + 1u64 }
+        if folder.byte(i) == 46u8 { dot_at = i }
+    }
+    if dot_at > name_at { fail TargetError.Suffix }
+    folder
+}
+
+/// Creates the file. An existing file is never touched: the name gets `_1`, `_2` and so on.
+pub fn create(wanted: str, home: str, now: std.time.DateTime) -> Target
+    needs { std.os.Libc } fails { TargetError } {
+    let base = stem(wanted, home, now)?
+    assert base.len() > 0u64
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL
+    for attempt in 0u64..TAKEN_MAX {
+        let path = if attempt == 0u64 { "${base}.png" } else { "${base}_${attempt}.png" }
+        assert path.len() > base.len()
+        let file = std.os.open_bytes(path, flags, 420u32) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EEXIST { continue }
+                fail TargetError.Open(code)
+            }
+        }
+        return Target { file: move file, path: path }
+    }
+    fail TargetError.Taken
+}

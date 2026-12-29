@@ -1,0 +1,7 @@
+/// A small X11 client over a raw socket: login, monitors, pointer and screen capture.
+Package {
+    name: "x11"
+    caps: []
+    deps: [Dep { name: "raster", caps: [] }]
+    ffi: Ffi { symbols: ["sendmsg", "memfd_create", "memcpy", "setsockopt"] }
+}

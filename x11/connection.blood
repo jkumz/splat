@@ -1,0 +1,382 @@
+/// One logged-in connection. Requests are built in a fixed buffer. Replies are read in pieces, so
+/// no reply has to fit in memory.
+namespace x11
+
+const BUFFER_SIZE: u64 = 4_096u64
+/// Every reply, error and event starts with this many bytes.
+const HEAD_SIZE: u64 = 32u64
+/// Events that may arrive before a reply. More than this means the server is not answering.
+const EVENTS_MAX: u64 = 65_536u64
+/// The longest answer to anything but a request for pixels: monitors with all their outputs.
+const ANSWER_SIZE_MAX: u64 = 65_536u64
+pub const MONITORS_MAX: u64 = 16u64
+
+const SHM_DETACH: u8 = 2u8
+const SHM_GET_IMAGE: u8 = 4u8
+const SHM_ATTACH_FILE: u8 = 6u8
+const ALL_PLANES: u32 = 0xFFFF_FFFFu32
+const FORMAT_PIXELS: u8 = 2u8
+
+const OP_GET_IMAGE: u8 = 73u8
+const OP_GET_GEOMETRY: u8 = 14u8
+const OP_QUERY_POINTER: u8 = 38u8
+const OP_QUERY_EXTENSION: u8 = 98u8
+
+pub struct Connection {
+    priv out: Vec<u8>
+    priv in: Vec<u8>
+    priv head: [u8; 32]
+    /// Bytes of the current reply not yet read.
+    priv left: u64
+    priv sequence: u32
+    pub root: u32
+    /// The whole desktop, all monitors together.
+    pub desktop: raster.Rect
+    /// The first number we may name server objects with.
+    priv resource: u32
+    /// The name of the newest shared segment.
+    priv segment: u32
+}
+
+pub fn Connection.new() -> Connection {
+    assert BUFFER_SIZE % 4u64 == 0u64
+    assert BUFFER_SIZE >= HEAD_SIZE
+    Connection {
+        out: std.Vec.filled<u8>(BUFFER_SIZE, 0u8),
+        in: std.Vec.filled<u8>(BUFFER_SIZE, 0u8),
+        head: [0u8; 32],
+        left: 0u64,
+        sequence: 0u32,
+        root: 0u32,
+        desktop: raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 },
+        resource: 0u32,
+        segment: 0u32,
+    }
+}
+
+/// Reads exactly `size` more bytes of the current reply into the start of `in`.
+priv fn Connection.take(mut c: Connection, size: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert size <= BUFFER_SIZE
+    // The server announced less than the fields we need.
+    if size > c.left { fail x11.Error.Broken }
+    x11.Wire.receive(mut c.in.slice_mut(0u64, size))?
+    c.left -= size
+}
+
+priv fn Connection.skip(mut c: Connection, size: u64) needs { x11.Wire } fails { x11.Error } {
+    if size > c.left { fail x11.Error.Broken }
+    let end = c.left - size
+    while c.left > end { c.take(std.num.min(c.left - end, BUFFER_SIZE))? }
+    assert c.left == end
+    assert c.left < 1u64 << 35u64
+}
+
+/// Logs in and reads which screen, window and pixel format to use.
+pub fn Connection.login(mut c: Connection, cookie: [u8], screen: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert cookie.len == 0u64 || cookie.len == COOKIE_SIZE
+    assert c.sequence == 0u32
+    let name_size = if cookie.len == 0u64 { 0u64 } else { COOKIE_NAME.len() }
+    let data_at = 12u64 + (name_size + 3u64) / 4u64 * 4u64
+    std.slice.fill(mut c.out.slice_mut(0u64, 64u64), 0u8)
+    c.out[0u64] = 108u8
+    c.out[2u64] = 11u8
+    c.out[6u64] = name_size.to_u8()
+    c.out[8u64] = cookie.len.to_u8()
+    for i in 0u64..name_size { c.out[12u64 + i] = COOKIE_NAME.byte(i) }
+    c.out.copy_from_slice(data_at, cookie, 0u64, cookie.len)
+    x11.Wire.send(c.out[0u64..data_at + cookie.len])?
+    c.left = 8u64
+    c.take(8u64)?
+    let status = c.in[0u64]
+    c.left = get16(c.in.view_of(), 6u64).to_u64() * 4u64
+    if status != 1u8 { fail x11.Error.Denied }
+    c.read_setup(screen)?
+    c.skip(c.left)?
+}
+
+priv fn Connection.read_setup(mut c: Connection, wanted: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    c.take(HEAD_SIZE)?
+    c.resource = get32(c.in.view_of(), 4u64)
+    let vendor = get16(c.in.view_of(), 16u64).to_u64()
+    let screens = c.in[20u64].to_u64()
+    let formats = c.in[21u64].to_u64()
+    // Pixels must be little-endian.
+    if c.in[22u64] != 0u8 { fail x11.Error.Format { depth: 0u8 } }
+    if wanted >= screens { fail x11.Error.Broken }
+    c.skip((vendor + 3u64) / 4u64 * 4u64)?
+    let depths_of_32: [bool; 256] = [false; 256]
+    for _ in 0u64..formats {
+        c.take(8u64)?
+        depths_of_32[c.in[0u64].to_u64()] = c.in[1u64] == 32u8 && c.in[2u64] == 32u8
+    }
+    for screen in 0u64..wanted + 1u64 {
+        c.take(40u64)?
+        let visual = get32(c.in.view_of(), 32u64)
+        let depth = c.in[38u64]
+        let depths = c.in[39u64].to_u64()
+        c.root = get32(c.in.view_of(), 0u64)
+        c.desktop = raster.Rect {
+            left: 0i64, top: 0i64, right: get16(c.in.view_of(), 20u64).to_i64(),
+            bottom: get16(c.in.view_of(), 22u64).to_i64(),
+        }
+        let plain = c.find_visual(visual, depths)?
+        if screen < wanted { continue }
+        if !plain || !depths_of_32[depth.to_u64()] { fail x11.Error.Format { depth: depth } }
+    }
+    if c.desktop.is_empty() || c.root == 0u32 { fail x11.Error.Broken }
+    assert c.desktop.right <= 65_535i64
+    assert c.desktop.bottom <= 65_535i64
+}
+
+/// Reads a screen's visuals and says if ours has the masks FF0000, FF00 and FF.
+priv fn Connection.find_visual(mut c: Connection, visual: u32, depths: u64) -> bool
+    needs { x11.Wire } fails { x11.Error } {
+    assert depths <= 255u64
+    let plain = false
+    for _ in 0u64..depths {
+        c.take(8u64)?
+        let visuals = get16(c.in.view_of(), 2u64)
+        for _ in 0u32..visuals {
+            c.take(24u64)?
+            if get32(c.in.view_of(), 0u64) != visual { continue }
+            plain = get32(c.in.view_of(), 8u64) == 0x00FF_0000u32
+                && get32(c.in.view_of(), 12u64) == 0x0000_FF00u32
+                && get32(c.in.view_of(), 16u64) == 0x0000_00FFu32
+        }
+    }
+    assert c.left < 1u64 << 18u64
+    plain
+}
+
+/// Starts a request of `size` bytes in the send buffer.
+priv fn Connection.start(mut c: Connection, major: u8, minor: u8, size: u64) {
+    assert size % 4u64 == 0u64
+    assert size >= 4u64 && size <= BUFFER_SIZE
+    // The previous reply must be used up, or its rest would look like the next one.
+    assert c.left == 0u64
+    std.slice.fill(mut c.out.slice_mut(0u64, size), 0u8)
+    c.out[0u64] = major
+    c.out[1u64] = minor
+    put16(mut c.out.slice_mut(0u64, size), 2u64, (size / 4u64).to_u32())
+    c.sequence = (c.sequence + 1u32) & 0xFFFFu32
+}
+
+priv fn Connection.arg32(mut c: Connection, at: u64, value: u32) {
+    assert at >= 4u64
+    assert at + 4u64 <= BUFFER_SIZE
+    put32(mut c.out.slice_mut(0u64, BUFFER_SIZE), at, value)
+}
+
+priv fn Connection.arg16(mut c: Connection, at: u64, value: i64) {
+    assert value >= -32_768i64 && value <= 65_535i64
+    assert at + 2u64 <= BUFFER_SIZE
+    put16(mut c.out.slice_mut(0u64, BUFFER_SIZE), at, (value & 0xFFFFi64).to_u32())
+}
+
+/// Waits for the reply to the last request, dropping events. More than `size_max` bytes after
+/// the head is an error, so a wrong length cannot make us read for ever.
+priv fn Connection.reply(mut c: Connection, size_max: u64) needs { x11.Wire } fails { x11.Error } {
+    assert c.left == 0u64
+    for _ in 0u64..EVENTS_MAX {
+        x11.Wire.receive(mut c.head)?
+        let kind = c.head[0u64]
+        let ours = get16(c.head, 2u64) == c.sequence
+        if kind == 0u8 {
+            // An earlier request without a reply may fail late. Only ours matters.
+            if !ours { continue }
+            fail x11.Error.Refused { code: c.head[1u64], request: c.head[10u64] }
+        }
+        // Replies and generic events say how much follows.
+        let long = kind == 1u8 || (kind & 127u8) == 35u8
+        c.left = if long { get32(c.head, 4u64).to_u64() * 4u64 } else { 0u64 }
+        if c.left > size_max { fail x11.Error.Broken }
+        if kind == 1u8 {
+            if !ours { fail x11.Error.Broken }
+            return
+        }
+        c.skip(c.left)?
+    }
+    assert c.left == 0u64
+    fail x11.Error.Broken
+}
+
+/// The major request number of an extension, or none.
+priv fn Connection.extension(mut c: Connection, name: str) -> Option<u8>
+    needs { x11.Wire } fails { x11.Error } {
+    let size = 8u64 + (name.len() + 3u64) / 4u64 * 4u64
+    assert name.len() > 0u64
+    assert size <= 64u64
+    c.start(OP_QUERY_EXTENSION, 0u8, size)
+    c.arg16(4u64, name.len().to_i64())
+    for i in 0u64..name.len() { c.out[8u64 + i] = name.byte(i) }
+    x11.Wire.send(c.out[0u64..size])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    if c.head[8u64] == 0u8 { .None } else { .Some(c.head[9u64]) }
+}
+
+/// Reads the desktop size again after a change.
+pub fn Connection.refresh(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
+    assert c.root != 0u32
+    c.start(OP_GET_GEOMETRY, 0u8, 8u64)
+    c.arg32(4u64, c.root)
+    x11.Wire.send(c.out[0u64..8u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    c.desktop.right = get16(c.head, 16u64).to_i64()
+    c.desktop.bottom = get16(c.head, 18u64).to_i64()
+    if c.desktop.is_empty() { fail x11.Error.Broken }
+    assert c.desktop.left == 0i64
+}
+
+/// Where the pointer is on the desktop.
+pub fn Connection.pointer(mut c: Connection) -> (i64, i64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert c.root != 0u32
+    c.start(OP_QUERY_POINTER, 0u8, 8u64)
+    c.arg32(4u64, c.root)
+    x11.Wire.send(c.out[0u64..8u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    assert c.left == 0u64
+    (get_place(c.head, 16u64), get_place(c.head, 18u64))
+}
+
+/// Fills `list` with the active monitors and returns how many there are. A server without
+/// RandR 1.5 has one monitor of desktop size.
+pub fn Connection.monitors(mut c: Connection, mut list: [raster.Rect]) -> u64
+    needs { x11.Wire } fails { x11.Error } {
+    assert list.len == MONITORS_MAX
+    assert c.root != 0u32
+    list[0u64] = c.desktop
+    let .Some(major) = c.extension("RANDR")? else { return 1u64 }
+    c.start(major, 0u8, 12u64)
+    c.arg32(4u64, 1u32)
+    c.arg32(8u64, 5u32)
+    x11.Wire.send(c.out[0u64..12u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    let version = get32(c.head, 8u64) * 100u32 + get32(c.head, 12u64)
+    if version < 105u32 { return 1u64 }
+    c.start(major, 42u8, 12u64)
+    c.arg32(4u64, c.root)
+    c.out[8u64] = 1u8
+    x11.Wire.send(c.out[0u64..12u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    let count = get32(c.head, 12u64).to_u64()
+    if count == 0u64 {
+        c.skip(c.left)?
+        return 1u64
+    }
+    if count > MONITORS_MAX { fail x11.Error.Broken }
+    for i in 0u64..count { list[i] = c.monitor()? }
+    c.skip(c.left)?
+    count
+}
+
+priv fn Connection.monitor(mut c: Connection) -> raster.Rect
+    needs { x11.Wire } fails { x11.Error } {
+    c.take(24u64)?
+    let outputs = get16(c.in.view_of(), 6u64).to_u64()
+    let left = get_place(c.in.view_of(), 8u64)
+    let top = get_place(c.in.view_of(), 10u64)
+    let r = raster.Rect {
+        left: left, top: top,
+        right: left + get16(c.in.view_of(), 12u64).to_i64(),
+        bottom: top + get16(c.in.view_of(), 14u64).to_i64(),
+    }.meet(c.desktop)
+    c.skip(outputs * 4u64)?
+    if r.is_empty() { fail x11.Error.Broken }
+    assert r.left >= 0i64
+    assert r.top >= 0i64
+    r
+}
+
+/// Bytes of a captured area.
+pub fn picture_size(area: raster.Rect) -> u64 {
+    assert !area.is_empty()
+    assert area.left >= 0i64
+    (area.right - area.left).to_u64() * (area.bottom - area.top).to_u64() * 4u64
+}
+
+/// The server writes `area` into `file`, which must have `picture_size` bytes. This is one
+/// request, so the picture is one moment. Without shared memory the pixels come by socket.
+pub fn Connection.capture(mut c: Connection, area: raster.Rect, file: std.os.BorrowedFd)
+    needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error, std.os.Errno } {
+    assert area.meet(c.desktop) == area
+    assert !area.is_empty()
+    if c.attach(file)? is .Some(major) {
+        c.capture_shared(major, area)?
+        return
+    }
+    c.start(OP_GET_IMAGE, FORMAT_PIXELS, 20u64)
+    c.arg32(4u64, c.root)
+    c.put_area(8u64, area)
+    c.arg32(16u64, ALL_PLANES)
+    x11.Wire.send(c.out[0u64..20u64])?
+    let size = picture_size(area)
+    c.reply(size)?
+    if c.left < size { fail x11.Error.Broken }
+    let at: u64 = 0u64
+    while at < size {
+        let step = std.num.min(size - at, BUFFER_SIZE)
+        c.take(step)?
+        let done: u64 = 0u64
+        while done < step { done += file.pwrite_non_append(c.in[done..step], at + done)? }
+        at += step
+    }
+    c.skip(c.left)?
+}
+
+priv fn Connection.put_area(mut c: Connection, at: u64, area: raster.Rect) {
+    assert at % 4u64 == 0u64
+    assert !area.is_empty()
+    c.arg16(at, area.left)
+    c.arg16(at + 2u64, area.top)
+    c.arg16(at + 4u64, area.right - area.left)
+    c.arg16(at + 6u64, area.bottom - area.top)
+}
+
+/// Shares the file with the server. Gives the extension's number, or none if it cannot share.
+priv fn Connection.attach(mut c: Connection, file: std.os.BorrowedFd) -> Option<u8>
+    needs { x11.Wire } fails { x11.Error } {
+    assert c.resource != 0u32
+    let .Some(major) = c.extension("MIT-SHM")? else { return .None }
+    c.start(major, 0u8, 4u64)
+    x11.Wire.send(c.out[0u64..4u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    // Sharing by file came with 1.2.
+    if get16(c.head, 8u64) * 100u32 + get16(c.head, 10u64) < 102u32 { return .None }
+    // A refused copy leaves its segment attached, so each try needs a new name.
+    c.segment = if c.segment == 0u32 { c.resource } else { c.segment + 1u32 }
+    assert c.segment - c.resource < 16u32
+    c.start(major, SHM_ATTACH_FILE, 12u64)
+    c.arg32(4u64, c.segment)
+    x11.Wire.send_file(c.out[0u64..12u64], file.raw_fd())?
+    assert c.left == 0u64
+    .Some(major)
+}
+
+priv fn Connection.capture_shared(mut c: Connection, major: u8, area: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    assert major >= 128u8
+    c.start(major, SHM_GET_IMAGE, 32u64)
+    c.arg32(4u64, c.root)
+    c.put_area(8u64, area)
+    c.arg32(16u64, ALL_PLANES)
+    c.out[20u64] = FORMAT_PIXELS
+    c.arg32(24u64, c.segment)
+    x11.Wire.send(c.out[0u64..32u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    let size = get32(c.head, 12u64).to_u64()
+    if size != picture_size(area) { fail x11.Error.Broken }
+    c.start(major, SHM_DETACH, 8u64)
+    c.arg32(4u64, c.segment)
+    x11.Wire.send(c.out[0u64..8u64])?
+    assert c.left == 0u64
+}

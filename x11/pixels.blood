@@ -1,0 +1,26 @@
+/// Pixel order.
+namespace x11
+
+/// Turns the server's blue, green, red, unused into red, green, blue, opaque, in place.
+pub fn to_rgba(mut row: [u8]) {
+    let size = row.len
+    assert size % 4u64 == 0u64
+    assert size > 0u64
+    let opaque = std.simd.u32x8.splat(0xFF00_0000u32)
+    let green = std.simd.u32x8.splat(0x0000_FF00u32)
+    let low = std.simd.u32x8.splat(0x0000_00FFu32)
+    let at: u64 = 0u64
+    while at + 32u64 <= size {
+        let v = std.simd.u32x8.load(row, at)
+        let out = ((v >> 16u32) & low) | (v & green) | ((v & low) << 16u32) | opaque
+        std.simd.u32x8.store(out, mut row, at)
+        at += 32u64
+    }
+    while at < size {
+        let blue = row[at]
+        row[at] = row[at + 2u64]
+        row[at + 2u64] = blue
+        row[at + 3u64] = 255u8
+        at += 4u64
+    }
+}

@@ -1,0 +1,87 @@
+/// Which server to talk to, and the cookie that proves we may.
+namespace x11
+
+pub const COOKIE_SIZE: u64 = 16u64
+const COOKIE_NAME: str = "MIT-MAGIC-COOKIE-1"
+const FAMILY_LOCAL: u64 = 256u64
+const FAMILY_WILD: u64 = 65_535u64
+/// Longest display number accepted, which also bounds the socket path.
+const DIGITS_MAX: u64 = 5u64
+
+/// A local display such as `:0` or `:1.0`.
+@derive(Copy)
+pub struct Address { pub display: u64, pub screen: u64 }
+
+/// Reads `DISPLAY`. Remote displays give nothing: they cannot share memory with us.
+pub fn parse_display(text: str) -> Option<Address> {
+    let at: u64 = 0u64
+    if text.starts_with("unix:") { at = 4u64 }
+    if at >= text.len() || text.byte(at) != 58u8 { return .None }
+    let numbers: [u64; 2] = [0u64; 2]
+    let digits: u64 = 0u64
+    let part: u64 = 0u64
+    for i in at + 1u64..text.len() {
+        let c = text.byte(i)
+        if c == 46u8 && part == 0u64 && digits > 0u64 {
+            part = 1u64
+            digits = 0u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 || digits == DIGITS_MAX { return .None }
+        numbers[part] = numbers[part] * 10u64 + (c - 48u8).to_u64()
+        digits += 1u64
+    }
+    if digits == 0u64 { return .None }
+    assert numbers[0u64] < 100_000u64
+    assert numbers[1u64] < 100_000u64
+    .Some(Address { display: numbers[0u64], screen: numbers[1u64] })
+}
+
+/// One field of an authority entry: two bytes of length, then the bytes.
+priv struct Field { from: u64, to: u64 }
+
+priv fn next_field(data: [u8], mut at: u64) -> Option<Field> {
+    assert at <= data.len
+    if data.len - at < 2u64 { return .None }
+    let size = data[at].to_u64() * 256u64 + data[at + 1u64].to_u64()
+    if data.len - at - 2u64 < size { return .None }
+    let field = Field { from: at + 2u64, to: at + 2u64 + size }
+    at = field.to
+    assert at <= data.len
+    .Some(field)
+}
+
+priv fn is_number(data: [u8], value: u64) -> bool {
+    assert data.len <= 65_535u64
+    if data.len == 0u64 || data.len > DIGITS_MAX { return false }
+    let sum: u64 = 0u64
+    for i in 0u64..data.len {
+        if data[i] < 48u8 || data[i] > 57u8 { return false }
+        sum = sum * 10u64 + (data[i] - 48u8).to_u64()
+    }
+    assert sum < 100_000u64
+    sum == value
+}
+
+/// Finds our cookie in an `.Xauthority` file and returns where it starts.
+/// The file is big-endian: family (2), then address, display, name and data as fields.
+pub fn find_cookie(data: [u8], display: u64, host: [u8]) -> Option<u64> {
+    assert data.len < 1u64 << 32u64
+    assert display < 100_000u64
+    let at: u64 = 0u64
+    while data.len - at >= 2u64 {
+        let family = data[at].to_u64() * 256u64 + data[at + 1u64].to_u64()
+        at += 2u64
+        let .Some(address) = next_field(data, mut at) else { return .None }
+        let .Some(number) = next_field(data, mut at) else { return .None }
+        let .Some(name) = next_field(data, mut at) else { return .None }
+        let .Some(cookie) = next_field(data, mut at) else { return .None }
+        let ours = family == FAMILY_WILD || (family == FAMILY_LOCAL
+            && std.bytes.eq(data[address.from..address.to], host))
+        let any_display = number.from == number.to
+        if ours && (any_display || is_number(data[number.from..number.to], display))
+            && std.bytes.eq(data[name.from..name.to], COOKIE_NAME)
+            && cookie.to - cookie.from == COOKIE_SIZE { return .Some(cookie.from) }
+    }
+    .None
+}

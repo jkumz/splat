@@ -1,0 +1,11 @@
+/// Takes screenshots of an X11 desktop from the command line.
+Package {
+    name: "shot"
+    entry: "shot.main"
+    deps: [
+        Dep { name: "png", caps: [] },
+        Dep { name: "raster", caps: [] },
+        Dep { name: "x11", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

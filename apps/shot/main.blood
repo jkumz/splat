@@ -1,0 +1,270 @@
+namespace shot
+
+const EXIT_FAILED: u8 = 1u8
+const EXIT_USAGE: u8 = 2u8
+/// The area is not on the screen any more.
+const BAD_MATCH: u8 = 8u8
+const AUTHORITY_SIZE_MAX: u64 = 1u64 << 20u64
+
+/// What goes wrong outside the packages.
+priv enum Failure { NoDisplay, NoServer, Monitor { count: u64 }, Outside }
+
+priv struct Plan { area: raster.Rect, monitors: [raster.Rect; 16], count: u64 }
+
+/// Logs in with the user's cookie, if there is one.
+priv fn login(mut c: x11.Connection, address: x11.Address)
+    needs { x11.Wire, std.sys.Env, std.sys.Fs } fails { x11.Error } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("XAUTHORITY") ?? "${home}/.Xauthority"
+    let host = std.sys.Env.hostname() catch { _ => "" }
+    let none: [u8; 0] = []
+    let data = std.sys.Fs.read_regular_bounded(path, AUTHORITY_SIZE_MAX) catch {
+        _ => {
+            c.login(none, address.screen)?
+            return
+        }
+    }
+    assert data.len() <= AUTHORITY_SIZE_MAX
+    match x11.find_cookie(data.view_of(), address.display, std.bytes.of_str(host).view_of()) {
+        .Some(at) => c.login(data.view_of()[at..at + x11.COOKIE_SIZE], address.screen)?,
+        .None => c.login(none, address.screen)?,
+    }
+    assert !c.desktop.is_empty()
+}
+
+/// Chooses the area to copy from what the monitors look like now.
+priv fn choose(mut c: x11.Connection, o: Options) -> Plan
+    needs { x11.Wire } fails { x11.Error, Failure } {
+    let empty = raster.Rect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let plan = Plan { area: empty, monitors: [empty; 16], count: 0u64 }
+    plan.count = c.monitors(mut plan.monitors)?
+    assert plan.count > 0u64
+    assert plan.count <= x11.MONITORS_MAX
+    if o.whole {
+        for i in 0u64..plan.count { plan.area = plan.area.join(plan.monitors[i]) }
+    } else if o.monitor is .Some(index) {
+        if index >= plan.count { fail Failure.Monitor { count: plan.count } }
+        plan.area = plan.monitors[index]
+    } else {
+        let (x, y) = c.pointer()?
+        plan.area = plan.monitors[0u64]
+        for i in 0u64..plan.count {
+            let r = plan.monitors[i]
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom { plan.area = r }
+        }
+    }
+    if o.crop is .Some(r) {
+        let left = plan.area.left + r.left
+        let top = plan.area.top + r.top
+        plan.area = plan.area.meet(raster.Rect {
+            left: left, top: top, right: left + r.width, bottom: top + r.height,
+        })
+        if plan.area.is_empty() { fail Failure.Outside }
+    }
+    plan
+}
+
+/// Reads one row, and blacks out what no monitor shows.
+priv fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut to: [u8])
+    needs { std.os.Libc } fails { std.os.Errno } {
+    assert from.len == to.len
+    let size = from.len
+    let at = (y - plan.area.top).to_u64() * size
+    let done: u64 = 0u64
+    while done < size {
+        let step = file.pread(mut from[done..size], at + done)?
+        if step == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+        done += step
+    }
+    x11.to_rgba(mut from)
+    for i in 0u64..size { to[i] = if i % 4u64 == 3u64 { 255u8 } else { 0u8 } }
+    for i in 0u64..plan.count {
+        let r = plan.monitors[i].meet(plan.area)
+        if r.is_empty() || y < r.top || y >= r.bottom { continue }
+        let left = (r.left - plan.area.left).to_u64() * 4u64
+        let right = (r.right - plan.area.left).to_u64() * 4u64
+        let copied = std.slice.copy_bytes(mut to[left..right], from[left..right])
+        assert copied == right - left
+    }
+}
+
+priv fn encode(plan: Plan, picture: std.os.BorrowedFd, mut encoder: png.Encoder,
+    mut from: Vec<u8>, mut to: Vec<u8>)
+    needs { png.Sink, std.os.Libc } fails { png.Error, std.os.Errno } {
+    let width = (plan.area.right - plan.area.left).to_u64()
+    let size = width * 4u64
+    assert width > 0u64
+    assert size <= from.len()
+    encoder.begin(width, (plan.area.bottom - plan.area.top).to_u64(), png.Colour.Rgb)?
+    for y in plan.area.top..plan.area.bottom {
+        read_row(picture, plan, y, mut from.slice_mut(0u64, size), mut to.slice_mut(0u64, size))?
+        encoder.row(to[0u64..size])?
+    }
+    encoder.finish()?
+}
+
+/// Copies the area into a new memory file, which is closed again on failure.
+priv fn grab(mut c: x11.Connection, area: raster.Rect) -> std.os.Fd
+    needs { x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys }
+    fails { x11.Error, std.os.Errno } {
+    assert !area.is_empty()
+    let picture = x11.memory_file(x11.picture_size(area))?
+    errdefer { try { std.os.close(move picture)? } catch { _ => () } }
+    c.capture(area, picture.borrow())?
+    assert picture.borrow().raw_fd() >= 0i32
+    picture
+}
+
+/// If the monitors change between looking and copying, looks again and retries once.
+priv fn take(mut c: x11.Connection, o: Options) -> (Plan, std.os.Fd)
+    needs { x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys }
+    fails { Failure, x11.Error, std.os.Errno } {
+    assert !c.desktop.is_empty()
+    let plan = choose(mut c, o)?
+    assert !plan.area.is_empty()
+    let first = grab(mut c, plan.area) catch {
+        x11.Error.Refused { code, request } => {
+            if code != BAD_MATCH { fail x11.Error.Refused { code: code, request: request } }
+            c.refresh()?
+            let again = choose(mut c, o)?
+            return (again, grab(mut c, again.area)?)
+        }
+        _ => ?
+    }
+    (plan, move first)
+}
+
+priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
+    needs { std.os.Libc, std.os.FdAtSys } fails { png.Error, std.os.Errno } {
+    let width = (plan.area.right - plan.area.left).to_u64()
+    assert width > 0u64
+    assert target >= 0i32
+    let encoder = png.Encoder.new(width)
+    let from = std.Vec.filled<u8>(width * 4u64, 0u8)
+    let to = std.Vec.filled<u8>(width * 4u64, 0u8)
+    provide { png.Sink.File(target) } {
+        encode(plan, picture, mut encoder, mut from, mut to)?
+    }
+}
+
+/// Makes the file, fills it, and removes it again if that fails.
+priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
+    fails { png.Error, TargetError, std.os.Errno, std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let now = std.time.local(std.sys.Clock.wall())?
+    let target = create(o.path, home, now)?
+    let path = target.path.clone()
+    assert path.ends_with(".png")
+    let failed = false
+    try { write_picture(plan, picture, target.file.borrow().raw_fd())? } catch {
+        _ => { failed = true }
+    }
+    // Some disks only report a failed write when the file is closed.
+    try { std.os.close(move target.file)? } catch { _ => { failed = true } }
+    if failed {
+        try { std.os.unlink_bytes(path)? } catch { _ => () }
+        fail png.Error.Sink
+    }
+    assert !failed
+    path
+}
+
+/// Everything that needs the server. The connection ends here, so the server can drop its side
+/// while the picture is compressed.
+priv fn look(o: Options) -> (Plan, std.os.Fd)
+    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs }
+    fails { Failure, x11.Error, std.os.Errno } {
+    let .Some(address) = x11.parse_display(std.sys.Env.var("DISPLAY") ?? "") else {
+        fail Failure.NoDisplay
+    }
+    assert address.display < 100_000u64
+    let socket = std.os.unix_connect("/tmp/.X11-unix/X${address.display}") catch {
+        _ => fail Failure.NoServer
+    }
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    x11.limit_wait(socket.borrow().raw_fd())?
+    let c = x11.Connection.new()
+    provide { x11.Wire.Socket(socket.borrow().raw_fd()) } {
+        login(mut c, address)?
+        assert !c.desktop.is_empty()
+        take(mut c, o)?
+    }
+}
+
+priv fn shoot(o: Options) -> str
+    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock }
+    fails { Failure, TargetError, png.Error, x11.Error, std.os.Errno, std.sys.IoError } {
+    assert o.delay_ms <= 3_600_000u64
+    if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
+    let (plan, picture) = look(o)?
+    defer { try { std.os.close(move picture)? } catch { _ => () } }
+    assert !plan.area.is_empty()
+    if o.raw {
+        write_picture(plan, picture.borrow(), 1i32)?
+        return ""
+    }
+    save(plan, picture.borrow(), o)?
+}
+
+/// Takes the picture and explains any failure in the user's words. Returns the exit status.
+priv fn run(o: Options) -> u8
+    needs { std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Stdio } {
+    assert !o.help
+    assert !o.raw || o.path.len() == 0u64
+    let path = shoot(o) catch {
+        Failure.NoDisplay => return stop("DISPLAY is not set to a local X11 display such as :0"),
+        Failure.NoServer => return stop("no X11 server answers on this DISPLAY"),
+        Failure.Monitor { count } =>
+            return stop("no such monitor, there are ${count}, counted from 0"),
+        Failure.Outside => return stop("the region lies outside the picture"),
+        x11.Error.Denied => return stop("the X11 server refused the login, check XAUTHORITY"),
+        x11.Error.Silent => return stop("the X11 server does not answer"),
+        x11.Error.Broken => return stop("the connection to the X11 server broke"),
+        x11.Error.Refused { code, request } =>
+            return stop("the X11 server refused request ${request} with error ${code}"),
+        x11.Error.Format { depth } =>
+            return stop("this screen format is not supported, depth ${depth}"),
+        TargetError.Suffix => return stop("only PNG is written, so the path must end in .png"),
+        TargetError.Open(code) =>
+            return stop("cannot create the file: ${std.os.Errno { code: code }}"),
+        TargetError.Taken => return stop("too many files with this name exist"),
+        png.Error.Sink | png.Error.Shape => return stop("the picture could not be written"),
+        std.os.Errno { code } => return stop("system error: ${std.os.Errno { code: code }}"),
+        std.sys.IoError { .. } => return stop("the local time is not known"),
+    }
+    if path.len() == 0u64 { return 0u8 }
+    say(path)
+}
+
+/// Prints one line. If nobody can read it, the exit status says so.
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    assert text.len() > 0u64
+    assert text.len() < 65_536u64
+    std.sys.Stdio.write_out("${text}\n") catch { _ => return stop("standard output is closed") }
+    0u8
+}
+
+priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
+    assert text.len() > 0u64
+    assert EXIT_FAILED != 0u8
+    std.sys.Stdio.eprintln("shot: ${text}")
+    EXIT_FAILED
+}
+
+pub fn main() -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let o = parse(std.os.args()) catch {
+        Usage.Bad(text) => {
+            let _ = stop("${text} (see shot --help)")
+            return EXIT_USAGE
+        }
+    }
+    if o.help { return say(HELP) }
+    if o.raw && std.sys.Stdio.is_tty(1i32) {
+        let _ = stop("refusing to write a PNG to a terminal, redirect it or use -p")
+        return EXIT_USAGE
+    }
+    provide { std.os.FdAtSys, x11.Kernel } { run(o) }
+}
