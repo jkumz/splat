@@ -104,6 +104,15 @@ def alone(seed):
     return play(f"s{seed}", session(rng, monitors, False), monitors, picture)[0].split()[0]
 
 
+def bare():
+    """A large selection without a drawing takes memory for its border and buttons, not for a copy."""
+    picture = np.random.default_rng(1).integers(0, 256, (900, 1400, 3), np.uint8)
+    lines = ["m 100 100", "p 1 100 100", "m 200 200", "m 1300 700", "r 1 1300 700", "w 4000", "c", "k 257 0"]
+    said = play("bare", lines, [(0, 0, 1400, 900)], picture)[0].split()
+    assert said[0] == "accept" and said[1] == "1201x601+100+100", said
+    assert int(said[-1].removeprefix("kept=")) < 1201 * 601 // 8, said
+
+
 def on_server(x, seed):
     """The same session through a real server gives the same picture."""
     from PIL import Image
@@ -151,6 +160,7 @@ if SHOT:
         on_server(client, number)
     print("ok", SEEDS, "sessions like on X11")
 else:
+    bare()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         ends = list(pool.map(alone, range(1, SEEDS + 1)))
     print("ok", SEEDS, "sessions,", {e: ends.count(e) for e in sorted(set(ends))})

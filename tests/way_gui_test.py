@@ -107,21 +107,48 @@ with sway([one]):
     assert size(lambda: slide(1, -29, 5, -14)) == plain, "a finger that turns back"
 print("ok wheel and touch pad")
 
-def check_changes(x, scale, seed):
+def drawn_kib(p):
+    """The memory of the file with our squares."""
+    folder = f"/proc/{p.pid}/fd"
+    size, = [os.stat(f"{folder}/{n}").st_blocks // 2 for n in os.listdir(folder)
+             if "memfd:drawing" in os.readlink(f"{folder}/{n}")]
+    return size
+
+def check_place(plain, seen, region, corner):
+    """The border lies on the selection's edge, it is light inside and dark outside. `corner` is the monitor's."""
+    wide, high, left, top = map(int, region.replace("x", "+").split("+"))
+    left, top = left + corner[0], top + corner[1]
+    right, bottom = left + wide - 1, top + high - 1
+    for edge in (seen[top, left:right + 1], seen[bottom, left:right + 1], seen[top:bottom + 1, left],
+                 seen[top:bottom + 1, right]):
+        # The rest is under the handles and buttons.
+        assert (edge == (0x74, 0, 0x96)).all(axis=1).mean() > 0.6, (region, "no border here")
+    inside = (slice(top + 1, bottom), slice(left + 1, right))
+    assert (seen[inside] == plain[inside]).all(axis=2).mean() > 0.6, (region, "not light")
+    row = plain[top - 1, left:right + 1].astype(int) * 65 >> 8
+    assert (abs(seen[top - 1, left:right + 1] - row) <= 1).all(axis=1).mean() > 0.6, (region, "not dark")
+
+def check_changes(x, scale, seed, begin=(300, 200), end_at=(620, 420), rest=(5, 5)):
     """After many small changes the screen is what a new selector shows for the same selection."""
     dice = random.Random(seed)
+    plain = screen(x)
     p = start(x, "-g")
     # Another place than on a border, so that all selections have the same pointer.
-    x.drag((300, 200), (310, 210), (620, 420))
+    x.drag(begin, (begin[0] + 10, begin[1] + 10), end_at)
+    x.sync()
+    time.sleep(0.5)
+    first = drawn_kib(p)
     for _ in range(30):
         x.key(dice.choice([RIGHT, 0xFF51, 0xFF52, 0xFF54]), *(["shift"] if dice.random() < 0.5 else []))
         if dice.random() < 0.3: time.sleep(0.03)
-    x.move(5, 5)
+    x.move(*rest)
     x.sync()
     time.sleep(0.5)
     seen = screen(x)
+    assert drawn_kib(p) <= first * 1.5 + 256, (scale, seed, first, drawn_kib(p), "KiB, memory of old squares")
     x.key(ENTER)
     region = end(p, 0)
+    if scale == "large": check_place(plain, seen, region, (0, 0) if rest[0] < 1280 else (1280, 0))
     p = start(x, "-g", "--region", region)
     x.sync()
     time.sleep(0.3)
@@ -135,6 +162,35 @@ for scale in ("1", "1.1", "1.25", "1.5", "1.7"):
         x = Client()
         for seed in range(4): check_changes(x, scale, seed)
 print("ok small changes")
+
+with sway([one]):
+    x = Client()
+    p = start(x, "-g")
+    x.drag((300, 200), (310, 210), (620, 420))
+    x.sync()
+    time.sleep(0.5)
+    size = drawn_kib(p)
+    assert size < 700, (size, "KiB: the squares are larger than they need to be")
+    # Many more pictures than there are places for squares, so places must be used again.
+    x.move(620, 420)
+    x.press()
+    for i in range(150):
+        x.move(620 + i % 2 * 300, 420 + i % 3 * 100)
+        x.sync()
+        time.sleep(0.02)
+    x.release()
+    x.key(ENTER)
+    end(p, 0)
+print("ok long use")
+
+# More than 2,048 squares of 64 pixels, so they must be larger, and borders long enough to fill what we
+# send at once several times. The second monitor's squares come after those of the first.
+large = [one, "output HEADLESS-2 mode 5120x2880 position 1280 0 scale 1"]
+with sway(large, 2):
+    x = Client()
+    check_changes(x, "large", 1, (1400, 100), (6200, 2700), (1285, 5))
+    check_changes(x, "large", 2)
+print("ok a very large monitor")
 
 two = [one, "output HEADLESS-2 mode 800x600 position 1280 100 scale 1"]
 with sway(two, 2):

@@ -164,6 +164,14 @@ priv fn Front.is_sparse_wrong(f: Front) -> bool needs { core.Original } {
     false
 }
 
+/// The pixels that the window holds beside the picture.
+priv fn Front.kept(f: Front) -> u64 {
+    let count: u64 = 0u64
+    for one in f.cells.view_of() { if one { count += 1u64 } }
+    assert count <= f.width * f.height
+    count
+}
+
 priv fn Front.is_on_monitor(f: Front, p: overlay.Place) -> bool {
     for m in f.monitors.view_of() { if overlay.contains(m, p) { return true } }
     false
@@ -268,7 +276,7 @@ priv fn run(mut f: Front, text: [u8], from: u64, path: str)
         std.os.write_raw_all(out.borrow().raw_fd(), row.view_of())?
     }
     std.sys.Stdio.eprintln(
-        "${name_of(verdict)} ${f.inner.geometry()} ${shown} parts=${f.parts}",
+        "${name_of(verdict)} ${f.inner.geometry()} ${shown} parts=${f.parts} kept=${f.kept()}",
     )
 }
 
