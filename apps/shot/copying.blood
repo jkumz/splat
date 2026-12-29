@@ -80,7 +80,7 @@ pub fn copy_picture(plan: Plan, picture: std.os.BorrowedFd) -> bool
     good && finish_copy(writer, fd, key.view_of())
 }
 
-priv fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip.Writer>>)
+pub fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip.Writer>>)
     needs { std.os.Libc, std.sys.Env, std.sys.Random, host.Sys } fails { std.os.Errno } {
     let key = std.sys.Random.bytes(store.KEY_SIZE)?
     assert key.len() == store.KEY_SIZE
@@ -90,7 +90,7 @@ priv fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip
     (move file, key, move writer)
 }
 
-priv fn finish_copy(
+pub fn finish_copy(
     writer: view std.sync.Shared<std.sync.Mutex<clip.Writer>>, file: i32, key: [u8],
 ) -> bool
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, host.Sys, host.Spawn,

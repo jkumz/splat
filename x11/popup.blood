@@ -1,0 +1,72 @@
+/// A small window of ours that no window manager touches, and that gets all input while it is
+/// open: a menu.
+namespace x11
+
+const NAME_POPUP: u32 = 40u32
+/// Exposure, and being covered.
+const EVENTS_POPUP: u32 = 0x1_8000u32
+/// Presses, releases and motion.
+const EVENTS_HELD: i64 = 0x4Ci64
+
+pub fn Connection.popup_name(c: Connection) -> u32 {
+    assert c.resource != 0u32
+    assert NAME_POPUP < NAME_OWN
+    c.resource + NAME_POPUP
+}
+
+/// Makes the window. It appears with `map_pane` and goes with `destroy_pane`.
+pub fn Connection.make_popup(mut c: Connection, area: raster.Rect)
+    needs { x11.Wire } fails { x11.Error } {
+    assert !area.is_empty()
+    assert c.root != 0u32
+    c.start(OP_CREATE_WINDOW, 0u8, 40u64)
+    c.arg32(4u64, c.popup_name())
+    c.arg32(8u64, c.root)
+    c.put_area(12u64, area)
+    c.arg16(22u64, 1i64)
+    // Not for the window manager, and which events.
+    c.arg32(28u64, 0x0A00u32)
+    c.arg32(32u64, 1u32)
+    c.arg32(36u64, EVENTS_POPUP)
+    x11.Wire.send(c.out[0u64..40u64])?
+}
+
+/// Sends the pointer and the keyboard to the popup, which must be on the screen already. Says
+/// for each if that worked. `time` is that of the click that opens it.
+///
+/// Neither leaves anything to our other windows, or keys would go to the one with the focus.
+pub fn Connection.hold_input(mut c: Connection, time: u32) -> (bool, bool)
+    needs { x11.Wire } fails { x11.Error } {
+    let window = c.popup_name()
+    assert window != 0u32
+    c.start(OP_GRAB_POINTER, 0u8, 24u64)
+    c.arg32(4u64, window)
+    c.arg16(8u64, EVENTS_HELD)
+    c.out[10u64] = 1u8
+    c.out[11u64] = 1u8
+    c.arg32(20u64, time)
+    x11.Wire.send(c.out[0u64..24u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    let pointer = c.head[1u64] == 0u8
+    c.start(OP_GRAB_KEYBOARD, 0u8, 16u64)
+    c.arg32(4u64, window)
+    c.arg32(8u64, time)
+    c.out[12u64] = 1u8
+    c.out[13u64] = 1u8
+    x11.Wire.send(c.out[0u64..16u64])?
+    c.reply(ANSWER_SIZE_MAX)?
+    c.skip(c.left)?
+    assert c.left == 0u64
+    (pointer, c.head[1u64] == 0u8)
+}
+
+/// Gives the pointer and the keyboard back.
+pub fn Connection.free_input(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
+    assert OP_UNGRAB_POINTER != OP_UNGRAB_KEYBOARD
+    for major in [OP_UNGRAB_POINTER, OP_UNGRAB_KEYBOARD] {
+        c.start(major, 0u8, 8u64)
+        x11.Wire.send(c.out[0u64..8u64])?
+    }
+    assert c.left == 0u64
+}

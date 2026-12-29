@@ -224,7 +224,7 @@ pub fn read_pin(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Option<
     .Some(PinNote { left: left, top: top, size: size })
 }
 
-priv fn wipe_key(mut m: host.Mail) {
+pub fn wipe_key(mut m: host.Mail) {
     let key = m.bytes.slice_mut(24u64, PIN_PACKET)
     assert key.len == store.KEY_SIZE
     std.mem.volatile_zero(mut key)

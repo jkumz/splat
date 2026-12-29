@@ -72,7 +72,7 @@ priv fn Pins.describe(mut p: Pins, window: u32, frame: raster.Rect)
     p.set_words(window, pid, x11.ATOM_CARDINAL, [host.own_pid()])?
 }
 
-priv fn Pins.set_words(mut p: Pins, window: u32, name: u32, kind: u32, words: [u32])
+pub fn Pins.set_words(mut p: Pins, window: u32, name: u32, kind: u32, words: [u32])
     needs { x11.Wire } fails { x11.Error } {
     let bytes: [u8; 32] = [0u8; 32]
     assert words.len > 0u64
@@ -95,15 +95,16 @@ pub fn Pins.set_input_hint(mut p: Pins, window: u32, may: bool)
 }
 
 /// Opacity in tenths. Without a compositor it has no effect.
-priv fn Pins.set_opacity(mut p: Pins, window: u32, tenths: u32)
+pub fn Pins.set_opacity(mut p: Pins, i: u64, tenths: u32)
     needs { x11.Wire } fails { x11.Error } {
     assert tenths >= 1u32
     assert tenths <= 10u32
     let share = if tenths == 10u32 { OPAQUE } else { OPAQUE / 10u32 * tenths }
-    p.set_words(window, p.names.opacity, x11.ATOM_CARDINAL, [share])?
+    p.pins[i].tenths = tenths
+    p.set_words(p.pins[i].window, p.names.opacity, x11.ATOM_CARDINAL, [share])?
 }
 
-priv fn Pins.find(p: Pins, window: u32) -> Option<u64> {
+pub fn Pins.find(p: Pins, window: u32) -> Option<u64> {
     if window == 0u32 { return .None }
     for i in 0u64..PINS_MAX { if p.pins[i].window == window { return .Some(i) } }
     assert p.pins.len() == PINS_MAX
@@ -112,7 +113,7 @@ priv fn Pins.find(p: Pins, window: u32) -> Option<u64> {
 
 /// Handles all events that wait. What they lead to is done afterwards, once for all of them.
 pub fn Pins.hear_display(mut p: Pins)
-    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
     for _ in 0u64..4_096u64 {
         if !p.link.read_event(0u64)? { break }
         if (p.link.head[0u64] & 127u8) == 0u8 { continue }
@@ -126,8 +127,9 @@ pub fn Pins.hear_display(mut p: Pins)
 }
 
 priv fn Pins.handle(mut p: Pins, event: x11.PaneEvent)
-    needs { x11.Wire, std.os.Libc } fails { x11.Error } {
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
     let now = now_ms()
+    if p.hear_menu(event, now)? { return }
     match event {
         .Press { window, button, x, y, time } => if p.find(window) is .Some(i) {
             p.press(i, button, x, y, time)?
@@ -164,7 +166,7 @@ priv fn Pins.handle(mut p: Pins, event: x11.PaneEvent)
             }
         }
         .Keyboard => { p.reload_keys = true }
-        .Other => {}
+        .Covered { .. } | .Other => {}
     }
     assert p.link.left == 0u64
 }
@@ -182,6 +184,10 @@ priv fn Pins.press(mut p: Pins, i: u64, button: u8, x: i64, y: i64, time: u32)
     }
     if button > 3u8 { return }
     p.link.focus_on(p.pins[i].window, time)?
+    if button == 3u8 {
+        p.pins[i].dragged = false
+        p.open_menu(i, x, y, time)?
+    }
     if button != 1u8 { return }
     p.find_place(i)?
     p.pins[i].stop_settling()
@@ -225,9 +231,14 @@ priv fn Pins.resized(mut p: Pins, i: u64, size: pin.Size, now: u64) {
 priv fn Pins.set_inside(mut p: Pins, i: u64, yes: bool)
     needs { x11.Wire } fails { x11.Error } {
     p.pins[i].inside = yes
+    p.show_line(i)?
+    assert p.pins[i].inside == yes
+}
+
+pub fn Pins.show_line(mut p: Pins, i: u64) needs { x11.Wire } fails { x11.Error } {
     let one = p.pins[i]
-    assert one.inside == yes
     assert one.window != 0u32
+    assert one.given.width > 0u64
     // While it is painted anyway the line comes with it.
     if one.damage.is_empty() { p.paint_line(one, one.whole())? }
 }
@@ -242,14 +253,18 @@ pub fn Pins.turn_picture(mut p: Pins, i: u64, quarters: u64)
     assert p.pins[i].look.turns < 4u64
 }
 
+/// Asks for the keyboard's layout if it changed since.
+pub fn Pins.load_keys(mut p: Pins) needs { x11.Wire } fails { x11.Error } {
+    if !p.reload_keys { return }
+    p.reload_keys = false
+    p.keys.load(mut p.link, p.keys_major)?
+    assert !p.reload_keys
+}
+
 priv fn Pins.key(mut p: Pins, i: u64, code: u8, state: u32)
     needs { x11.Wire, std.os.Libc } fails { x11.Error } {
-    if p.reload_keys {
-        p.reload_keys = false
-        p.keys.load(mut p.link, p.keys_major)?
-    }
-    let window = p.pins[i].window
-    assert window != 0u32
+    p.load_keys()?
+    assert p.pins[i].window != 0u32
     let symbol = p.keys.symbol(code, state)
     let control = (state & 4u32) != 0u32
     // Shortcuts are found by the letter of the first layout, whatever is active.
@@ -267,5 +282,5 @@ priv fn Pins.key(mut p: Pins, i: u64, code: u8, state: u32)
     let digit = if symbol >= 0x30u32 && symbol <= 0x39u32 { symbol - 0x30u32 }
         else if symbol >= 0xFFB0u32 && symbol <= 0xFFB9u32 { symbol - 0xFFB0u32 }
         else { return }
-    p.set_opacity(window, if digit == 0u32 { 10u32 } else { digit })?
+    p.set_opacity(i, if digit == 0u32 { 10u32 } else { digit })?
 }

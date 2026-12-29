@@ -27,6 +27,7 @@ pub shareable extern service Sys {
         = "fallocate";
     fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
     fn getpid() -> i32 = "getpid";
+    fn dup3(from: i32, to: i32, flags: i32) -> i32 fails { std.os.Errno } = "dup3";
     fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
     fn accept4(fd: i32, address: u64, size: u64, flags: i32) -> i32 fails { std.os.Errno }
@@ -164,6 +165,14 @@ pub fn stop_listening(fd: i32) needs { host.Sys } {
     assert fd >= 0i32
     assert fd < 1_048_576i32
     let _ = host.Sys.shutdown(fd, 0i32) catch { _ => 0i32 }
+}
+
+/// Makes the number `to` stand for what `from` stands for. What it stood for before is closed.
+pub fn replace(from: i32, to: i32) needs { host.Sys } fails { std.os.Errno } {
+    assert from >= 0i32 && to > 2i32
+    assert from != to
+    let now = host.Sys.dup3(from, to, CLOSE_ON_EXEC)?
+    assert now == to
 }
 
 /// The number of this process.

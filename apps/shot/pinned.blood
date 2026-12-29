@@ -23,6 +23,9 @@ pub struct Anchor { pub at: i64, pub edge: i64, pub share: i64 }
 
 const SHARES: i64 = 65_536i64
 
+@derive(Copy, Eq)
+pub enum News { None, Done, Failed }
+
 @derive(Copy)
 pub struct Pin {
     /// 0 when this place is free.
@@ -58,6 +61,10 @@ pub struct Pin {
     pub hold_x: i64
     pub hold_y: i64
     pub moved: bool
+    pub tenths: u32
+    /// How copying or saving went, which the line shows until then.
+    pub news: News
+    pub news_until: u64
     pub inside: bool
 }
 
@@ -75,6 +82,7 @@ pub fn Pin.none() -> Pin {
         focus_at: NEVER, paint_at: 0u64, wheel: 0i64, wheel_x: 0i64, wheel_y: 0i64,
         anchor: [Anchor { at: -100_000i64, edge: 0i64, share: 0i64 }; 2],
         dragged: false, hold_x: 0i64, hold_y: 0i64, moved: false, inside: false,
+        tenths: 10u32, news: News.None, news_until: NEVER,
     }
 }
 
@@ -191,9 +199,19 @@ priv fn Anchor.keep(mut a: Anchor, at: i64, edge: i64, old: u64, new: u64) -> i6
 pub fn Pin.deadline(p: Pin) -> u64 {
     if p.window == 0u32 { return NEVER }
     assert p.settle_at <= p.settle_end
-    let next = std.num.min(p.settle_at, p.focus_at)
+    let next = std.num.min(std.num.min(p.settle_at, p.focus_at), p.news_until)
     if p.wheel != 0i64 || !p.damage.is_empty() { next = std.num.min(next, p.paint_at) }
     next
+}
+
+pub fn Pin.line_colour(p: Pin) -> u32 {
+    assert p.window != 0u32
+    assert p.news == News.None || p.news_until != NEVER
+    match p.news {
+        .Done => PIN_LINE_DONE,
+        .Failed => PIN_LINE_FAILED,
+        .None => if p.inside { PIN_LINE_INSIDE } else { PIN_LINE },
+    }
 }
 
 /// Something changed that the window manager may still be working on.

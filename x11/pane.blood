@@ -36,6 +36,8 @@ pub enum PaneEvent {
     Inside { window: u32, yes: bool }
     /// A message in the first data word of WM_PROTOCOLS.
     Asked { window: u32, protocol: u32 }
+    /// Something covers it completely.
+    Covered { window: u32 }
     /// The keyboard layout changed.
     Keyboard
     Other
@@ -236,6 +238,8 @@ pub fn Connection.pane_event(c: Connection, protocols: u32) -> PaneEvent {
                 bottom: top + get16(head, 14u64).to_i64(),
             } }
         }
+        15u8 => if head[8u64] == 2u8 { PaneEvent.Covered { window: get32(head, 4u64) } }
+            else { PaneEvent.Other },
         17u8 => PaneEvent.Gone { window: get32(head, 8u64) },
         19u8 => PaneEvent.Mapped { window: get32(head, 8u64) },
         22u8 => PaneEvent.Resized {

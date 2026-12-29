@@ -1,0 +1,283 @@
+/// Copying and saving a pinned picture. A short-lived copy of this program (`shot pack`) makes
+/// the PNG, so that its memory is gone afterwards and the pins never stand still.
+///
+/// Packet: "SPCK", version, 1 to save or 0 to copy, quarter turns, width, height (4 bytes each),
+/// key (32). The answer is one byte.
+namespace shot
+
+/// As many can run at once. A third is refused, which the pin shows.
+const PACKERS: u64 = 2u64
+const PACK_VERSION: u32 = 1u32
+const NEWS_DONE_MS: u64 = 1_500u64
+const NEWS_FAILED_MS: u64 = 6_000u64
+/// How often to look whether a packer that has answered is gone.
+const REAP_MS: u64 = 50u64
+
+@derive(Copy)
+struct Packer { socket: i32, pid: i32, window: u32 }
+
+pub struct Packers {
+    priv program: host.Program
+    /// The number that the program takes its socket from, and what it stands for in between.
+    priv slot: i32
+    priv spare: i32
+    priv list: [Packer; 2]
+}
+
+pub fn Packers.new() -> Packers
+    needs { host.Sys, host.Spawn, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let (slot, spare) = host.pair(ANSWER_MS)?
+    let words: [str; 1] = ["pack"]
+    let program = host.Program.new(words, environment())
+    program.detach(slot)
+    assert slot > 3i32
+    Packers {
+        program: move program, slot: slot, spare: spare,
+        list: [Packer { socket: NO_ONE, pid: NO_ONE, window: 0u32 }; 2],
+    }
+}
+
+/// What to wait for from packer `k`.
+pub fn Packers.waits(p: Packers, k: u64) -> std.os.PollFd {
+    assert k < PACKERS
+    assert p.list[k].socket < 0i32 || p.list[k].pid > 1i32
+    std.os.PollFd { fd: p.list[k].socket, events: std.os.POLLIN, revents: 0i16 }
+}
+
+pub fn Packers.deadline(p: Packers, now: u64) -> u64 {
+    for one in p.list { if one.socket < 0i32 && one.pid > 1i32 { return now + REAP_MS } }
+    assert p.slot >= 0i32
+    NEVER
+}
+
+/// Starts a program with the socket and gives its number.
+priv fn Packers.start(mut p: Packers, socket: i32) -> i32
+    needs { host.Sys, host.Spawn } fails { std.os.Errno } {
+    assert socket != p.slot
+    host.replace(socket, p.slot)?
+    let pid = NO_ONE
+    let code = 0i32
+    pid = p.program.start() catch {
+        std.os.Errno { code: why } => {
+            code = why
+            NO_ONE
+        }
+    }
+    // Or the end of the program would not show as the end of the connection.
+    host.replace(p.spare, p.slot)?
+    if code != 0i32 { fail std.os.Errno { code: code } }
+    assert pid > 1i32
+    pid
+}
+
+/// Copies or saves the picture of a pin.
+pub fn Pins.start_packing(mut p: Pins, i: u64, save: bool)
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
+    assert p.pins[i].window != 0u32
+    let good = true
+    p.send_out(i, save) catch { std.os.Errno { .. } => { good = false } }
+    assert p.unlocked <= PINS_MAX
+    if !good { p.show_news(i, News.Failed, now_ms())? }
+}
+
+priv fn Pins.send_out(mut p: Pins, i: u64, save: bool)
+    needs { host.Sys, host.Spawn, std.os.Libc } fails { std.os.Errno } {
+    let free = PACKERS
+    for k in 0u64..PACKERS { if p.packers.list[k].pid < 0i32 { free = k } }
+    if free == PACKERS { fail std.os.Errno { code: std.os.EAGAIN } }
+    let (ours, theirs) = host.pair(ANSWER_MS)?
+    let pid = p.packers.start(theirs) catch {
+        std.os.Errno { code } => {
+            host.close(ours)
+            host.close(theirs)
+            fail std.os.Errno { code: code }
+        }
+    }
+    host.close(theirs)
+    p.packers.list[free] = Packer { socket: ours, pid: pid, window: p.pins[i].window }
+    let look = p.pins[i].look
+    let head = p.mail.bytes.slice_mut(0u64, PIN_PACKET)
+    let magic = b"SPCK"
+    for k in 0u64..4u64 { head[k] = magic[k] }
+    x11.put32(mut head, 4u64, PACK_VERSION)
+    x11.put32(mut head, 8u64, if save { 1u32 } else { 0u32 })
+    x11.put32(mut head, 12u64, look.turns.to_u32())
+    x11.put32(mut head, 16u64, look.original.width.to_u32())
+    x11.put32(mut head, 20u64, look.original.height.to_u32())
+    let copied = std.slice.copy_bytes(
+        mut head[24u64..PIN_PACKET], p.secrets[i * store.KEY_SIZE..(i + 1u64) * store.KEY_SIZE],
+    )
+    assert copied == store.KEY_SIZE
+    // If this fails, the program ends without an answer, which is heard later.
+    p.mail.send(ours, PIN_PACKET, p.pins[i].file) catch { _ => () }
+    wipe_key(mut p.mail)
+}
+
+/// Hears how it went, and later that the program is gone.
+pub fn Pins.hear_packer(mut p: Pins, k: u64, ready: bool, now: u64)
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
+    let one = p.packers.list[k]
+    if one.pid < 0i32 { return }
+    if one.socket < 0i32 {
+        match host.look_at(one.pid) {
+            .Ended(_) | .Killed(_) => { p.packers.list[k].pid = NO_ONE }
+            _ => {}
+        }
+        return
+    }
+    if !ready { return }
+    let good = false
+    let parcel = p.mail.receive(one.socket, false) catch {
+        _ => host.Parcel { size: 0u64, file: NO_ONE }
+    }
+    if parcel.file >= 0i32 { host.close(parcel.file) }
+    if parcel.size == 1u64 { good = p.mail.bytes[0u64] == PINNED_YES }
+    host.close(one.socket)
+    p.packers.list[k].socket = NO_ONE
+    assert p.packers.list[k].pid > 1i32
+    // The pin may be closed already.
+    if p.find(one.window) is .Some(i) {
+        p.show_news(i, if good { News.Done } else { News.Failed }, now) catch {
+            x11.Error.Refused { .. } => {}
+            _ => ?
+        }
+    }
+}
+
+/// Nobody else may be there to tell the user, so the line around the picture does.
+pub fn Pins.show_news(mut p: Pins, i: u64, news: News, now: u64)
+    needs { x11.Wire } fails { x11.Error } {
+    assert p.pins[i].window != 0u32
+    p.pins[i].news = news
+    p.pins[i].news_until = match news {
+        .None => NEVER,
+        .Done => now + NEWS_DONE_MS,
+        .Failed => now + NEWS_FAILED_MS,
+    }
+    p.show_line(i)?
+    assert p.pins[i].news == news
+}
+
+struct PackNote { save: bool, look: pin.Look }
+
+/// The program that copies or saves one picture.
+pub fn pack(o: Options) -> u8
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random,
+        std.sys.Clock, host.Sys, host.Spawn, x11.Kernel } {
+    assert o.pack
+    x11.keep_alive(WRITE_SECONDS)
+    host.limit(FIRST_SOCKET, HOLDER_MS) catch { _ => return EXIT_FAILED }
+    let mail = host.Mail.new()
+    let parcel = mail.receive(FIRST_SOCKET, true) catch { _ => return EXIT_FAILED }
+    let key: [u8; 32] = [0u8; 32]
+    let .Some(note) = read_pack(mut mail, parcel, mut key) else { return EXIT_FAILED }
+    let path = ""
+    let good = true
+    if note.save {
+        path = save_pinned(note.look, parcel.file, key, o) catch { _ => "" }
+        good = path.len() > 0u64
+    } else {
+        good = copy_pinned(note.look, parcel.file, key)
+    }
+    std.mem.volatile_zero(mut key)
+    mail.bytes[0u64] = if good { PINNED_YES } else { PINNED_NO }
+    mail.send(FIRST_SOCKET, 1u64, -1i32) catch { _ => () }
+    assert note.save || path.len() == 0u64
+    if good && note.save { tell_resident(clip.Kind.Saved, path) }
+    if !good {
+        let what = if note.save { "saved" } else { "copied" }
+        tell_resident(clip.Kind.Failed, "the pinned picture could not be ${what}")
+    }
+    if good { 0u8 } else { EXIT_FAILED }
+}
+
+/// Checks a packet, about which everything may be wrong, and takes the key out of it.
+priv fn read_pack(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Option<PackNote>
+    needs { std.os.Libc } {
+    assert key.len == store.KEY_SIZE
+    if parcel.size != PIN_PACKET || parcel.file < 0i32 { return .None }
+    let head = m.bytes[0u64..PIN_PACKET]
+    if !std.bytes.eq(head[0u64..4u64], b"SPCK") || x11.get32(head, 4u64) != PACK_VERSION {
+        return .None
+    }
+    let job = x11.get32(head, 8u64)
+    let turns = x11.get32(head, 12u64).to_u64()
+    let size = pin.Size {
+        width: x11.get32(head, 16u64).to_u64(), height: x11.get32(head, 20u64).to_u64(),
+    }
+    let copied = std.slice.copy_bytes(mut key, head[24u64..PIN_PACKET])
+    assert copied == store.KEY_SIZE
+    wipe_key(mut m)
+    if job > 1u32 || turns > 3u64 || !size.is_allowed() { return .None }
+    if !clip.is_regular(parcel.file, size.stored()) { return .None }
+    .Some(PackNote { save: job == 1u32, look: pin.Look {
+        original: size, turns: turns, shown: size.turned(turns), smooth: true,
+    } })
+}
+
+/// Compresses the picture as it is turned, in its own size. That is what stock does.
+priv fn encode_pinned(look: pin.Look, file: i32, key: [u8])
+    needs { png.Sink, std.os.Libc, std.os.FdAtSys } fails { png.Error, store.Error } {
+    assert look.is_exact()
+    assert file >= 0i32
+    let width = look.shown.width
+    let stride = width * 4u64
+    let painter = pin.Painter.new()
+    painter.unlock(key)
+    let encoder = png.Encoder.new(width)
+    let rows = std.Vec.filled<u8>(stride * pin.BLOCK_ROWS, 0u8)
+    encoder.begin(width, look.shown.height, png.Colour.Rgb)?
+    for band in 0u64..(look.shown.height + pin.BLOCK_ROWS - 1u64) / pin.BLOCK_ROWS {
+        let top = band * pin.BLOCK_ROWS
+        let count = std.num.min(pin.BLOCK_ROWS, look.shown.height - top)
+        for block in 0u64..(width + pin.BLOCK - 1u64) / pin.BLOCK {
+            let left = block * pin.BLOCK
+            let area = raster.Rect {
+                left: left.to_i64(), top: top.to_i64(),
+                right: std.num.min(left + pin.BLOCK, width).to_i64(),
+                bottom: (top + count).to_i64(),
+            }
+            provide { store.Disk.File(file) } {
+                painter.paint(
+                    look, area, mut rows.slice_mut(left * 4u64, stride * count), stride,
+                )?
+            }
+        }
+        x11.to_rgba(mut rows.slice_mut(0u64, stride * count))
+        for y in 0u64..count { encoder.row(rows[y * stride..(y + 1u64) * stride])? }
+    }
+    encoder.finish()?
+}
+
+priv fn copy_pinned(look: pin.Look, from: i32, secret: [u8]) -> bool
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn, x11.Kernel } {
+    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let fd = file.borrow().raw_fd()
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    defer { std.sync.Shared.release_mutex(move writer) }
+    let good = true
+    assert fd != from
+    provide { store.Disk.File(fd) } {
+        provide { SealedSink(writer) } {
+            encode_pinned(look, from, secret) catch { _ => { good = false } }
+        }
+    }
+    assert key.len() == store.KEY_SIZE
+    good && finish_copy(writer, fd, key.view_of())
+}
+
+/// Saves into the folder from the settings and gives the path.
+priv fn save_pinned(look: pin.Look, from: i32, secret: [u8], o: Options) -> str
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
+    fails { png.Error, TargetError, std.sys.IoError } {
+    let target = new_target(o)?
+    let failed = false
+    assert from >= 0i32
+    provide { png.Sink.File(target.file.borrow().raw_fd()) } {
+        encode_pinned(look, from, secret) catch { _ => { failed = true } }
+    }
+    let path = close_target(move target, failed)?
+    assert path.len() > 0u64
+    path
+}

@@ -10,6 +10,8 @@ const PINS_MAX: u64 = 32u64
 const FIRST_SOCKET: i32 = 3i32
 const PIN_LINE: u32 = 0x74_0096u32
 const PIN_LINE_INSIDE: u32 = 0x27_0032u32
+const PIN_LINE_DONE: u32 = 0x1E_9E4Au32
+const PIN_LINE_FAILED: u32 = 0xD0_1414u32
 /// Stands for pixels that could not be read back.
 const PIN_BROKEN: u32 = 0x80_8080u32
 const BLOCK_BYTES: u64 = pin.BLOCK * pin.BLOCK_ROWS * 4u64
@@ -51,11 +53,13 @@ pub struct Pins {
     priv guest: i32
     priv guest_since: u64
     priv reload_keys: bool
+    priv menu: Menu
+    priv packers: Packers
 }
 
 pub fn show_pins() -> u8
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
-        host.Sys, x11.Kernel } {
+        host.Sys, host.Spawn, x11.Kernel } {
     let failed = false
     show_until_closed() catch { _ => { failed = true } }
     assert EXIT_FAILED != 0u8
@@ -64,7 +68,7 @@ pub fn show_pins() -> u8
 
 priv fn show_until_closed()
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock,
-        host.Sys, x11.Kernel }
+        host.Sys, host.Spawn, x11.Kernel }
     fails { Failure, x11.Error, std.os.Errno } {
     host.limit(FIRST_SOCKET, HOLDER_MS)?
     let (address, socket) = connect()?
@@ -86,8 +90,8 @@ priv fn show_until_closed()
 }
 
 priv fn open_pins(address: x11.Address) -> Pins
-    needs { x11.Wire, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys }
-    fails { x11.Error, std.os.Errno } {
+    needs { x11.Wire, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
+        host.Spawn } fails { x11.Error, std.os.Errno } {
     let c = x11.Connection.new()
     login(mut c, address)?
     c.make_own()?
@@ -109,6 +113,7 @@ priv fn open_pins(address: x11.Address) -> Pins
     let door = open_door(mut c)?
     let keys = c.watch_keyboard()?
     let context = c.make_context()?
+    let menu = Menu.new(scale_of(c.text_dpi()?))
     let list: Vec<Pin> = Vec.with_capacity(PINS_MAX)
     for _ in 0u64..PINS_MAX { list.push(Pin.none()) }
     assert list.len() == PINS_MAX
@@ -120,6 +125,7 @@ priv fn open_pins(address: x11.Address) -> Pins
         secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32,
         area_max: 2u64 * largest.to_u64(), by_message: false, mail: host.Mail.new(),
         door: door, guest: NO_ONE, guest_since: 0u64, reload_keys: true,
+        menu: move menu, packers: Packers.new()?,
     }
 }
 
@@ -146,15 +152,16 @@ pub fn Pins.count(p: Pins) -> u64 {
 
 /// One round: wait for anything, handle everything that waits, then paint one strip.
 pub fn Pins.turn(mut p: Pins, link: i32)
-    needs { x11.Wire, host.Sys, std.os.Libc, std.os.FdAtSys, std.sys.Clock }
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Clock }
     fails { x11.Error } {
     let batch = std.os.poll_batch(link, std.os.POLLIN)
     let door = if p.guest >= 0i32 { p.guest } else { p.door }
     batch.items[1u64] = std.os.PollFd { fd: door, events: std.os.POLLIN, revents: 0i16 }
+    for k in 0u64..PACKERS { batch.items[2u64 + k] = p.packers.waits(k) }
     let wait = if p.link.has_event() { 0u64 } else { p.patience(now_ms()) }
     assert wait <= WAIT_MAX_MS
     let _ = std.os.Libc.poll(
-        mut batch, std.ffi.CNfds.from_u64(2u64), wait.to_i32(),
+        mut batch, std.ffi.CNfds.from_u64(2u64 + PACKERS), wait.to_i32(),
     ) catch { std.os.Errno { .. } => 0i32 }
     if batch.items[0u64].revents != 0i16 || p.link.has_event() { p.hear_display()? }
     if batch.items[1u64].revents != 0i16 {
@@ -166,6 +173,8 @@ pub fn Pins.turn(mut p: Pins, link: i32)
         }
     }
     let now = now_ms()
+    for k in 0u64..PACKERS { p.hear_packer(k, batch.items[2u64 + k].revents != 0i16, now)? }
+    p.keep_menu(now)?
     if p.guest >= 0i32 && now >= p.guest_since + GUEST_MS {
         host.close(p.guest)
         p.guest = NO_ONE
@@ -175,7 +184,8 @@ pub fn Pins.turn(mut p: Pins, link: i32)
 }
 
 pub fn Pins.patience(p: Pins, now: u64) -> u64 {
-    let next = now + WAIT_MAX_MS
+    let next = std.num.min(now + WAIT_MAX_MS, p.menu.deadline())
+    next = std.num.min(next, p.packers.deadline(now))
     if p.guest >= 0i32 { next = std.num.min(next, p.guest_since + GUEST_MS) }
     for i in 0u64..PINS_MAX { next = std.num.min(next, p.pins[i].deadline()) }
     assert next <= now + WAIT_MAX_MS
@@ -200,6 +210,7 @@ pub fn Pins.do_waiting(mut p: Pins, i: u64, now: u64)
         p.pins[i].focus_at = NEVER
         p.set_input_hint(p.pins[i].window, true)?
     }
+    if now >= p.pins[i].news_until { p.show_news(i, News.None, now)? }
     if now >= p.pins[i].settle_at { p.settle(i, now)? }
     if p.pins[i].moved {
         p.pins[i].moved = false
@@ -338,7 +349,7 @@ pub fn Pins.paint_line(mut p: Pins, one: Pin, strip: raster.Rect)
             left: picture.right, top: picture.top, right: whole.right, bottom: picture.bottom,
         },
     ]
-    let colour = if one.inside { PIN_LINE_INSIDE } else { PIN_LINE }
+    let colour = one.line_colour()
     for side in sides { p.link.fill(one.window, p.context, side.meet(strip), colour)? }
 }
 

@@ -3,6 +3,7 @@ import os, select, socket, struct
 
 class Client:
     def __init__(self):
+        self.heard = []
         self.socket = socket.socket(socket.AF_UNIX)
         number = os.environ["DISPLAY"].split(":")[1].split(".")[0]
         self.socket.connect("/tmp/.X11-unix/X" + number)
@@ -33,6 +34,7 @@ class Client:
             body = self.stream.read(more)
             if head[0] == 1:
                 return head + body
+            self.heard = self.heard[-99:] + [head]
 
     def call(self, major, minor, body=b""):
         self.send(major, minor, body)

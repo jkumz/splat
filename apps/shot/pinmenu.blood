@@ -1,0 +1,349 @@
+/// The menu of a pinned picture. While it is open it gets all input, so that a click elsewhere
+/// closes it and reaches nobody else.
+namespace shot
+
+const ENTRIES: [str; 7] = [
+    "Copy to clipboard", "Save to file", "Rotate right", "Rotate left", "Increase opacity",
+    "Decrease opacity", "Close",
+]
+const ENTRY_NONE: u64 = 7u64
+/// A line follows these entries.
+const LINE_AFTER_SAVE: u64 = 1u64
+const LINE_AFTER_OPACITY: u64 = 5u64
+/// Sizes in logical pixels.
+const ROW: i64 = 24i64
+const GAP: i64 = 9i64
+const PAD: i64 = 4i64
+const TEXT_LEFT: i64 = 16i64
+const TEXT_SIZE: i64 = 13i64
+/// The screen cannot be locked while a menu is open, so it must not stay for ever.
+const MENU_IDLE_MS: u64 = 60_000u64
+/// The release of the click that opens the menu chooses nothing.
+const CLICK_MS: u64 = 300u64
+const CLICK_REACH: i64 = 4i64
+const MENU_BACK: u32 = 0xF6_F6F6u32
+const MENU_RULE: u32 = 0xB4_B4B4u32
+const KEY_ENTER: u32 = 0xFF0Du32
+const KEY_ENTER_PAD: u32 = 0xFF8Du32
+const KEY_UP: u32 = 0xFF52u32
+const KEY_DOWN: u32 = 0xFF54u32
+const INK: raster.Colour = raster.Colour { red: 32u8, green: 32u8, blue: 32u8, alpha: 255u8 }
+const PAPER: raster.Colour = raster.Colour {
+    red: 255u8, green: 255u8, blue: 255u8, alpha: 255u8,
+}
+
+pub struct Menu {
+    /// The pin it belongs to, or 0 while it is closed.
+    owner: u32
+    /// On the desktop.
+    area: raster.Rect
+    hover: u64
+    dirty: bool
+    press_x: i64
+    press_y: i64
+    opened: u64
+    ends: u64
+    scale: f64
+    size: pin.Size
+    tile: raster.Tile
+}
+
+pub fn Menu.new(scale: f64) -> Menu {
+    assert ENTRIES.len == ENTRY_NONE
+    assert scale >= 1.0
+    let width: i64 = 0i64
+    for i in 0u64..ENTRY_NONE {
+        let (bytes, count) = entry_text(i)
+        let size = TEXT_SIZE.to_f64() * scale
+        width = std.num.max(width, outline.text_width(bytes[0u64..count], size).to_i64() + 1i64)
+    }
+    let m = Menu {
+        owner: 0u32, area: NO_AREA, hover: ENTRY_NONE, dirty: false, press_x: 0i64,
+        press_y: 0i64, opened: 0u64, ends: NEVER, scale: scale,
+        size: pin.Size { width: 1u64, height: 1u64 }, tile: raster.Tile.new(),
+    }
+    let height = m.entry_box(ENTRY_NONE - 1u64).bottom + overlay.scaled(PAD, scale)
+    m.size = pin.Size {
+        width: (width + 2i64 * overlay.scaled(TEXT_LEFT, scale)).to_u64(),
+        height: height.to_u64(),
+    }
+    m
+}
+
+/// The letters of an entry, in place, so that no memory is taken.
+priv fn entry_text(i: u64) -> ([u8; 32], u64) {
+    assert i < ENTRY_NONE
+    let text = ENTRIES[i]
+    let bytes: [u8; 32] = [0u8; 32]
+    assert text.len() <= 32u64
+    for k in 0u64..text.len() { bytes[k] = text.byte(k) }
+    (bytes, text.len())
+}
+
+/// Where an entry is in the menu.
+priv fn Menu.entry_box(m: Menu, i: u64) -> raster.Rect {
+    assert i < ENTRY_NONE
+    let lines = if i > LINE_AFTER_OPACITY { 2i64 } else if i > LINE_AFTER_SAVE { 1i64 }
+        else { 0i64 }
+    let row = overlay.scaled(ROW, m.scale)
+    let top = overlay.scaled(PAD, m.scale) + i.to_i64() * row + lines * overlay.scaled(GAP, m.scale)
+    assert row > 0i64
+    raster.Rect { left: 1i64, top: top, right: m.size.width.to_i64() - 1i64, bottom: top + row }
+}
+
+/// The entry at a place on the desktop, or ENTRY_NONE.
+priv fn Menu.entry_at(m: Menu, x: i64, y: i64) -> u64 {
+    assert m.owner != 0u32
+    for i in 0u64..ENTRY_NONE {
+        let r = m.entry_box(i)
+        let across = x - m.area.left
+        let down = y - m.area.top
+        if across >= r.left && across < r.right && down >= r.top && down < r.bottom { return i }
+    }
+    assert !m.area.is_empty()
+    ENTRY_NONE
+}
+
+pub fn Menu.deadline(m: Menu) -> u64 {
+    assert m.owner != 0u32 || !m.dirty
+    if m.owner == 0u32 { return NEVER }
+    if m.dirty { 0u64 } else { m.ends }
+}
+
+/// One direction of the menu's place: after the pointer, else before it, and always inside.
+priv fn beside(at: i64, size: i64, low: i64, high: i64) -> i64 {
+    assert size > 0i64
+    assert low < high
+    let wanted = if at + size <= high { at } else { at - size + 1i64 }
+    std.num.max(low, std.num.min(wanted, high - size))
+}
+
+/// Opens the menu at the pointer.
+pub fn Pins.open_menu(mut p: Pins, i: u64, x: i64, y: i64, time: u32)
+    needs { x11.Wire } fails { x11.Error } {
+    if p.menu.owner != 0u32 { return }
+    let list: [raster.Rect; 16] = [NO_AREA; 16]
+    let count = p.link.monitors(mut list)?
+    let near = list[0u64]
+    for k in 0u64..count {
+        let r = list[k]
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom { near = r }
+    }
+    let width = p.menu.size.width.to_i64()
+    let height = p.menu.size.height.to_i64()
+    let left = beside(x, width, near.left, near.right)
+    let top = beside(y, height, near.top, near.bottom)
+    let area = raster.Rect { left: left, top: top, right: left + width, bottom: top + height }
+    let window = p.link.popup_name()
+    let kind = p.link.atom("_NET_WM_WINDOW_TYPE")?
+    let popup = p.link.atom("_NET_WM_WINDOW_TYPE_POPUP_MENU")?
+    p.link.make_popup(area)?
+    p.set_words(window, kind, x11.ATOM_ATOM, [popup])?
+    p.link.map_pane(window)?
+    p.menu.owner = p.pins[i].window
+    p.menu.area = area
+    p.menu.hover = ENTRY_NONE
+    p.menu.dirty = false
+    p.menu.press_x = x
+    p.menu.press_y = y
+    p.menu.opened = now_ms()
+    p.menu.ends = p.menu.opened + MENU_IDLE_MS
+    // Without the keyboard the mouse still works. Without the mouse nothing would close it.
+    let (pointer, _) = p.link.hold_input(time)?
+    if !pointer { p.close_menu()? }
+    assert p.link.left == 0u64
+}
+
+pub fn Pins.close_menu(mut p: Pins) needs { x11.Wire } fails { x11.Error } {
+    assert p.menu.owner != 0u32
+    p.menu.owner = 0u32
+    p.menu.dirty = false
+    p.menu.ends = NEVER
+    p.link.free_input()?
+    p.link.destroy_pane(p.link.popup_name())?
+    assert p.menu.deadline() == NEVER
+}
+
+/// Paints the menu if it has to be, and closes it when its pin or its time is over.
+pub fn Pins.keep_menu(mut p: Pins, now: u64) needs { x11.Wire } fails { x11.Error } {
+    let owner = p.menu.owner
+    if owner == 0u32 { return }
+    if now >= p.menu.ends || p.find(owner) is .None {
+        p.close_menu()?
+        return
+    }
+    if p.menu.dirty { p.paint_menu()? }
+    assert !p.menu.dirty
+    assert p.menu.owner == owner
+}
+
+/// Takes the events of the menu. Says if this was one.
+pub fn Pins.hear_menu(mut p: Pins, event: x11.PaneEvent, now: u64) -> bool
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
+    if p.menu.owner == 0u32 { return false }
+    let name = p.link.popup_name()
+    assert name != p.menu.owner
+    match event {
+        .Press { window, button, x, y, .. } => {
+            if window != name { return false }
+            p.menu.ends = now + MENU_IDLE_MS
+            if button <= 3u8 { p.press_menu(x, y)? }
+        }
+        .Release { window, button, x, y, .. } => {
+            if window != name { return false }
+            let near = (x - p.menu.press_x).abs() <= CLICK_REACH
+                && (y - p.menu.press_y).abs() <= CLICK_REACH
+            let opening = near && now < p.menu.opened + CLICK_MS
+            let entry = p.menu.entry_at(x, y)
+            if button <= 3u8 && !opening && entry != ENTRY_NONE { p.choose_entry(entry)? }
+        }
+        .Motion { window, x, y, .. } => {
+            if window != name { return false }
+            p.menu.ends = now + MENU_IDLE_MS
+            p.hover_over(p.menu.entry_at(x, y))
+        }
+        .Key { window, code, state } => {
+            if window != name { return false }
+            p.menu.ends = now + MENU_IDLE_MS
+            p.press_menu_key(code, state)?
+        }
+        .Exposed { window, .. } => {
+            if window != name { return false }
+            p.menu.dirty = true
+        }
+        .Covered { window } => {
+            if window != name { return false }
+            p.close_menu()?
+        }
+        _ => return false,
+    }
+    true
+}
+
+priv fn Pins.hover_over(mut p: Pins, entry: u64) {
+    assert entry <= ENTRY_NONE
+    assert p.menu.owner != 0u32
+    if p.menu.hover == entry { return }
+    p.menu.hover = entry
+    p.menu.dirty = true
+}
+
+/// A press outside only closes the menu.
+priv fn Pins.press_menu(mut p: Pins, x: i64, y: i64) needs { x11.Wire } fails { x11.Error } {
+    let r = p.menu.area
+    assert !r.is_empty()
+    assert p.menu.owner != 0u32
+    if x < r.left || x >= r.right || y < r.top || y >= r.bottom {
+        p.close_menu()?
+        return
+    }
+    p.hover_over(p.menu.entry_at(x, y))
+}
+
+priv fn Pins.press_menu_key(mut p: Pins, code: u8, state: u32)
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
+    p.load_keys()?
+    let symbol = p.keys.symbol(code, state)
+    let at = p.menu.hover
+    assert at <= ENTRY_NONE
+    if symbol == KEY_ESCAPE { p.close_menu()? }
+    if symbol == KEY_DOWN { p.hover_over(if at >= ENTRY_NONE - 1u64 { 0u64 } else { at + 1u64 }) }
+    if symbol == KEY_UP { p.hover_over(if at == 0u64 { ENTRY_NONE - 1u64 } else { at - 1u64 }) }
+    if symbol == KEY_ENTER || symbol == KEY_ENTER_PAD {
+        if at != ENTRY_NONE { p.choose_entry(at)? }
+    }
+    assert p.link.left == 0u64
+}
+
+/// The menu goes first, so that whatever follows has the pointer and the keyboard.
+priv fn Pins.choose_entry(mut p: Pins, entry: u64)
+    needs { x11.Wire, host.Sys, host.Spawn, std.os.Libc } fails { x11.Error } {
+    assert entry < ENTRY_NONE
+    let found = p.find(p.menu.owner)
+    p.close_menu()?
+    let .Some(i) = found else { return }
+    let tenths = p.pins[i].tenths
+    match entry {
+        0u64 => p.start_packing(i, false)?,
+        1u64 => p.start_packing(i, true)?,
+        2u64 => p.turn_picture(i, 1u64)?,
+        3u64 => p.turn_picture(i, 3u64)?,
+        4u64 => p.set_opacity(i, std.num.min(tenths + 1u32, 10u32))?,
+        5u64 => p.set_opacity(i, std.num.max(tenths - 1u32, 1u32))?,
+        _ => p.close(i)?,
+    }
+    assert p.menu.owner == 0u32
+}
+
+priv fn Pins.paint_menu(mut p: Pins) needs { x11.Wire } fails { x11.Error } {
+    let width = p.menu.size.width.to_i64()
+    let height = p.menu.size.height.to_i64()
+    let wide = pin.BLOCK.to_i64()
+    let high = pin.BLOCK_ROWS.to_i64()
+    assert width > 0i64 && height > 0i64
+    p.menu.dirty = false
+    for row in 0i64..(height + high - 1i64) / high {
+        for column in 0i64..(width + wide - 1i64) / wide {
+            let area = raster.Rect {
+                left: column * wide, top: row * high,
+                right: std.num.min((column + 1i64) * wide, width),
+                bottom: std.num.min((row + 1i64) * high, height),
+            }
+            let stride = (area.right - area.left).to_u64() * 4u64
+            let size = stride * (area.bottom - area.top).to_u64()
+            assert size <= BLOCK_BYTES
+            p.menu.paint_part(area, mut p.block.slice_mut(0u64, size), stride)
+            p.link.put_pixels(p.link.popup_name(), p.context, area, p.block[0u64..size])?
+        }
+    }
+}
+
+priv fn Menu.paint_part(mut m: Menu, area: raster.Rect, mut to: [u8], stride: u64) {
+    let whole = raster.Rect {
+        left: 0i64, top: 0i64, right: m.size.width.to_i64(), bottom: m.size.height.to_i64(),
+    }
+    assert area.meet(whole) == area
+    assert stride > 0u64
+    fill_box(area, whole, MENU_RULE, mut to, stride)
+    let paper = raster.Rect {
+        left: 1i64, top: 1i64, right: whole.right - 1i64, bottom: whole.bottom - 1i64,
+    }
+    fill_box(area, paper, MENU_BACK, mut to, stride)
+    let side = overlay.scaled(PAD, m.scale)
+    for i in [LINE_AFTER_SAVE, LINE_AFTER_OPACITY] {
+        let y = m.entry_box(i).bottom + overlay.scaled(GAP, m.scale) / 2i64
+        let line = raster.Rect {
+            left: side, top: y, right: whole.right - side, bottom: y + 1i64,
+        }
+        fill_box(area, line, MENU_RULE, mut to, stride)
+    }
+    let size = TEXT_SIZE.to_f64() * m.scale
+    for i in 0u64..ENTRY_NONE {
+        let box = m.entry_box(i)
+        if box.meet(area).is_empty() { continue }
+        if i == m.hover { fill_box(area, box, PIN_LINE, mut to, stride) }
+        let (bytes, count) = entry_text(i)
+        // The middle of a capital letter is 0.357 em above the baseline.
+        let at = raster.Point {
+            x: overlay.scaled(TEXT_LEFT, m.scale).to_f64(),
+            y: (box.top + box.bottom).to_f64() / 2.0 + size * 0.357,
+        }
+        m.tile.begin(area)
+        outline.add_text(mut m.tile, bytes[0u64..count], at, size)
+        m.tile.paint(if i == m.hover { PAPER } else { INK }, raster.Blend.Over, mut to, stride)
+    }
+}
+
+/// Fills the part of `box` that lies in `area`, whose pixels `to` holds.
+priv fn fill_box(area: raster.Rect, box: raster.Rect, colour: u32, mut to: [u8], stride: u64) {
+    let part = box.meet(area)
+    if part.is_empty() { return }
+    assert colour <= 0xFF_FFFFu32
+    assert to.len >= stride
+    for y in part.top..part.bottom {
+        for x in part.left..part.right {
+            let at = (y - area.top).to_u64() * stride + (x - area.left).to_u64() * 4u64
+            x11.put32(mut to, at, colour)
+        }
+    }
+}

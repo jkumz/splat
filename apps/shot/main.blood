@@ -159,7 +159,7 @@ priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
     provide { png.Sink.File(target) } { encode(plan, picture)? }
 }
 
-priv fn new_target(o: Options) -> Target
+pub fn new_target(o: Options) -> Target
     needs { std.os.Libc, std.sys.Env, std.sys.Clock } fails { TargetError, std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
     let now = std.time.local(std.sys.Clock.wall())?
@@ -170,7 +170,7 @@ priv fn new_target(o: Options) -> Target
 }
 
 /// Closes the file and gives its path, or removes it if writing failed.
-priv fn close_target(move target: Target, failed: bool) -> str
+pub fn close_target(move target: Target, failed: bool) -> str
     needs { std.os.Libc } fails { png.Error } {
     let path = target.path.clone()
     assert path.len() > 0u64
@@ -438,7 +438,7 @@ priv fn run(o: Options) -> u8
 }
 
 /// Passes words on for a notification. If nobody is there, nobody needs them.
-priv fn tell_resident(kind: clip.Kind, text: str)
+pub fn tell_resident(kind: clip.Kind, text: str)
     needs { host.Sys, x11.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs } {
     assert text.len() > 0u64
     assert kind != clip.Kind.Picture
@@ -483,6 +483,7 @@ pub fn main() -> u8
         if o.hold { return hold() }
         if o.pins { return show_pins() }
         read_settings(mut o)
+        if o.pack { return pack(o) }
         if o.stay { return stay(o) }
         provide { typeset.Hb } { run(o) }
     }

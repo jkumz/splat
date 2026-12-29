@@ -1,6 +1,6 @@
 """Pinned pictures, driven by another X11 client. Usage: pins_test.py SHOT PIN_CHECK FOLDER [WM]. FOLDER is on
-a real disk. WM is the window manager that runs, none by default. Set ONLY to run some tests."""
-import ctypes, os, random, re, signal, struct, subprocess, sys, time
+a real disk. Set XCLIP to the program of that name. WM is the window manager that runs, none by default. Set ONLY to run some tests."""
+import ctypes, io, os, random, re, signal, struct, subprocess, sys, time
 import numpy as np
 from PIL import Image
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
@@ -129,7 +129,7 @@ def shows(win, wanted, at=None):
     until(look, 3.0, why)
 
 def end_all():
-    for p in processes():
+    for p in processes() + processes("hold"):
         os.kill(p, signal.SIGTERM)
     until(lambda: not processes() and not pins())
     # A compositor needs a moment to take them off the screen.
@@ -375,6 +375,188 @@ def test_broken_file():
     assert pins() == [win]
     end_all()
 
+DOWN, UP, ENTER = 0xFF54, 0xFF52, 0xFF0D
+ENTRIES = ["copy", "save", "right", "left", "more", "less", "close"]
+
+def menu():
+    """Our popup: a window on the root that no window manager handles, with a menu's type."""
+    kind = atom("_NET_WM_WINDOW_TYPE_POPUP_MENU")
+    ours = {w >> 21 for w in pins()}
+    return [w for w in tree() if w >> 21 in ours and words(w, "_NET_WM_WINDOW_TYPE") == (kind,)]
+
+def open_menu(win):
+    """Opens the menu and returns its place, once it is painted."""
+    x, y, w, h = place(win)
+    c.move(x + min(30, w // 2), y + min(30, h // 2))
+    c.click(3)
+    c.sync()
+    until(menu, what="no menu")
+    m = place(menu()[0])
+    until(lambda: (part(m[0] + 1, m[1] + 1, m[2] - 2, 2) == 0xF6).all(),
+          what=lambda: Image.fromarray(screen()[..., ::-1]).save(f"{folder}/wrong.png") or ("menu not painted", m))
+    return m
+
+def choose(win, entry):
+    """By mouse. Rows are 24 pixels, with a line of 9 after the second and the sixth."""
+    m = open_menu(win)
+    n = ENTRIES.index(entry)
+    c.move(m[0] + 40, m[1] + 4 + 24 * n + 9 * ((n > 1) + (n > 5)) + 12)
+    c.click()
+    c.sync()
+    until(lambda: not menu(), what="the menu stays")
+
+def saved():
+    return set(os.listdir(pictures))
+
+def pasted():
+    p = subprocess.run([os.environ["XCLIP"], "-o", "-selection", "clipboard", "-t", "image/png"],
+                       capture_output=True, timeout=5)
+    return p.stdout
+
+def decoded(data):
+    return np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))[..., ::-1]
+
+def line_colour(win):
+    x, y, w, h = place(win)
+    return tuple(int(v) for v in screen()[y + h // 2, x])
+
+def free():
+    """Nobody holds the pointer or the keyboard."""
+    r = c.call(26, 0, struct.pack("<IHBBIII", c.root, 0, 1, 1, 0, 0, 0))[1]
+    c.send(27, 0, struct.pack("<I", 0))
+    return r == 0 and c.grab()
+
+def test_menu():
+    """Mouse and keys. It is on the monitor everywhere, has all input, and gives it back."""
+    x, y = X + 50, Y + 40
+    wanted = part(x, y, 150, 97)
+    win = pin(x, y, 150, 97)
+    time.sleep(0.5)
+    m = open_menu(win)
+    assert not free(), "the menu does not hold the input"
+    c.key(ESCAPE)
+    until(lambda: not menu(), what="Escape did not close the menu")
+    assert pins() == [win] and free()
+    # Outside: the pin must not move, and what is below hears nothing.
+    c.send(2, 0, struct.pack("<III", win0, 0x800, 0x0C))
+    m = open_menu(win)
+    c.heard.clear()
+    before = place(win)
+    c.drag((X + 420, Y + 330), (X + 430, Y + 350), (X + 440, Y + 360))
+    until(lambda: not menu(), what="a click outside did not close the menu")
+    c.sync()
+    assert [e for e in c.heard if e[0] & 127 == 4] == [], "the click went on to the window below"
+    c.send(2, 0, struct.pack("<III", win0, 0x800, 0))
+    assert place(win) == before and pins() == [win] and free()
+    for entry, turns in (("right", 1), ("right", 2), ("left", 1), ("left", 0)):
+        choose(win, entry)
+        shows(win, drawn(wanted, turns, 0))
+    for entry, tenths in (("more", 10), ("less", 9), ("less", 8), ("more", 9), ("more", 10)):
+        choose(win, entry)
+        want = 0xFFFFFFFF if tenths == 10 else 0xFFFFFFFF // 10 * tenths
+        until(lambda: words(win, "_NET_WM_WINDOW_OPACITY") == (want,), what=("opacity", tenths))
+    # Press, move to an entry, let go.
+    x, y = place(win)[:2]
+    c.move(x + 20, y + 20)
+    c.press(3)
+    c.sync()
+    m = place(until(menu)[0])
+    c.move(m[0] + 40, m[1] + 4 + 48 + 9 + 12)
+    c.release(3)
+    c.sync()
+    shows(win, drawn(wanted, 1, 0))
+    # Up from nothing is the last one, which closes the pin.
+    open_menu(win)
+    c.key(UP)
+    c.key(ENTER)
+    until(lambda: not pins() and not menu(), what="Close did not close")
+    until(free, what="the input is still held")
+    end_all()
+
+def test_menu_edges():
+    """The menu lies on the monitor when the pin is in a corner."""
+    if wm != "none":
+        return
+    for x, y in ((0, 0), (c.width - 60, 0), (0, c.height - 60), (c.width - 60, c.height - 60)):
+        win = pin(x, y, 60, 60)
+        l, t, w, h = place(win)
+        c.move(min(max(x + 58 * (x > 0), 0), c.width - 1), min(max(y + 58 * (y > 0), 0), c.height - 1))
+        c.click(3)
+        c.sync()
+        m = place(until(menu)[0])
+        assert m[0] >= 0 and m[1] >= 0 and m[0] + m[2] <= c.width and m[1] + m[3] <= c.height, m
+        time.sleep(0.05)
+        assert pins() == [win] and menu(), "the opening click chose something"
+        c.key(ESCAPE)
+        until(lambda: not menu())
+        end_all()
+
+def test_menu_lost():
+    """The pin goes while its menu is open, or another program has the keyboard."""
+    a, b = pin(X + 20, Y + 20, 100, 100), pin(X + 300, Y + 200, 100, 100)
+    time.sleep(0.5)
+    open_menu(a)
+    ask(a, atom("WM_DELETE_WINDOW"))
+    until(lambda: pins() == [b] and not menu(), what="the menu outlives its pin")
+    assert free()
+    assert c.call(31, 1, struct.pack("<IIBB", c.root, 0, 1, 1))[1] == 0
+    choose(b, "close")
+    c.send(32, 0, struct.pack("<I", 0))
+    until(lambda: not pins())
+    end_all()
+
+def test_pack():
+    """Copy and save give the turned picture in its own size, whatever the zoom."""
+    x, y = X + 50, Y + 40
+    wanted = part(x, y, 330, 201)
+    win = pin(x, y, 330, 201)
+    time.sleep(0.5)
+    for turns in range(4):
+        want = np.rot90(wanted, -turns)
+        before = saved()
+        choose(win, "save")
+        until(lambda: line_colour(win) == (0x4A, 0x9E, 0x1E), what="nothing says that it is saved")
+        name, = saved() - before
+        assert (decoded(open(f"{pictures}/{name}", "rb").read()) == want).all(), ("saved", turns)
+        until(lambda: line_colour(win) != (0x4A, 0x9E, 0x1E), what="the line stays green")
+        choose(win, "copy")
+        until(lambda: line_colour(win) == (0x4A, 0x9E, 0x1E), what="nothing says that it is copied")
+        assert (decoded(pasted()) == want).all(), ("copied", turns)
+        choose(win, "right")
+        c.click(4)
+    # Closed at once: the copy is still made.
+    pin2 = pin(X, Y, 60, 40)
+    time.sleep(0.4)
+    choose(pin2, "copy")
+    choose(pin2, "close")
+    until(lambda: len(pasted()) and decoded(pasted()).shape == (40, 60, 3), what="the copy was lost")
+    until(lambda: not processes("pack"), what="a program stays")
+    end_all()
+
+def test_pack_fails():
+    """The line turns red, no broken file stays, and the pin does."""
+    win = pin(X + 10, Y + 10, 200, 130)
+    pid, = processes()
+    time.sleep(0.4)
+    names = [n for n in os.listdir(f"/proc/{pid}/fd") if "scratch" in os.readlink(f"/proc/{pid}/fd/{n}")]
+    fd = os.open(f"/proc/{pid}/fd/{names[0]}", os.O_WRONLY)
+    os.pwrite(fd, b"x", 100)
+    os.close(fd)
+    before = saved()
+    for entry in ("save", "copy"):
+        choose(win, entry)
+        until(lambda: line_colour(win) == (0x14, 0x14, 0xD0), what="nothing says that it failed")
+        assert saved() == before, "a broken file"
+        time.sleep(0.2)
+    assert pins() == [win]
+    end_all()
+
+pictures = os.path.abspath(f"{folder}/pictures")
+os.makedirs(pictures, exist_ok=True)
+os.makedirs(f"{folder}/config/flameshot", exist_ok=True)
+with open(f"{folder}/config/flameshot/flameshot.ini", "w") as f:
+    f.write(f"[General]\nsavePath={pictures}\n")
+os.environ["XDG_CONFIG_HOME"] = os.path.abspath(f"{folder}/config")
 win0 = noise_window()
 X, Y = place(win0)[:2]
 X, Y = max(X, 0) + 20, max(Y, 0) + 20
@@ -388,5 +570,5 @@ try:
             print(f"{wm}: {name[5:]} {time.time() - start:.1f} s", flush=True)
     print("ok")
 finally:
-    for p in processes():
+    for p in processes() + processes("hold"):
         os.kill(p, signal.SIGTERM)

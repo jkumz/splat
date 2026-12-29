@@ -83,7 +83,7 @@ pub fn absorb(mut file: std.os.Fd, plan: Plan, mut picture: Vec<u8>)
 }
 
 /// Pixels per logical pixel: from the desktop's text resolution, 1 to 4 in quarter steps.
-priv fn scale_of(dpi: Option<u64>) -> f64 {
+pub fn scale_of(dpi: Option<u64>) -> f64 {
     let quarters = (dpi ?? 96u64) / 24u64
     let scale = std.num.max(std.num.min(quarters, 16u64), 4u64).to_f64() / 4.0
     assert scale >= 1.0
@@ -110,7 +110,7 @@ pub fn open_selector(move link: x11.Connection, strips: std.os.BorrowedFd, o: Op
     let everything = Options {
         gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
         raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
-        pins: false, pin: false, stay: false, hotkey: .None, tray: false,
+        pins: false, pack: false, pin: false, stay: false, hotkey: .None, tray: false,
         notices: false, tell: false, folder: "",
         sizes: [0u32; 12], colour: .None,
     }
