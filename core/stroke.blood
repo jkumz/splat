@@ -241,3 +241,65 @@ priv fn draw_chunk(
     if first { pen.cap_start(mut tile) }
     if last { pen.cap_end(mut tile) }
 }
+
+/// Paints an unfinished stroke: the stored chunks, then the one still being filled.
+pub fn StrokeWriter.draw(
+    w: StrokeWriter, scale: f64, width: u32, colour: raster.Colour, mut pool: store.Pool,
+    mut chunk: Vec<u8>, mut tile: raster.Tile, area: raster.Rect, mut pixels: [u8], stride: u64,
+) needs { store.Disk } fails { store.Error } {
+    assert w.open
+    assert w.count > 0u64
+    let m = Mark {
+        kind: Kind.Stroke, hidden: false, width: width, colour: colour, object: 0u32,
+        ax: w.box.left, ay: w.box.top, bx: w.box.right, by: w.box.bottom,
+        payload_at: w.start, chunks: w.chunks, number: 0u32, source: w.box,
+    }
+    let fit = fit_of(m)
+    let wide = stroke_width(m, scale)
+    tile.begin(area)
+    for index in 0u32..w.chunks {
+        let at = w.start + index.to_u64() * CHUNK_SIZE
+        pool.read(STREAM_PAYLOAD, at, mut chunk.slice_mut(0u64, CHUNK_SIZE))?
+        if chunk_reaches(chunk.view_of(), fit, wide, area) {
+            let count = get(chunk.view_of(), 8u64, 2u64)
+            draw_chunk(chunk.view_of(), count, fit, wide, index == 0u32, false, mut tile)
+        }
+        if (index + 1u32) % CHUNKS_PER_PAINT == 0u32 {
+            tile.paint(colour, raster.Blend.Over, mut pixels, stride)
+        }
+    }
+    draw_chunk(w.chunk.view_of(), w.count, fit, wide, w.chunks == 0u32, true, mut tile)
+    tile.paint(colour, raster.Blend.Over, mut pixels, stride)
+}
+
+/// The last piece's box in pixels, wide enough for its caps and joint.
+pub fn StrokeWriter.last_piece(w: StrokeWriter, scale: f64, width: u32) -> raster.Rect {
+    assert w.open
+    assert scale > 0.0
+    let far = (std.num.max(width, 1u32).to_f64() * scale * 1.5).to_i64() + 3i64
+    raster.Rect {
+        left: half_floor(std.num.min(w.last.x, w.before.x)) - far,
+        top: half_floor(std.num.min(w.last.y, w.before.y)) - far,
+        right: half_floor(std.num.max(w.last.x, w.before.x)) + 1i64 + far,
+        bottom: half_floor(std.num.max(w.last.y, w.before.y)) + 1i64 + far,
+    }
+}
+
+priv fn half_floor(value: i32) -> i64 { value.to_i64() >> 1i64 }
+
+/// Where the open stroke's points start in the payload stream.
+pub fn StrokeWriter.start_at(w: StrokeWriter) -> u64 { w.start }
+
+/// Only one place was given so far.
+pub fn StrokeWriter.is_dot(w: StrokeWriter) -> bool { w.chunks == 0u32 && w.count == 1u64 }
+
+/// Every pixel the open stroke can cover.
+pub fn StrokeWriter.reach(w: StrokeWriter, scale: f64, width: u32) -> raster.Rect {
+    assert w.box.left <= w.box.right
+    assert scale > 0.0
+    let far = (std.num.max(width, 1u32).to_f64() * scale * 1.5).to_i64() + 3i64
+    raster.Rect {
+        left: half_floor(w.box.left) - far, top: half_floor(w.box.top) - far,
+        right: half_floor(w.box.right) + 1i64 + far, bottom: half_floor(w.box.bottom) + 1i64 + far,
+    }
+}

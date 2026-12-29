@@ -199,6 +199,8 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.s
     let width = std.text.parse_u64(args[2u64])?
     let height = std.text.parse_u64(args[3u64])?
     assert original.len() == width * height * 4u64
+    let packed = std.Vec.filled<u8>(width * height * core.PACKED, 0u8)
+    core.pack(original.view_of(), mut packed.slice_mut(0u64, width * height * core.PACKED))
     let scale = std.text.parse_u64(args[6u64])?.to_f64() / 256.0
     let frames = std.text.parse_u64(args[7u64])?
     let scratch = store.open_scratch(args[5u64])?
@@ -222,13 +224,13 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.s
     let allocations = std.perf.heap_allocs()
     let started = std.perf.now_ns()
     provide { std.os.FdAtSys, store.Disk.File(scratch.borrow().raw_fd()) } {
-        run_script(mut s, script.view_of(), original.view_of())?
+        run_script(mut s, script.view_of(), packed.view_of())?
     }
     let edited = std.perf.now_ns()
     provide { png.Sink.File(out.borrow().raw_fd()) } {
         if compressed { encoder.begin(width, height, png.Colour.Rgb)? }
         for y in 0u64..height {
-            s.canvas.read_row(original.view_of(), y, mut row.slice_mut(0u64, width * 4u64))
+            s.canvas.read_row(packed.view_of(), y, mut row.slice_mut(0u64, width * 4u64))
             if compressed { encoder.row(row.view_of())? } else { png.Sink.write(row.view_of())? }
         }
         if compressed { encoder.finish()? }

@@ -91,7 +91,7 @@ priv fn Canvas.add_tile(mut c: Canvas, number: u64) {
 pub fn Canvas.begin(mut c: Canvas, mut h: History, original: [u8])
     needs { store.Disk } fails { store.Error } {
     assert h.scale() > 0.0
-    assert original.len == c.width * c.height * 4u64
+    assert original.len == c.width * c.height * PACKED
     if c.damage.is_empty() { return }
     c.next = 0u64
     c.grow_over_pixelates(mut h)?
@@ -139,9 +139,10 @@ priv fn Canvas.restore_cell(mut c: Canvas, column: u64, row: u64, original: [u8]
     assert row * CELL < bottom
     c.add_tile(c.tile_number(left, row * CELL))
     for y in row * CELL..bottom {
-        let from = (y * c.width + left) * 4u64
+        let from = (y * c.width + left) * PACKED
         let to = c.offset(left, y)
-        c.drawn.copy_from_slice(to, original, from, (right - left) * 4u64)
+        let end = to + (right - left) * 4u64
+        unpack(original[from..from + (right - left) * PACKED], mut c.drawn.slice_mut(to, end))
     }
     c.copied[row * c.columns() + column] = 1u8
 }
@@ -276,20 +277,32 @@ priv fn Canvas.take(mut c: Canvas, side: u64, index: u64, x: u64, y: u64) {
 
 /// Copies row `y` of the finished picture into `row`.
 pub fn Canvas.read_row(c: Canvas, original: [u8], y: u64, mut row: [u8]) {
+    assert row.len == c.width * 4u64
+    assert original.len == c.width * c.height * PACKED
+    c.read_span(original, 0u64, y, mut row)
+}
+
+/// Copies the pixels of row `y` that start at column `left` until `row` is full.
+pub fn Canvas.read_span(c: Canvas, original: [u8], left: u64, y: u64, mut row: [u8]) {
     assert c.is_finished()
     assert y < c.height
-    assert row.len == c.width * 4u64
-    let x: u64 = 0u64
-    while x < c.width {
-        let end = std.num.min(x + CELL, c.width)
-        let from = (y * c.width + x) * 4u64
-        let size = (end - x) * 4u64
-        let source = if c.copied[y / CELL * c.columns() + x / CELL] != 0u8 {
+    let right = left + row.len / 4u64
+    assert right <= c.width
+    let x = left
+    while x < right {
+        let end = std.num.min((x / CELL + 1u64) * CELL, right)
+        let to = (x - left) * 4u64
+        let to_end = to + (end - x) * 4u64
+        if c.copied[y / CELL * c.columns() + x / CELL] != 0u8 {
             let at = c.offset(x, y)
-            c.drawn[at..at + size]
-        } else { original[from..from + size] }
-        let copied = std.slice.copy_bytes(mut row[x * 4u64..x * 4u64 + size], source)
-        assert copied == size
+            let copied = std.slice.copy_bytes(
+                mut row[to..to_end], c.drawn[at..at + to_end - to],
+            )
+            assert copied == to_end - to
+        } else {
+            let from = (y * c.width + x) * PACKED
+            unpack(original[from..from + (end - x) * PACKED], mut row[to..to_end])
+        }
         x = end
     }
 }

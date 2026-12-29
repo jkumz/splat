@@ -81,3 +81,18 @@ pub fn Damage.touches(d: Damage, r: raster.Rect) -> bool {
     }
     false
 }
+
+/// Marks every cell that is marked in `from`.
+pub fn Damage.join(mut d: Damage, from: Damage) {
+    assert d.cells.len() == from.cells.len()
+    assert d.columns == from.columns
+    for i in 0u64..from.cells.len() {
+        if from.cells[i] != 0u8 && d.cells[i] == 0u8 {
+            d.cells[i] = 1u8
+            d.marked += 1u64
+        }
+    }
+}
+
+pub fn Damage.columns(d: Damage) -> u64 { d.columns }
+pub fn Damage.rows(d: Damage) -> u64 { d.rows }

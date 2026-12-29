@@ -1,0 +1,44 @@
+/// The untouched picture keeps three bytes a pixel. Its fourth would always be 255, and at 4K that
+/// would cost 8 MB.
+namespace core
+
+pub const PACKED: u64 = 3u64
+
+/// Drops every fourth byte.
+pub fn pack(from: [u8], mut to: [u8]) {
+    assert from.len % 4u64 == 0u64
+    assert to.len == from.len / 4u64 * PACKED
+    for i in 0u64..from.len / 4u64 {
+        to[i * PACKED] = from[i * 4u64]
+        to[i * PACKED + 1u64] = from[i * 4u64 + 1u64]
+        to[i * PACKED + 2u64] = from[i * 4u64 + 2u64]
+    }
+}
+
+/// Puts a fourth byte of 255 after every three.
+pub fn unpack(from: [u8], mut to: [u8]) {
+    assert to.len % 4u64 == 0u64
+    let count = to.len / 4u64
+    assert from.len == count * PACKED
+    // 128 as an index gives 0, which the opaque byte then fills.
+    let order: [u8; 16] = [
+        0u8, 1u8, 2u8, 128u8, 3u8, 4u8, 5u8, 128u8, 6u8, 7u8, 8u8, 128u8, 9u8, 10u8, 11u8, 128u8,
+    ]
+    let alpha: [u8; 16] = [
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+    ]
+    let places = std.simd.u8x16.from_array(order)
+    let opaque = std.simd.u8x16.from_array(alpha)
+    let i: u64 = 0u64
+    // Four pixels a step. Each step reads 16 bytes and uses 12, so the last pixels go one by one.
+    while i + 6u64 <= count {
+        let v = std.simd.u8x16.load(from, i * PACKED).swizzle(places) | opaque
+        std.simd.u8x16.store(v, mut to, i * 4u64)
+        i += 4u64
+    }
+    while i < count {
+        for k in 0u64..PACKED { to[i * 4u64 + k] = from[i * PACKED + k] }
+        to[i * 4u64 + 3u64] = 255u8
+        i += 1u64
+    }
+}
