@@ -40,6 +40,11 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
 A pinned picture stays on top. Drag it, zoom with the wheel, R and L turn it, 1 to 9 and 0 set
 how solid it is, Cmd+C copies it, Cmd+S saves it, Escape closes it.
 
+In the selector Cmd+S saves, Cmd+Shift+S asks for the name and the folder first, and Cmd+O
+saves and opens the picture in a program that you choose. While typing, Cmd+B, I and U make bold,
+slanted and underlined text, Cmd+Shift+X strikes it out, and Cmd+Shift+L, E and R put its lines to
+the left, the middle and the right.
+
 Pictures keep the display's own colours and carry its colour profile.
 Exit status: 0 done, 1 error, 2 cancelled"
 const DELAY_MAX: u64 = 3_600_000u64

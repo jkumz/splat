@@ -34,7 +34,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 
 - If something else has the Print key, free it there or use `--hotkey Ctrl+Print`.
 - i3bar only shows icons of an older kind. The hotkey works without a tray, and `snixembed` can translate.
-- Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize`, `antialiasingPinZoom` and `saveLastRegion`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
+- Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize`, `antialiasingPinZoom`, `saveLastRegion` and, on macOS, `savePathFixed`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
 - The Move tool, Ctrl+M, moves the selection from anywhere. The last selection is kept in `splat/region` in the cache folder, for `--last-region`.
 - Text styles, before or while typing: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline, Ctrl+Shift+X strikeout, Ctrl+Shift+L, E and R for left, middle and right. macOS takes the family's own bold or slanted face where there is one. Otherwise, and always on Linux, `typeset/styles.blood` changes the letters.
 - In the text tool, Ctrl+V pastes.
@@ -47,6 +47,7 @@ For Apple silicon, macOS 15 or later. It was run on one Mac, an M3 Pro with macO
 - The waiting program has an icon in the menu bar; `--no-tray` or `disabledTrayIcon=true` leaves it out and saves some memory. Its menu opens Splat's own settings file and makes it if there is none.
 - macOS asks at the first capture whether Splat may see the screen. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
 - In the selector, Cmd does what Ctrl does on Linux. Accents, Chinese, Japanese and Korean input, and the emoji palette (Ctrl+Cmd+Space) work in the text tool. For pins see `splat --help`.
+- Cmd+Shift+S opens the save panel, `savePathFixed=false` makes Cmd+S do so, too. Cmd+O and its button save the picture and open it in a program from a menu. `mac/panel.blood` has both; they run after the selector is gone, in the capture's own process.
 - One selection cannot span several displays: it stays on the one where it began.
 
 Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts it:
