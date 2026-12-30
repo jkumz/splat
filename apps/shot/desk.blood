@@ -232,7 +232,7 @@ priv fn Desk.send_notice(mut d: Desk, now: u64) {
     }
     // The server may have to start first, so the answer can take long.
     d.link.out.message(bus.CALL, 0u8, server, "Notify", "susssasa{sv}i")
-    d.link.out.put_text("splat")
+    d.link.out.put_text("Splat")
     d.link.out.put32(d.notice_id)
     d.link.out.put_text("")
     d.link.out.put_text_of(d.title[0u64..d.title_size])

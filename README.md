@@ -1,8 +1,8 @@
-# splat
+# Splat
 
 A minimal port of [Flameshot](https://github.com/flameshot-org/flameshot) that uses far less memory while it waits. It is written in [Blood](https://github.com/anomalyco/blood) and was ported in about a day.
 
-I made it because Flameshot was sitting at about 200 MB on my Mac while doing nothing. splat waits at about 9 MB there, or 4 MB without its menu bar icon.
+I made it because Flameshot was sitting at about 200 MB on my Mac while doing nothing. Splat waits at about 9 MB there, or 4 MB without its menu bar icon.
 
 **macOS works and I use it daily. Linux is experimental.** The X11 version is built, but has only run on virtual screens. Wayland is unfinished, and I have paused work on it.
 
@@ -10,7 +10,7 @@ I made it because Flameshot was sitting at about 200 MB on my Mac while doing no
 
 Memory while waiting for the shortcut:
 
-| | Flameshot | splat |
+| | Flameshot | Splat |
 | --- | --- | --- |
 | macOS | 199 to 267 MB | 8 to 9.5 MB |
 | macOS, no menu bar icon | not measured | 3.7 to 4.5 MB |
@@ -38,7 +38,7 @@ brew install jkumz/splat/splat
 splat-install
 ```
 
-Each one starts splat now and every time you log in. Then set it up:
+Each one starts Splat now and every time you log in. Then set it up:
 
 1. If Flameshot is running, quit it. Both programs use Cmd+Shift+X.
 2. Press Cmd+Shift+X.
@@ -77,7 +77,7 @@ The drawing tools are pencil, line, arrow, box, filled box, ellipse, marker, tex
 
 You can save as PNG, WebP, JPEG, BMP, PPM, or TIFF, and as HEIC on macOS. For a small file, choose WebP. My whole display took 234 KB as WebP and 463 KB as PNG, and WebP keeps every pixel as it was. HEIC took 292 KB, and Apple's encoder needed about 67 MB of memory to make it, against under 6 MB for the other two.
 
-The settings window opens from the menu bar or tray icon. splat also reads your existing Flameshot settings, but never changes them. Its own settings go in `~/.config/splat/splat.ini` and win where the two differ.
+The settings window opens from the menu bar or tray icon. Splat also reads your existing Flameshot settings, but never changes them. Its own settings go in `~/.config/splat/splat.ini` and win where the two differ.
 
 Run `splat --help` for the command line options.
 
@@ -91,7 +91,7 @@ Most of the memory I could trace is screenshots. One uncompressed 4K picture tak
 - **On Linux, freed memory does not always go back.** Flameshot frees its screenshots, but the C library keeps the space for later. After three 4K screenshots taken inside the waiting program, it held 73 MB with about 2 MB in use. After three with `flameshot gui`, it held between 7 and 51 MB.
 - **On X11, a copied picture stays uncompressed.** A full 4K screen takes 33 MB until something else is copied. The same picture took 3.9 MB as a PNG.
 
-## What splat does differently
+## What Splat does differently
 
 ### Each screenshot gets its own process
 
@@ -129,7 +129,7 @@ Flameshot is built on Qt, a large library that gives a program the same windows,
 
 While planning the port, I wrote a minimal C program for Linux with only a shortcut, a D-Bus name, and a tray item, to see how much there was to gain. It used 0.4 MB, against 5.8 MB for a freshly started Flameshot. It had no menu, pins, or settings.
 
-Blood has its own UI library, and the first plan was to use it. One of its windows took 126 to 135 MB at 4K when drawn without a graphics card. Plain X11 windows that splat draws itself took about 0.6 MB. So splat calls Apple's frameworks on macOS, and speaks the X11, Wayland, and D-Bus protocols itself on Linux.
+Blood has its own UI library, and the first plan was to use it. One of its windows took 126 to 135 MB at 4K when drawn without a graphics card. Plain X11 windows that Splat draws itself took about 0.6 MB. So Splat calls Apple's frameworks on macOS, and speaks the X11, Wayland, and D-Bus protocols itself on Linux.
 
 The Linux version uses one outside library, HarfBuzz, to turn typed text into the right letter shapes. It loads only when you first type, and takes about 0.17 MB.
 
@@ -139,25 +139,25 @@ On macOS, a menu bar icon needs AppKit, Apple's framework for apps with windows 
 
 ### Memory is allocated once, at the start
 
-splat allocates its working memory at startup and never grows it. This works because the largest size of everything is known up front:
+Splat allocates its working memory at startup and never grows it. This works because the largest size of everything is known up front:
 
 - **Pictures.** The capture process measures your displays first, then reserves enough for the worst case, where you draw over every pixel. A reserved page uses no RAM until something writes to it.
 - **Annotations.** They share 1 MB, divided into 64 pages of 16 KB. Drawing more does not add pages.
 - **Everything else has a fixed limit.** One text can hold 4,096 bytes, for example, and one selector can cover 16 displays.
 
-The code checks each size against its limit before it writes. If a check that should never fail does fail, splat stops instead of writing outside its memory.
+The code checks each size against its limit before it writes. If a check that should never fail does fail, Splat stops instead of writing outside its memory.
 
-In the Linux tests, splat's own code allocated nothing after startup, apart from text and font handling. Apple's frameworks still allocate memory of their own on macOS.
+In the Linux tests, Splat's own code allocated nothing after startup, apart from text and font handling. Apple's frameworks still allocate memory of their own on macOS.
 
 ### The number of annotations has no practical limit
 
-When all 64 pages are full, splat writes the one it used least recently to a temporary file and reuses its space. If you undo back to that annotation, splat reads the page in again. Memory use was the same with 10 annotations as with 100,000.
+When all 64 pages are full, Splat writes the one it used least recently to a temporary file and reuses its space. If you undo back to that annotation, Splat reads the page in again. Memory use was the same with 10 annotations as with 100,000.
 
-The disk is the limit. splat claims the space on disk before it accepts a new annotation. If the disk is full, it refuses that annotation, and undo and export keep working. The system deletes the file when the process exits. A normal screenshot never needs one.
+The disk is the limit. Splat claims the space on disk before it accepts a new annotation. If the disk is full, it refuses that annotation, and undo and export keep working. The system deletes the file when the process exits. A normal screenshot never needs one.
 
 ### Only the changed part is redrawn
 
-While you move an annotation, Flameshot copies the whole picture twice for each mouse movement. I counted 38 full copies for 19 movements. splat keeps the original picture, stores only the small squares that differ from it, and redraws those. The selector used 13 to 14 MB on my Mac while open, and about 25 MB with the side panel.
+While you move an annotation, Flameshot copies the whole picture twice for each mouse movement. I counted 38 full copies for 19 movements. Splat keeps the original picture, stores only the small squares that differ from it, and redraws those. The selector used 13 to 14 MB on my Mac while open, and about 25 MB with the side panel.
 
 ### Why Blood
 
@@ -165,10 +165,10 @@ Blood is not what saves the memory. A Blood test program held on to a freed 4K p
 
 However, Blood looked like a fun and interesting language with great agent ergonomics and I wanted to try it, so here we are.
 
-## What Flameshot has and splat does not
+## What Flameshot has and Splat does not
 
 - Uploads to Imgur.
-- Translations. splat is in English only.
+- Translations. Splat is in English only.
 - Windows and Intel Macs.
 - Full Wayland support.
 
@@ -182,15 +182,15 @@ However, Blood looked like a fun and interesting language with great agent ergon
 
 ## Linux status
 
-- **X11.** Built, with the same features as macOS except HEIC. I tested it in XFCE, KDE, and Openbox sessions on a virtual screen. On a desktop without its own save window, splat saves straight to your folder. On KDE 5.27, the folder picker in Settings does not open at your current folder.
+- **X11.** Built, with the same features as macOS except HEIC. I tested it in XFCE, KDE, and Openbox sessions on a virtual screen. On a desktop without its own save window, Splat saves straight to your folder. On KDE 5.27, the folder picker in Settings does not open at your current folder.
 - **Wayland.** Screenshots, drawing, and the clipboard work in tests on sway. KDE, GNOME, and pins are not built.
 
 ## Build it yourself
 
-[Developing splat](docs/development.md) explains the folders, the tests, and how to build and release.
+[Developing Splat](docs/development.md) explains the folders, the tests, and how to build and release.
 
 ## Licence
 
-splat is under the [GPL v3.0](LICENSE), the same licence as Flameshot. Credit for the design goes to the Flameshot authors.
+Splat is under the [GPL v3.0](LICENSE), the same licence as Flameshot. Credit for the design goes to the Flameshot authors.
 
 The toolbar icons are Material Design Icons, under Apache 2.0. The built-in letters come from Noto Sans, under the SIL Open Font License. Both licences are in `licences`.

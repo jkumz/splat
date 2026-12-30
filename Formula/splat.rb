@@ -20,7 +20,7 @@ class Splat < Formula
     <<~EOS
       To make ~/Applications/Splat.app and start it now and at every login, run:
         splat-install
-      Run it again after every upgrade. Before you uninstall splat, run:
+      Run it again after every upgrade. Before you uninstall Splat, run:
         splat-uninstall
     EOS
   end

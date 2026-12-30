@@ -2,7 +2,7 @@
 # dmg.sh PROGRAM SETUP OUT: makes the disk image for macOS on Linux.
 #
 # It holds one app, `Install Splat.app`: SETUP is its program (`apps/setup_mac`), which runs
-# `dmg/setup.sh`. PROGRAM is splat itself and is not changed. Needs xorriso, hfsprogs, and rcodesign from
+# `dmg/setup.sh`. PROGRAM is Splat itself and is not changed. Needs xorriso, hfsprogs, and rcodesign from
 # `cargo install apple-codesign` (or $RCODESIGN) for the ad hoc signature: without a valid one,
 # macOS calls a downloaded app damaged and does not offer Open Anyway.
 set -euo pipefail

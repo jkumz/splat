@@ -36,12 +36,12 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         return done.returncode, done.stdout + done.stderr, (state / "calls").read_text()
 
     app, agent = home / "Applications/Splat.app", home / "Library/LaunchAgents/splat.hotkey.plist"
-    before = home / "Applications/Shot.app"
-    (before / "Contents").mkdir(parents=True)
-    (before / "Contents/Info.plist").write_text("<string>local.shot</string>")
-    old_agent = home / "Library/LaunchAgents/shot.hotkey.plist"
-    old_agent.parent.mkdir(exist_ok=True)
-    old_agent.write_text("old")
+    (home / "Library/LaunchAgents").mkdir()
+    for name in ("Shot",):
+        (home / f"Applications/{name}.app/Contents").mkdir(parents=True)
+        (home / f"Applications/{name}.app/Contents/Info.plist").write_text(
+            f"<string>local.{name.lower()}</string>")
+        (home / f"Library/LaunchAgents/{name.lower()}.hotkey.plist").write_text("old")
     program("one")
     (state / "flameshot").touch()
     code, said, _ = run("install.sh")
@@ -50,9 +50,11 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     code, said, calls = run("install.sh")
     assert code == 0 and "waits for Cmd+Shift+X" in said and "local.splat" not in calls.split("codesign")[0], (said, calls)
     # The program had another name before. Both would wait for the same key.
-    assert "launchctl bootout gui/%d/shot.hotkey" % os.getuid() in calls, calls
-    assert "tccutil reset ScreenCapture local.shot\n" in calls, calls
-    assert not before.exists() and not old_agent.exists()
+    for name in ("Shot",):
+        assert "launchctl bootout gui/%d/%s.hotkey\n" % (os.getuid(), name.lower()) in calls, calls
+        assert "tccutil reset ScreenCapture local.%s\n" % name.lower() in calls, calls
+        assert not (home / f"Applications/{name}.app").exists()
+        assert not (home / f"Library/LaunchAgents/{name.lower()}.hotkey.plist").exists()
     assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.splat"
     assert plistlib.loads(agent.read_bytes())["ProgramArguments"] == [
         str(app / "Contents/MacOS/splat"), "stay"]

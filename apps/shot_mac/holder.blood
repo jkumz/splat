@@ -51,7 +51,7 @@ const LACKING: str = "this macOS lacks something that is needed"
 priv fn tell_end(done: mac.Registered) -> u8 needs { std.sys.Stdio } {
     assert LACKING.len() > 0u64
     match done {
-        .Taken => stop("another program has this hotkey, maybe splat itself. Try --hotkey"),
+        .Taken => stop("another program has this hotkey, maybe Splat itself. Try --hotkey"),
         .Failed(code) => stop("macOS refused the hotkey, code ${code}"),
         .Yes => stop("the event loop ended"),
     }

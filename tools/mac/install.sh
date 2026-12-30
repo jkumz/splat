@@ -23,13 +23,15 @@ if [ -e "$app" ] && ! grep -q local.splat "$app/Contents/Info.plist" 2> /dev/nul
     fail "$app belongs to something else"
 fi
 # Before 0.1.0 the program was Shot.app. Both would want the same hotkey.
-before="$HOME/Applications/Shot.app"
-if grep -q local.shot "$before/Contents/Info.plist" 2> /dev/null; then
-    launchctl bootout "$me/shot.hotkey" 2> /dev/null
-    rm -rf "$before" "$HOME/Library/LaunchAgents/shot.hotkey.plist"
-    tccutil reset ScreenCapture local.shot
-    echo "Removed the old Shot.app."
-fi
+for before in Shot; do
+    id=$(echo "$before" | tr '[:upper:]' '[:lower:]')
+    grep -q "local.$id<" "$HOME/Applications/$before.app/Contents/Info.plist" 2> /dev/null || continue
+    launchctl bootout "$me/$id.hotkey" 2> /dev/null
+    rm -rf "$HOME/Applications/$before.app"
+    rm -f "$HOME/Library/LaunchAgents/$id.hotkey.plist" "$HOME/Library/Logs/$before.log"
+    tccutil reset ScreenCapture "local.$id"
+    echo "Removed the old $before.app."
+done
 # The one from last time, and one that was started from a terminal.
 launchctl bootout "$me/$name" 2> /dev/null
 pkill -U "$(id -u)" -f '^[^ ]*/(splat|shot)( stay)?( --no-tray)?( --hotkey [^ ]*)?$'

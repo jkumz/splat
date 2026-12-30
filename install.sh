@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the latest release of splat:
+# Installs the latest release of Splat:
 #
 #   curl -fsSL https://raw.githubusercontent.com/jkumz/splat/main/install.sh | bash
 #

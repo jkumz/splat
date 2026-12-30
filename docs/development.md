@@ -1,4 +1,4 @@
-# Developing splat
+# Developing Splat
 
 Design reviews are in `reviews`. They still describe encrypted temporary files with a key in every message. That is gone: temporary files have no name, only the user can open them, and each page has a checksum. On macOS a picture that is pinned, or copied or saved from a pin, goes from program to program in shared memory.
 

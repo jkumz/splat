@@ -375,7 +375,7 @@ def test_notices():
         r.call(*MENU, "Event", V("(isvu)", (id, "clicked", V("s", ""), 0)))
     def words(call):
         app, replaces, icon, title, body, actions, hints, wait = call[2]
-        assert (app, icon, actions, wait) == ("splat", "", [], -1)
+        assert (app, icon, actions, wait) == ("Splat", "", [], -1)
         assert hints == {"urgency": 1, "desktop-entry": "splat"}
         assert call[3].get_child_value(6).lookup_value("urgency", None).get_type_string() == "y"
         return title, body, replaces

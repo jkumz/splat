@@ -25,7 +25,7 @@ except (OSError, IndexError): sys.exit(1)
 """
 
 
-def run(answer, options=None, fails=False):
+def run(answer, options=None, fails=False, called="splat"):
     """Returns what was run, what was asked, and the exit code."""
     with tempfile.TemporaryDirectory() as home:
         inside = home + "/Install Splat.app/Contents/Resources"
@@ -45,11 +45,11 @@ def run(answer, options=None, fails=False):
             open(inside + "/" + name, "w").write(body)
         gzip.open(inside + "/splat.gz", "wb").write(b"program")
         if options is not None:
-            app = home + "/Applications/Splat.app/Contents"
+            app = home + "/Applications/%s.app/Contents" % called.capitalize()
             os.makedirs(app)
             os.makedirs(home + "/Library/LaunchAgents")
-            open(app + "/Info.plist", "w").write("local.splat")
-            with open(home + "/Library/LaunchAgents/splat.hotkey.plist", "wb") as f:
+            open(app + "/Info.plist", "w").write("local." + called)
+            with open(home + "/Library/LaunchAgents/%s.hotkey.plist" % called, "wb") as f:
                 plistlib.dump({"ProgramArguments": ["/x/splat", "stay"] + options}, f)
         log = home + "/log"
         done = subprocess.run(["bash", inside + "/setup.sh"], capture_output=True, text=True,
@@ -76,4 +76,4 @@ for options in (None, []):
     assert (ran, code) == ("", 0) and asked.count("--\n") == 1, (ran, asked, code)
 ran, asked, code = run("Install", None, fails=True)
 assert code == 1 and "not installed.\n\nFlameshot is running. OK" in asked, (asked, code)
-print("setup.sh: 9 runs, all as wanted")
+print("setup.sh: 10 runs, all as wanted")

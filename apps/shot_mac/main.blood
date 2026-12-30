@@ -273,7 +273,7 @@ priv fn change_login(o: Options) -> u8
     if home.len() == 0u64 { return stop("HOME is not set") }
     if o.login == Login.Off {
         files.stay_away_at_login(home) catch { _ => return stop("cannot remove the file") }
-        std.sys.Stdio.eprintln("splat does not start at login any more. One that runs goes on.")
+        std.sys.Stdio.eprintln("Splat does not start at login any more. One that runs goes on.")
         return 0u8
     }
     let program = mac.own_path() catch { _ => return stop("cannot find my own file") }
@@ -291,7 +291,7 @@ priv fn change_login(o: Options) -> u8
     let path = files.start_at_login(home, words.view_of()) catch {
         _ => return stop("cannot write to ${home}/Library/LaunchAgents")
     }
-    std.sys.Stdio.eprintln("splat waits for its hotkey from the next login on.")
+    std.sys.Stdio.eprintln("Splat waits for its hotkey from the next login on.")
     std.sys.Stdio.eprintln("Leave the program where it is: ${program}")
     std.sys.Stdio.eprintln("macOS reads ${path}. splat login --off removes it.")
     0u8
