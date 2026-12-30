@@ -147,6 +147,31 @@ def check_hex():
         x.key(c)
     x.key(ESCAPE)
     assert box_colour(p) == (255, 0, 0), "an unfinished number changed the colour"
+    # The mark on the disc stands where the typed colour is, and the strip keeps its hue.
+    ring = [(4.5 * math.cos(k * math.pi / 8), 4.5 * math.sin(k * math.pi / 8)) for k in range(16)]
+    for name in ("d02468", "68d024", "2468d0", "d068c0", "48c0b0", "a0c830"):
+        want = [int(name[i:i + 2], 16) for i in (0, 2, 4)]
+        p = start()
+        click((60, 288))
+        for c in name:
+            x.key(c)
+        x.key(ENTER)
+        hue, part, value = colorsys.rgb_to_hsv(*(v / 255 for v in want))
+        place = (MIDDLE[0] + part * RADIUS * math.cos(hue * 2 * math.pi),
+                 MIDDLE[1] - part * RADIUS * math.sin(hue * 2 * math.pi))
+        def mark():
+            """The middle of the darkest ring on the disc."""
+            seen = screen().max(axis=2).astype(int)
+            def dark(at):
+                return sum(seen[int(at[1] + b), int(at[0] + a)] for a, b in ring)
+            around = [(MIDDLE[0] + a, MIDDLE[1] + b) for a in range(-72, 73) for b in range(-72, 73)
+                      if a * a + b * b < 72 * 72]
+            return min(around, key=dark)
+        wait_for(lambda: math.dist(mark(), place) <= 1.5, f"the mark for {name} at {place}")
+        click((STRIP, STRIP_TOP))
+        got = box_colour(p)
+        full = [255 * w for w in colorsys.hsv_to_rgb(hue, part, 1.0)]
+        assert all(abs(g - w) <= 2.5 for g, w in zip(got, full)), (name, got, full)
     print("ok number of a colour")
 
 def check_grab():
