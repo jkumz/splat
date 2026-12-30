@@ -21,6 +21,10 @@ The macOS numbers come from one M3 Pro with a 3456 x 2234 display and Flameshot 
 
 The Linux numbers count private memory on a virtual 4K screen. The 73 MB applies to small selections captured directly through X11 inside Flameshot's waiting program. Other ways of taking three screenshots left it holding between 7 and 140 MB.
 
+## Benchmarks
+
+See [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Install
 
 On a Mac, you need Apple silicon and macOS 15 or later. Pick one of these:
