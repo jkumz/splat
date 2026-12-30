@@ -48,6 +48,7 @@ PLIST
 python3 tools/mac/signed.py "$app/Contents/MacOS/setup"
 
 # A plain image, which macOS opens like a compressed one. The same input gives the same bytes.
+# Without -r or -J macOS shows the names as short capitals and the app is no app.
 find "$work/disk" -exec touch -h -d @0 {} +
 rm -f "$out"
-SOURCE_DATE_EPOCH=0 xorrisofs -quiet -r -V Splat -o "$out" "$work/disk"
+SOURCE_DATE_EPOCH=0 xorrisofs -quiet -r -J -V Splat -o "$out" "$work/disk"
