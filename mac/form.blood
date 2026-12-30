@@ -1,0 +1,405 @@
+/// A window with fields, a line for each, and buttons under them. For the settings.
+///
+/// No class of ours and no callbacks. The window runs like a question: every button sends itself
+/// to the application's own `stopModalWithCode:`, so the answer is the button that was pressed.
+namespace mac
+
+pub const ROWS_MAX: u64 = 16u64
+const VERTICAL: i64 = 1i64
+/// Places in a row or a column of views, as in NSLayoutConstraint.h.
+const TRAILING: i64 = 6i64
+const MIDDLE: i64 = 10i64
+/// The place of a grid's column at its right edge.
+const COLUMN_TRAILING: i64 = 3i64
+const TITLED: u64 = 1u64
+const CLOSABLE: u64 = 2u64
+const CLOSE_BUTTON: u64 = 0u64
+const FIELD_WIDTH: f64 = 300.0
+const WELL_WIDTH: f64 = 52.0
+const WELL_HEIGHT: f64 = 24.0
+const EDGE: f64 = 20.0
+/// Longer lists are cut. A menu of that length is already hard to use.
+const NAMES_MAX: u64 = 2_000u64
+
+@target(os: "macos")
+pub shareable extern service Forms {
+    @objc("labelWithString:") fn label(c: Object, text: Object) -> Object
+    @objc("textFieldWithString:") fn field(c: Object, text: Object) -> Object
+    @objc("stringValue") fn value(o: Object) -> Object
+    @objc("setStringValue:") fn set_value(o: Object, text: Object)
+    @objc("checkboxWithTitle:target:action:")
+    fn checkbox(c: Object, title: Object, target: u64, action: u64) -> Object
+    @objc("buttonWithTitle:target:action:")
+    fn button(c: Object, title: Object, target: Object, action: u64) -> Object
+    @objc("state") fn state(o: Object) -> i64
+    @objc("setState:") fn set_state(o: Object, state: i64)
+    @objc("addItemWithTitle:") fn add_name(popup: Object, title: Object)
+    @objc("titleOfSelectedItem") fn chosen_name(popup: Object) -> Option<Object>
+    @objc("indexOfItemWithTitle:") fn place_of(popup: Object, title: Object) -> i64
+    @objc("selectItemAtIndex:") fn choose(popup: Object, index: i64)
+    @objc("sharedFontManager") fn fonts(c: Object) -> Object
+    @objc("availableFontFamilies") fn families(manager: Object) -> Object
+    @objc("color") fn colour(well: Object) -> Object
+    @objc("setColor:") fn set_colour(well: Object, colour: Object)
+    @objc("sRGBColorSpace") fn usual_space(c: Object) -> Object
+    @objc("colorUsingColorSpace:") fn in_space(colour: Object, space: Object) -> Option<Object>
+    @objc("colorWithSRGBRed:green:blue:alpha:")
+    fn mix(c: Object, red: f64, green: f64, blue: f64, alpha: f64) -> Object
+    @objc("redComponent") fn red(colour: Object) -> f64
+    @objc("greenComponent") fn green(colour: Object) -> f64
+    @objc("blueComponent") fn blue(colour: Object) -> f64
+    @objc("sharedColorPanel") fn colour_panel(c: Object) -> Object
+    @objc("setWorksWhenModal:") fn work_beside(panel: Object, yes: bool)
+    @objc("systemRedColor") fn warning(c: Object) -> Object
+    @objc("setTextColor:") fn set_text_colour(field: Object, colour: Object)
+    @objc("gridViewWithViews:") fn grid(c: Object, rows: Object) -> Object
+    @objc("columnAtIndex:") fn column(grid: Object, index: i64) -> Object
+    @objc("setXPlacement:") fn set_placement(column: Object, how: i64)
+    @objc("setRowSpacing:") fn set_row_space(grid: Object, points: f64)
+    @objc("setColumnSpacing:") fn set_column_space(grid: Object, points: f64)
+    @objc("stackViewWithViews:") fn stack(c: Object, views: Object) -> Object
+    @objc("setOrientation:") fn set_direction(stack: Object, how: i64)
+    @objc("setAlignment:") fn set_alignment(stack: Object, how: i64)
+    @objc("setSpacing:") fn set_spacing(stack: Object, points: f64)
+    @objc("setEdgeInsets:") fn set_edges(stack: Object, move edges: Rect)
+    @objc("widthAnchor") fn width(view: Object) -> Object
+    @objc("heightAnchor") fn height(view: Object) -> Object
+    @objc("constraintEqualToConstant:") fn fixed(anchor: Object, points: f64) -> Object
+    @objc("setActive:") fn set_active(rule: Object, yes: bool)
+    @objc("setContentView:") fn set_content(window: Object, view: Object)
+    @objc("fittingSize") fn natural_size(view: Object) -> Point
+    @objc("setContentSize:") fn set_size(window: Object, move size: Point)
+    @objc("standardWindowButton:") fn own_button(window: Object, which: u64) -> Option<Object>
+    @objc("setAction:") fn set_action(button: Object, action: u64)
+    @objc("setKeyEquivalent:") fn set_key(button: Object, key: Object)
+    @objc("center") fn centre(window: Object)
+    @objc("runModalForWindow:") fn ask(app: Object, window: Object) -> i64
+    @objc("UTF8String") fn bytes_of(text: Object) -> u64
+    @objc("makeFirstResponder:") fn leave_field(window: Object, none: u64) -> bool
+    @objc("setCanChooseDirectories:") fn take_folders(panel: Object, yes: bool)
+    @objc("setCanChooseFiles:") fn take_files(panel: Object, yes: bool)
+    @objc("setCanCreateDirectories:") fn make_folders(panel: Object, yes: bool)
+}
+
+/// What a line of the window holds. Every value is a text: a switch is "true" or "false", a
+/// colour is `#rrggbb`, and of a list it is the name.
+pub enum Field { Words, Folder, Switch, Colour, Choice(Vec<str>), Font }
+
+pub struct Item { pub label: str, pub field: Field, pub value: str }
+
+@derive(Copy, Eq)
+pub enum Pressed { Save, Cancel, File, Browse }
+
+pub struct Form {
+    priv window: Object
+    /// The control of each line, in order.
+    priv controls: Vec<Object>
+    priv problem: Object
+    priv save: Object
+    priv file: Object
+    /// Beside the folder. There is at most one.
+    priv browse: Option<Object>
+}
+
+/// Text for the system. One that cannot be shown is empty.
+priv fn shown(words: str) -> Object needs { Shots, Kit, Panels } fails { Error } {
+    let text = text_of(words)? ?? Kit.text(class(c"NSString")?, c"")
+    assert text.raw != 0u64
+    text
+}
+
+/// What a text object of the system says.
+priv fn read_words(text: Object) -> str needs { System, Panels, Forms } {
+    assert text.raw != 0u64
+    let words = words_at(Forms.bytes_of(text)) ?? ""
+    assert words.len() < FULL_PATH_MAX
+    words
+}
+
+priv fn hold_size(view: Object, width: f64, height: f64) needs { Forms } {
+    assert view.raw != 0u64
+    assert width > 0.0
+    Forms.set_active(Forms.fixed(Forms.width(view), width), true)
+    if height > 0.0 { Forms.set_active(Forms.fixed(Forms.height(view), height), true) }
+}
+
+/// Views beside each other, or below each other. The list's owner is the pool.
+priv fn stacked(views: [Object], upright: bool) -> Object needs { Shots, Kit, Panels, Forms }
+    fails { Error } {
+    assert views.len > 0u64
+    let list = Shots.no_items(class(c"NSMutableArray")?)
+    for view in views {
+        assert view.raw != 0u64
+        Panels.append(list, view)
+    }
+    let stack = Forms.stack(class(c"NSStackView")?, list)
+    if upright { Forms.set_direction(stack, VERTICAL) }
+    Forms.set_alignment(stack, if upright { TRAILING } else { MIDDLE })
+    stack
+}
+
+/// A button that ends the question with itself as the answer.
+priv fn App.answer_button(a: App, title: str) -> Object
+    needs { Shots, Kit, Layers, Panels, Forms } fails { Error } {
+    assert title.len() > 0u64
+    let button = Forms.button(
+        class(c"NSButton")?, shown(title)?, a.app, Layers.selector(c"stopModalWithCode:"),
+    )
+    assert button.raw != 0u64
+    button
+}
+
+priv fn popup_of(names: [str]) -> Object needs { Shots, Kit, Panels, Forms } fails { Error } {
+    assert names.len > 0u64
+    assert names.len <= NAMES_MAX
+    let popup = Kit.lend(Kit.init(Kit.alloc(class(c"NSPopUpButton")?)))
+    for name in names { Forms.add_name(popup, shown(name)?) }
+    popup
+}
+
+/// The first name of the list stands for no font of the user's own.
+pub const USUAL_FONT: str = "Usual font"
+
+priv fn font_popup() -> Object needs { Shots, Kit, Panels, Forms } fails { Error } {
+    let popup = popup_of([USUAL_FONT])?
+    let all = Forms.families(Forms.fonts(class(c"NSFontManager")?))
+    let count = std.num.min(Shots.count(all), NAMES_MAX)
+    for i in 0u64..count { Forms.add_name(popup, Shots.item(all, i)) }
+    assert popup.raw != 0u64
+    popup
+}
+
+priv fn control_for(line: Item) -> Object needs { Shots, Kit, Panels, Forms } fails { Error } {
+    assert line.label.len() > 0u64
+    match line.field {
+        .Words | .Folder => {
+            let field = Forms.field(class(c"NSTextField")?, shown("")?)
+            hold_size(field, FIELD_WIDTH, 0.0)
+            field
+        }
+        .Switch => Forms.checkbox(class(c"NSButton")?, shown(line.label)?, 0u64, 0u64),
+        .Colour => {
+            let well = Kit.lend(Kit.init(Kit.alloc(class(c"NSColorWell")?)))
+            hold_size(well, WELL_WIDTH, WELL_HEIGHT)
+            well
+        }
+        .Choice(names) => popup_of(names.view_of())?,
+        .Font => font_popup()?,
+    }
+}
+
+/// Makes the window. It shows when it is asked.
+pub fn App.open_form(a: App, title: str, lines: [Item]) -> Form
+    needs { System, Shots, Kit, Layers, Panels, Menus, Forms } fails { Error } {
+    assert lines.len > 0u64
+    assert lines.len <= ROWS_MAX
+    let rows = Shots.no_items(class(c"NSMutableArray")?)
+    let controls = std.Vec.with_capacity<Object>(lines.len)
+    let browse: Option<Object> = .None
+    let fields = class(c"NSTextField")?
+    for line in lines {
+        let control = control_for(line)?
+        controls.push(control)
+        let row = Shots.no_items(class(c"NSMutableArray")?)
+        let label = if line.field is .Switch { "" } else { line.label.clone() }
+        Panels.append(row, Forms.label(fields, shown(label)?))
+        if line.field is .Folder {
+            let button = a.answer_button("Choose…")?
+            browse = .Some(button)
+            Panels.append(row, stacked([control, button], false)?)
+        } else { Panels.append(row, control) }
+        Panels.append(rows, row)
+    }
+    let grid = Forms.grid(class(c"NSGridView")?, rows)
+    Forms.set_placement(Forms.column(grid, 0i64), COLUMN_TRAILING)
+    Forms.set_row_space(grid, 10.0)
+    Forms.set_column_space(grid, 8.0)
+    let problem = Forms.label(fields, shown("")?)
+    Forms.set_text_colour(problem, Forms.warning(class(c"NSColor")?))
+    let file = a.answer_button("Open File")?
+    let cancel = a.answer_button("Cancel")?
+    let save = a.answer_button("Save")?
+    Forms.set_key(cancel, shown("\x1b")?)
+    Forms.set_key(save, shown("\r")?)
+    let buttons = stacked([file, cancel, save], false)?
+    let window = a.form_window(title, stacked([grid, problem, buttons], true)?)?
+    let form = Form {
+        window: window, controls: move controls, problem: problem, save: save, file: file,
+        browse: browse,
+    }
+    for i in 0u64..lines.len { form.set(i, lines[i].field, lines[i].value)? }
+    form
+}
+
+/// A titled window around a view. Its red button answers like "Cancel": it is no known button.
+priv fn App.form_window(a: App, title: str, content: Object) -> Object
+    needs { Shots, Kit, Layers, Panels, Menus, Forms } fails { Error } {
+    assert content.raw != 0u64
+    Forms.set_spacing(content, 14.0)
+    Forms.set_edges(content, move Rect { x: EDGE, y: EDGE, width: EDGE, height: EDGE })
+    let window = Kit.init_panel(
+        Kit.alloc(class(c"NSWindow")?), move Rect { x: 0.0, y: 0.0, width: 500.0, height: 400.0 },
+        TITLED | CLOSABLE, BUFFERED, false,
+    )
+    assert window.raw != 0u64
+    Kit.set_released(window, false)
+    Kit.set_title(window, shown(title)?)
+    Forms.set_content(window, content)
+    Forms.set_size(window, move Forms.natural_size(content))
+    Forms.centre(window)
+    if Forms.own_button(window, CLOSE_BUTTON) is .Some(button) {
+        Menus.set_target(button, a.app)
+        Forms.set_action(button, Layers.selector(c"stopModalWithCode:"))
+    }
+    // The colours have a window of their own, which must work while ours asks.
+    Forms.work_beside(Forms.colour_panel(class(c"NSColorPanel")?), true)
+    window
+}
+
+/// Two digits of `#rrggbb` as a part of 1.
+priv fn part_of(name: str, at: u64) -> f64 {
+    assert name.len() == 7u64
+    assert at < 6u64
+    let value = 0u32
+    for i in at..at + 2u64 {
+        let low = name.byte(i) | 32u8
+        let digit = if low >= 97u8 && low <= 102u8 { low - 87u8 }
+            else if low >= 48u8 && low <= 57u8 { low - 48u8 } else { 0u8 }
+        value = value * 16u32 + digit.to_u32()
+    }
+    value.to_f64() / 255.0
+}
+
+/// Puts a value into a line.
+pub fn Form.set(mut f: Form, index: u64, field: Field, value: str)
+    needs { Shots, Kit, Panels, Forms } fails { Error } {
+    assert index < f.controls.len()
+    let control = f.controls[index]
+    match field {
+        .Words | .Folder => Forms.set_value(control, shown(value)?),
+        .Switch => Forms.set_state(control, if value == "true" { 1i64 } else { 0i64 }),
+        .Colour => {
+            assert value.len() == 7u64
+            Forms.set_colour(control, Forms.mix(
+                class(c"NSColor")?, part_of(value, 1u64), part_of(value, 3u64),
+                part_of(value, 5u64), 1.0,
+            ))
+        }
+        .Choice(_) | .Font => {
+            let name = shown(value)?
+            let place = Forms.place_of(control, name)
+            // A font that is not here now stays the user's choice.
+            if place < 0i64 && value.len() > 0u64 {
+                Forms.add_name(control, name)
+                place = Forms.place_of(control, name)
+            }
+            Forms.choose(control, std.num.max(place, 0i64))
+        }
+    }
+}
+
+/// Reads a line.
+pub fn Form.value(f: Form, index: u64, field: Field) -> str
+    needs { System, Shots, Kit, Panels, Forms } fails { Error } {
+    assert index < f.controls.len()
+    let control = f.controls[index]
+    match field {
+        .Words | .Folder => read_words(Forms.value(control)),
+        .Switch => if Forms.state(control) == 1i64 { "true" } else { "false" },
+        .Colour => {
+            let space = Forms.usual_space(class(c"NSColorSpace")?)
+            // A pattern of a picture is a colour, too, but has no numbers.
+            let .Some(c) = Forms.in_space(Forms.colour(control), space) else { return "#ff0000" }
+            colour_name([Forms.red(c), Forms.green(c), Forms.blue(c)])
+        }
+        .Choice(_) | .Font => {
+            let .Some(name) = Forms.chosen_name(control) else { return "" }
+            read_words(name)
+        }
+    }
+}
+
+/// `#rrggbb` for whole numbers up to 255.
+pub fn name_of_colour(red: u8, green: u8, blue: u8) -> str {
+    let name = colour_name([
+        red.to_f64() / 255.0, green.to_f64() / 255.0, blue.to_f64() / 255.0,
+    ])
+    assert name.len() == 7u64
+    name
+}
+
+/// `#rrggbb` for three parts of 1. Wide displays give parts beyond that range.
+fn colour_name(parts: [f64; 3]) -> str {
+    assert parts.len == 3u64
+    let text: [u8; 7] = [35u8; 7]
+    for i in 0u64..3u64 {
+        let part = if parts[i] > 0.0 { std.num.min(parts[i], 1.0) } else { 0.0 }
+        let value = (part * 255.0).round().to_u8()
+        for k in 0u64..2u64 {
+            let digit = if k == 0u64 { value / 16u8 } else { value % 16u8 }
+            text[1u64 + i * 2u64 + k] = if digit < 10u8 { 48u8 + digit } else { 87u8 + digit }
+        }
+    }
+    assert text[0u64] == 35u8
+    std.bytes.to_str(text) catch { _ => "#ff0000" }
+}
+
+/// Shows a problem above the buttons, or nothing.
+pub fn Form.complain(f: Form, words: str) needs { Shots, Kit, Panels, Forms } fails { Error } {
+    assert words.len() < 200u64
+    assert f.problem.raw != 0u64
+    Forms.set_value(f.problem, shown(words)?)
+}
+
+/// Shows the window and waits for a button. In practice "Save" presses itself.
+pub fn App.ask_form(a: App, f: Form, mut seat: Seat, practice: bool) -> Pressed
+    needs { System, Shots, Kit, Layers, Panes, Stage, Menus, Panels, Forms,
+        std.sys.Clock } fails { Error } {
+    assert f.window.raw != 0u64
+    a.add_edit_menu()?
+    a.come_forward(mut seat)?
+    if practice {
+        let modes = Shots.no_items(class(c"NSMutableArray")?)
+        Panels.append(modes, Kit.text(class(c"NSString")?, c"NSModalPanelRunLoopMode"))
+        Panels.do_later(
+            f.save, Layers.selector(c"performClick:"), 0u64, PRACTICE_SECONDS, modes,
+        )
+        // The question ends only when an event follows, which a real press brings along.
+        if own_event(0i64) is .Some(e) {
+            Panels.do_later(
+                a.app, Layers.selector(c"postEvent:atStart:"), e.raw, 1.5 * PRACTICE_SECONDS,
+                modes,
+            )
+        }
+    }
+    let answer = Forms.ask(a.app, f.window)
+    assert answer != 0i64
+    // A field that is being edited gives its text only when it loses the keys.
+    let _ = Forms.leave_field(f.window, 0u64)
+    if answer == f.save.raw.to_i64() { return Pressed.Save }
+    if answer == f.file.raw.to_i64() { return Pressed.File }
+    if f.browse is .Some(button) && answer == button.raw.to_i64() { return Pressed.Browse }
+    Pressed.Cancel
+}
+
+pub fn Form.close(f: Form) needs { Kit } {
+    assert f.window.raw != 0u64
+    Kit.hide(f.window, 0u64)
+    Kit.drop(f.window)
+}
+
+/// Asks for a folder, from inside the window's question.
+pub fn App.ask_folder(a: App, now: str) -> Answer
+    needs { System, Shots, Kit, Layers, Panels, Forms } fails { Error } {
+    assert a.app.raw != 0u64
+    let panel = Panels.open_panel(class(c"NSOpenPanel")?)
+    Forms.take_folders(panel, true)
+    Forms.take_files(panel, false)
+    Forms.make_folders(panel, true)
+    if now.starts_with("/") {
+        if text_of(now)? is .Some(path) {
+            Panels.set_folder(panel, Panels.folder(class(c"NSURL")?, path, true))
+        }
+    }
+    a.answer_of(panel, false)?
+}

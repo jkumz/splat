@@ -69,6 +69,38 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     (other / "flameshot").mkdir(parents=True)
     (other / "flameshot/flameshot.ini").write_text("disabledTrayIcon=true")
     assert "tray=false" in run(XDG_CONFIG_HOME=str(other)) and "tray=true" in run(XDG_CONFIG_HOME="x", cwd=base)
+    # Changing one value. Qt itself reads the result, and nothing else in the file changes.
+    from PyQt5.QtCore import QSettings
+    rng = random.Random(7)
+    pieces = ["a", "ü", "日本", " ", '"', "\\", ",", ";", "=", "%F", "@", "@@", "#", "[x]", "/", "1"]
+    keys = [("General", "filenamePattern"), ("General", "jpegQuality"), ("Shortcuts", "TAKE_SCREENSHOT")]
+    olds = ["", "; mine", "[General]\n;jpegQuality=1\n", "[Shortcuts]\nTAKE_SCREENSHOT=F1 ; old\n\n[General]\nfoo=1, 2",
+            "\ufeff[General]\r\njpegQuality=3\r\njpegQuality=4\r\n[Other]\r\njpegQuality=5\r\n",
+            "jpegQuality=8\n[Shortcuts]\nx=\"a\\\\\"\n", text]
+    def everything():
+        s = QSettings(str(file), QSettings.IniFormat)
+        s.setIniCodec("UTF-8")
+        return {key: s.value(key) for key in s.allKeys()}
+    for n in range(200):
+        file.write_text(rng.choice(olds), newline="")
+        wanted = everything()
+        comments = [line for line in file.read_text().splitlines() if line.startswith(";")]
+        for part, key in rng.sample(keys, rng.randrange(1, 4)):
+            value = "".join(rng.choices(pieces, k=rng.randrange(7)))
+            run("set", part, key, value)
+            wanted[key if part == "General" else f"{part}/{key}"] = value
+        assert everything() == wanted, (n, file.read_text(), everything(), wanted)
+        assert [line for line in file.read_text().splitlines() if line.startswith(";")] == comments
+    assert file.stat().st_mode & 0o777 == 0o600 and [f.name for f in file.parent.iterdir()] == ["splat.ini"]
+    # A link stays one.
+    real = pathlib.Path(base, "real.ini")
+    real.write_text("jpegQuality=8\n")
+    file.unlink()
+    file.symlink_to(real)
+    run("set", "General", "jpegQuality", "9")
+    assert file.is_symlink() and real.read_text() == "jpegQuality=9\n"
+    file.unlink()
+    print("ok changes, as Qt reads them")
     # Each size goes to its own tools and to no others.
     for key, places in {"Rectangle": [4], "Marker": [6], "CircleCounter": [8], "Pixelate": [9]}.items():
         means(f"draw{key}Size=5", sizes="".join("5 " if i in places else "0 " for i in range(13)))

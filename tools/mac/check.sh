@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu practice pin_practice files panels.
+# menu practice pin_practice files panels panel settings.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -158,6 +158,49 @@ panels() {
     said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=open ./splat gui 2> "$work/said")
     grep footprint "$work/said"
     case "$said" in *"/usr/bin/open -a "*.app*check*) echo "PASS Open With";; *) echo "FAIL Open With: $said $(tail -1 "$work/said")";; esac
+}
+
+# The side panel, picking a colour and the settings window, all by themselves.
+panel() {
+    local want fonts
+    echo "== The side panel, about 5 seconds. Hands off."
+    SPLAT_STATS=1 SPLAT_PRACTICE=panel ./splat gui -p "$work/panel.png" > /dev/null 2> "$work/said"
+    cat "$work/said"
+    fonts=$(sed -n 's/^fonts: \([0-9]*\), annotations: 1$/\1/p' "$work/said")
+    if [ "${fonts:-0}" -gt 20 ]; then echo "PASS the list of fonts and of annotations"
+    else echo "FAIL the lists: $(tail -1 "$work/said")"; fi
+    # The box was drawn 100 pixels large, 200 from the left and 300 from the top of the selection.
+    want=$(sed -n 's/^picked: //p' "$work/said")
+    if pixels "$work/panel.png" "$work/panel.bmp" && [ -n "$want" ] &&
+        [ "$(colour_at "$work/panel.bmp" 250 350)" = "$want" ]; then echo "PASS the picked colour was drawn"
+    else echo "FAIL picked $want, drawn $(colour_at "$work/panel.bmp" 250 350)"; fi
+}
+
+# The colour of one pixel of a BMP from sips, as #rrggbb.
+colour_at() {
+    local start width height bits row at b
+    [ -s "$1" ] || return
+    number() { od -An -t u"$3" -j "$2" -N "$3" "$1" | tr -d ' '; }
+    start=$(number "$1" 10 4); width=$(number "$1" 18 4); height=$(od -An -t d4 -j 22 -N 4 "$1" | tr -d ' ')
+    bits=$(number "$1" 28 2); row=$(((width * bits / 8 + 3) / 4 * 4))
+    if [ "$height" -gt 0 ]; then at=$((start + (height - 1 - $3) * row + $2 * bits / 8))
+    else at=$((start + $3 * row + $2 * bits / 8)); fi
+    b=$(od -An -t x1 -j "$at" -N 3 "$1" | tr -d ' ')
+    echo "#${b:4:2}${b:2:2}${b:0:2}"
+}
+
+settings() {
+    local file=$work/splat/splat.ini line missing=""
+    echo "== The settings window, about 5 seconds. It fills itself in, saves and closes. Hands off."
+    mkdir -p "$work/splat"
+    printf '; mine\n[General]\njpegQuality=60\n' > "$file"
+    XDG_CONFIG_HOME="$work" SPLAT_PRACTICE=settings ./splat settings 2>&1
+    for line in "; mine" jpegQuality=60 saveAsFileExtension=tiff drawFontSize=12 fontFamily=Helvetica \
+        saveLastRegion=true 'filenamePattern="ü %F"'; do grep -qxF "$line" "$file" || missing="$missing [$line]"; done
+    # The system may round a colour by one step on its way through the window.
+    grep -qE '^drawColor=#1[123](7f|80|81)(ef|f0|f1)$' "$file" || missing="$missing [drawColor]"
+    if [ -z "$missing" ]; then echo "PASS the settings window"
+    else echo "FAIL the settings window, not in the file:$missing"; cat "$file"; fi
 }
 
 # A pin copies itself 100 times and closes. Its memory has to come to rest.

@@ -16,7 +16,7 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
                    taken by their place on a US keyboard. Goes before the settings
   --no-tray        no icon in the menu bar, which saves memory
-  settings         open the settings file. Flameshot's own counts too, but goes after it
+  settings         open the settings. Flameshot's own file counts too, but goes after them
   folder           open the folder where pictures are saved
   login            start like that at every login, or no more with --off. Only from
                    inside Splat.app, which install.sh makes
@@ -61,7 +61,7 @@ pub struct Options {
     /// Stay in the background and wait for the hotkey.
     pub stay: bool
     pub no_tray: bool
-    /// Open the settings file.
+    /// Open the settings.
     pub edit: bool
     /// Show the folder with the pictures.
     pub show_folder: bool

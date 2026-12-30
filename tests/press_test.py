@@ -21,6 +21,15 @@ QT = {"Ctrl+Shift+X": "7:768", "Meta+Alt+S": "1:6144", "F13": "105:0", "Meta+Shi
       "Shift+X": "none", "": "none", "Ctrl+X, Ctrl+C": "none"}
 assert run("qt", *QT) == list(QT.values())
 
+# Between Qt's words and those on a Mac: the same key either way.
+def words(way, text):
+    return subprocess.run([sys.argv[1], "words", way, text], check=True, capture_output=True, text=True).stdout[:-1]
+assert words("qt", "Ctrl+Shift+X") == "Command+Shift+X" and words("qt", "Meta+Alt+s") == "Control+Option+S"
+assert words("mac", "cmd+option+ctrl+f5") == "Ctrl+Alt+Meta+f5" and words("mac", "Foo+x") == "Foo+X"
+for text, code in KEYS.items():
+    if code != "none":
+        assert run("qt", words("mac", text)) == [code] == run("key", words("qt", words("mac", text))), text
+
 for text in ("/a b/c", "it's", "''", "$HOME `ls` \\ \"", "", "ü 日本", "a\nb;c"):
     said = subprocess.run([sys.argv[1], "quote", text], check=True, capture_output=True, text=True).stdout
     heard = subprocess.run(["/bin/sh", "-c", "printf %s " + said], check=True, capture_output=True, text=True)

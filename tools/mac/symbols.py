@@ -26,7 +26,9 @@ HEADERS = [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
          "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem "
          "NSResponder NSWorkspace NSRunningApplication NSImage NSTextInputContext NSTextInputClient "
-         "NSSavePanel NSOpenPanel"),
+         "NSSavePanel NSOpenPanel NSControl NSTextField NSPopUpButton NSFontManager NSColor "
+         "NSColorWell NSColorPanel NSColorSpace NSGridView NSStackView NSLayoutAnchor "
+         "NSLayoutConstraint NSText"),
         ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding NSObject "
          "NSDictionary NSUserDefaults NSAttributedString NSURL NSFileManager NSRunLoop"),
         ("UniformTypeIdentifiers", "A", "UTType"),

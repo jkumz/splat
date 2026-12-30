@@ -202,3 +202,52 @@ pub fn prepare() -> str
     assert name.len() > 0u64
     name
 }
+
+/// A new value for a key of Splat's own file.
+pub struct Change { pub part: str, pub key: str, pub value: str }
+
+/// Writes changes into Splat's own file. Everything else in it stays, and a reader sees either
+/// the old file or the new one.
+pub fn save(changes: [Change])
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, files.Folders } fails { files.Error } {
+    if changes.len == 0u64 { return }
+    let name = prepare()?
+    let data = std.sys.Fs.read_regular_bounded(name, ini.FILE_MAX) catch {
+        _ => fail files.Error.Write
+    }
+    let text = std.Vec.filled<u8>(data.len(), 0u8)
+    text.copy_from_slice(0u64, data.view_of(), 0u64, data.len())
+    for c in changes {
+        assert c.key.len() > 0u64
+        if c.value.len() > ini.VALUE_MAX { fail files.Error.Write }
+        text = ini.change(text.view_of(), c.part, c.key, c.value) catch {
+            _ => fail files.Error.Write
+        }
+    }
+    // A link stays one, as people who keep their settings elsewhere want it.
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let linked = is_link(name)
+    let other = if linked { name.clone() } else { "${name}.new" }
+    let file = std.os.open_bytes(other, flags, 384u32) catch {
+        std.os.Errno { code } => fail files.Error.Open(code)
+    }
+    let good = true
+    std.os.write_raw_all(file.borrow().raw_fd(), text.view_of()) catch { _ => { good = false } }
+    try { std.os.close(move file)? } catch { _ => { good = false } }
+    if !good { fail files.Error.Write }
+    if linked { return }
+    assert other != name
+    let _ = std.os.rename(other, name) catch { _ => fail files.Error.Write }
+}
+
+priv fn is_link(path: str) -> bool needs { std.os.Libc } {
+    assert path.len() > 0u64
+    // O_NOFOLLOW.
+    let stop = if std.os.target() is .MacOs { 0x100i32 } else { 0x2_0000i32 }
+    assert stop != 0i32
+    let file = std.os.open_bytes(path, std.os.O_RDONLY | stop, 0u32) catch {
+        _ => return true
+    }
+    try { std.os.close(move file)? } catch { _ => () }
+    false
+}

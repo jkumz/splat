@@ -1,0 +1,241 @@
+/// The window for the settings. A program of its own, so that the waiting one stays small.
+namespace shot_mac
+
+const KINDS: [str; 5] = ["png", "jpg", "bmp", "ppm", "tiff"]
+/// Stock's sizes, which count when no file says anything.
+const USUAL_LINE: u32 = 3u32
+const USUAL_TEXT: u32 = 8u32
+const USUAL_COLOUR: str = "#ff0000"
+const USUAL_HOTKEY: str = "Command+Shift+X"
+
+/// One setting: its line in the window, and where it stands in the file.
+struct Setting { line: mac.Item, part: str, key: str }
+
+priv fn setting(label: str, move field: mac.Field, value: str, key: str) -> Setting {
+    assert label.len() > 0u64
+    assert key.len() > 0u64
+    let part = if key == "TAKE_SCREENSHOT" { "Shortcuts" } else { "General" }
+    Setting {
+        line: mac.Item { label: label.clone(), field: move field, value: value.clone() },
+        part: part, key: key.clone(),
+    }
+}
+
+priv fn switch_word(yes: bool) -> str { if yes { "true" } else { "false" } }
+
+/// A size as the user sees it: the file's own, or the usual one.
+priv fn size_word(size: u32, usual: u32) -> str {
+    assert usual > 0u32
+    "${if size == 0u32 { usual } else { size }}"
+}
+
+/// What the window shows, in its order.
+priv fn all_settings(s: settings.Settings) -> Vec<Setting> needs { std.os.Libc, std.sys.Env } {
+    let kinds: Vec<str> = []
+    for kind in KINDS { kinds.push(kind.clone()) }
+    let colour = if s.colour is .Some(c) { mac.name_of_colour(c.red, c.green, c.blue) }
+        else { USUAL_COLOUR }
+    let hotkey = if s.hotkey.len() == 0u64 { USUAL_HOTKEY } else { mac.from_qt(s.hotkey) }
+    let folder = files.usual_folder(s.folder, std.sys.Env.var("HOME") ?? "")
+    let font = if s.font.len() == 0u64 { mac.USUAL_FONT } else { s.font.clone() }
+    let format = s.style.format
+    let quality = "${format.quality}"
+    let all: Vec<Setting> = [
+        setting("Hotkey:", mac.Field.Words, hotkey, "TAKE_SCREENSHOT"),
+        setting("Save to:", mac.Field.Folder, folder, "savePath"),
+        setting("File name, empty for the usual:", mac.Field.Words, s.style.pattern,
+            "filenamePattern"),
+        setting("Format:", mac.Field.Choice(move kinds), format.kind.suffix(),
+            "saveAsFileExtension"),
+        setting("JPEG quality, 0 to 100:", mac.Field.Words, quality, "jpegQuality"),
+        setting("Colour:", mac.Field.Colour, colour, "drawColor"),
+        setting("Line thickness, 1 to 50:", mac.Field.Words,
+            size_word(s.sizes[0u64], USUAL_LINE), "drawThickness"),
+        setting("Text size, 1 to 50:", mac.Field.Words, size_word(s.sizes[7u64], USUAL_TEXT),
+            "drawFontSize"),
+        setting("Font:", mac.Field.Font, font, "fontFamily"),
+        // Stock's word says the opposite: true means that it does not ask.
+        setting("Ask for the name and folder every time", mac.Field.Switch,
+            switch_word(s.ask), "savePathFixed"),
+        setting("Start with the last selection", mac.Field.Switch, switch_word(s.again),
+            "saveLastRegion"),
+        setting("Smooth pinned pictures when they are enlarged", mac.Field.Switch,
+            switch_word(s.smooth), "antialiasingPinZoom"),
+        setting("Icon in the menu bar", mac.Field.Switch, switch_word(s.tray),
+            "disabledTrayIcon"),
+    ]
+    assert all.len() <= mac.ROWS_MAX
+    all
+}
+
+/// The word for the file, or what is wrong with the user's.
+enum Checked { Good(str), Wrong(str) }
+
+priv fn number_in(value: str, least: u64, most: u64, name: str) -> Checked {
+    assert least < most
+    let number = std.text.parse_u64(value) catch { _ => most + 1u64 }
+    if number < least || number > most {
+        return Checked.Wrong("${name} must be a number from ${least} to ${most}.")
+    }
+    Checked.Good("${number}")
+}
+
+priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
+    assert key.len() > 0u64
+    if value.len() >= 1_000u64 { return Checked.Wrong("That is too long.") }
+    match key {
+        "TAKE_SCREENSHOT" => {
+            if mac.parse_chord(value) is .None {
+                return Checked.Wrong("The hotkey must look like Command+Shift+X or F13.")
+            }
+            Checked.Good(mac.to_qt(value))
+        }
+        "savePath" => {
+            if value.starts_with("/") && files.is_folder(value) { Checked.Good(value.clone()) }
+            else { Checked.Wrong("There is no such folder.") }
+        }
+        "filenamePattern" => {
+            // An empty one stands for the usual name.
+            if value.contains("/") { Checked.Wrong("A file name cannot have a slash.") }
+            else { Checked.Good(value.clone()) }
+        }
+        "jpegQuality" => number_in(value, 0u64, 100u64, "The JPEG quality"),
+        "drawThickness" => number_in(value, 1u64, 50u64, "The line thickness"),
+        "drawFontSize" => number_in(value, 1u64, 50u64, "The text size"),
+        "fontFamily" => Checked.Good(if value == mac.USUAL_FONT { "" } else { value.clone() }),
+        "savePathFixed" | "disabledTrayIcon" => Checked.Good(switch_word(value != "true")),
+        _ => Checked.Good(value.clone()),
+    }
+}
+
+/// Reads the window, and gives what the user changed or the first thing that is wrong.
+priv fn changes_in(f: mac.Form, all: [Setting]) -> (Vec<settings.Change>, str)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Panels, mac.Forms, std.os.Libc }
+    fails { mac.Error } {
+    let changes = std.Vec.with_capacity<settings.Change>(all.len)
+    assert all.len <= mac.ROWS_MAX
+    for i in 0u64..all.len {
+        let now = f.value(i, all[i].line.field)?
+        // What was not touched is not written, so that Flameshot's file still counts there.
+        if now == all[i].line.value { continue }
+        match checked(all[i].key, now) {
+            .Good(word) => changes.push(settings.Change {
+                part: all[i].part.clone(), key: all[i].key.clone(), value: word,
+            }),
+            .Wrong(why) => return (changes, why),
+        }
+    }
+    assert changes.len() <= all.len
+    (changes, "")
+}
+
+/// Whether the waiting program has to start again to know of this.
+priv fn needs_restart(changes: [settings.Change]) -> bool {
+    assert changes.len <= mac.ROWS_MAX
+    for c in changes {
+        if c.key == "TAKE_SCREENSHOT" || c.key == "disabledTrayIcon" { return true }
+    }
+    false
+}
+
+/// Only does something when macOS started the waiting program at login.
+const RESTART: str = "exec /bin/launchctl kickstart -k gui/$$(/usr/bin/id -u)/splat.hotkey"
+
+/// What the user wants after the window has closed.
+@derive(Copy, Eq)
+enum Next { Nothing, Restart, File }
+
+/// Practice: a value for every kind of field, as if the user had set it.
+priv fn practise_form(mut f: mac.Form, all: [Setting])
+    needs { mac.Shots, mac.Kit, mac.Panels, mac.Forms } fails { mac.Error } {
+    let words: [(str, str); 6] = [
+        ("filenamePattern", "ü %F"), ("saveAsFileExtension", "tiff"), ("drawColor", "#1280f0"),
+        ("drawFontSize", "12"), ("fontFamily", "Helvetica"), ("saveLastRegion", "true"),
+    ]
+    assert all.len > words.len
+    for i in 0u64..all.len {
+        for (key, value) in words { if all[i].key == key { f.set(i, all[i].line.field, value)? } }
+    }
+}
+
+/// Shows the window until the user is done. The caller keeps the pool.
+priv fn ask_settings(app: mac.App) -> Next
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Menus, mac.Stage,
+        mac.Panels, mac.Forms, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Stdio }
+    fails { mac.Error } {
+    let all = all_settings(settings.read())
+    let lines = std.Vec.with_capacity<mac.Item>(all.len())
+    for one in all.view_of() {
+        lines.push(mac.Item {
+            label: one.line.label.clone(), field: one.line.field.clone(),
+            value: one.line.value.clone(),
+        })
+    }
+    let f = app.open_form("Splat Settings", lines.view_of())?
+    let practice = is_practice_of("settings")
+    if practice { practise_form(mut f, all.view_of())? }
+    let seat = mac.Seat.new()
+    defer { seat.give_back() }
+    // Every turn waits for the user. Nobody presses that many buttons.
+    for _ in 0u64..100_000u64 {
+        let pressed = app.ask_form(f, mut seat, practice)?
+        if practice { say_footprint() }
+        if pressed == mac.Pressed.Browse {
+            choose_folder(app, mut f, all.view_of())?
+            continue
+        }
+        if pressed != mac.Pressed.Save {
+            f.close()
+            return if pressed == mac.Pressed.File { Next.File } else { Next.Nothing }
+        }
+        let (changes, wrong) = changes_in(f, all.view_of())?
+        if wrong.len() == 0u64 {
+            let good = true
+            settings.save(changes.view_of()) catch { _ => { good = false } }
+            if good {
+                f.close()
+                return if needs_restart(changes.view_of()) { Next.Restart } else { Next.Nothing }
+            }
+            wrong = "The settings file cannot be written: ${settings.path()}"
+        }
+        if practice { fail mac.Error.NoAnswer }
+        f.complain(wrong)?
+    }
+    Next.Nothing
+}
+
+priv fn choose_folder(app: mac.App, mut f: mac.Form, all: [Setting])
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panels, mac.Forms }
+    fails { mac.Error } {
+    for i in 0u64..all.len {
+        if all[i].key != "savePath" { continue }
+        let now = f.value(i, all[i].line.field)?
+        if app.ask_folder(now)? is .Chosen { path } { f.set(i, all[i].line.field, path)? }
+        return
+    }
+    assert false
+}
+
+/// `splat settings`: the window, or the text file if macOS cannot show one.
+pub fn show_settings() -> u8
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Menus, mac.Stage,
+        mac.Panels, mac.Forms, mac.Start, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs,
+        std.sys.Clock,
+        std.sys.Stdio } {
+    let next = try {
+        let app = mac.App.start()?
+        let pool = app.open_pool()
+        defer app.close_pool(pool)
+        ask_settings(app)?
+    } catch {
+        _ => {
+            if is_practice() { return stop("the settings window failed") }
+            Next.File
+        }
+    }
+    if next == Next.File { return edit_settings() }
+    if next == Next.Restart && !is_practice()
+        && files.starts_at_login(std.sys.Env.var("HOME") ?? "") { mac.become_shell(RESTART) }
+    0u8
+}

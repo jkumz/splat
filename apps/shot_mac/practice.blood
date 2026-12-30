@@ -46,6 +46,11 @@ fn Front.practise(mut f: Front, mut p: Practice)
     if p.step > TAPS.len + 3u64 || now < p.after_ms { return }
     p.after_ms = now + STEP_BREAK_MS
     assert TAPS.len == 7u64
+    if is_practice_of("panel") {
+        f.practise_panel(p.step)?
+        p.step = if p.step == 5u64 { 100u64 } else { p.step + 1u64 }
+        return
+    }
     if p.step == 0u64 {
         f.practise_mouse(200i64, 200i64, 1_400i64, 900i64)?
         if is_practice_of("save") || is_practice_of("open") {
@@ -76,6 +81,48 @@ fn Front.practise(mut f: Front, mut p: Practice)
         f.app.press_key(f.wall, if last { 36u16 } else { 53u16 }, 0u64, c"", c"")?
     }
     p.step += 1u64
+}
+
+/// A plain key, without the queue: it is only about our own window.
+priv fn Front.practise_key(mut f: Front, place: u16, letter: u32)
+    needs { core.Original, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe,
+        std.sys.Env, std.os.Libc } fails { store.Error } {
+    assert letter < 128u32
+    assert place < 128u16
+    let _ = f.handle(mac.Event.Key {
+        place: place, letter: letter, point: letter, second: 0u32, flags: 0u64, pressed_ns: 0u64,
+        took_ns: 0u64,
+    })?
+}
+
+/// Picks a colour from the picture, draws a box with it, and opens the list of fonts.
+priv fn Front.practise_panel(mut f: Front, step: u64)
+    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Stage, store.Disk,
+        std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio,
+        std.os.Libc } fails { mac.Error, store.Error } {
+    assert step <= 5u64
+    match step {
+        0u64 => f.practise_mouse(500i64, 200i64, 1_400i64, 900i64)?,
+        1u64 => {
+            f.practise_key(49u16, 32u32)?
+            f.practise_key(5u16, 103u32)?
+        }
+        2u64 => {
+            f.practise_mouse(640i64, 480i64, 640i64, 480i64)?
+            let c = f.inner.session.look.colour
+            std.sys.Stdio.eprintln("picked: ${mac.name_of_colour(c.red, c.green, c.blue)}")
+        }
+        3u64 => {
+            f.practise_key(15u16, 114u32)?
+            f.practise_mouse(700i64, 500i64, 800i64, 600i64)?
+        }
+        4u64 => {
+            f.practise_key(17u16, 116u32)?
+            let panel = f.inner.session.look.panel
+            std.sys.Stdio.eprintln("fonts: ${panel.fonts}, annotations: ${panel.layer_count}")
+        }
+        _ => f.app.press_key(f.wall, 36u16, 0u64, c"", c"")?,
+    }
 }
 
 priv fn Front.practise_mouse(mut f: Front, x: i64, y: i64, to_x: i64, to_y: i64)

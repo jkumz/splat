@@ -1,0 +1,98 @@
+/// Changes one value in a settings file and leaves everything else as the user wrote it.
+namespace ini
+
+/// The longest value that can be written.
+pub const VALUE_MAX: u64 = 4_096u64
+
+/// A value as Qt reads it back: in quotes unless it is a plain word.
+priv fn quoted(value: str) -> str {
+    assert value.len() <= VALUE_MAX
+    let plain = value.len() > 0u64
+    for i in 0u64..value.len() {
+        let c = value.byte(i)
+        let letter = c | 32u8
+        let fits = letter >= 97u8 && letter <= 122u8 || c >= 48u8 && c <= 57u8
+            || c == 47u8 || c == 46u8 || c == 45u8 || c == 95u8 || c == 43u8 || c == 35u8
+        if !fits { plain = false }
+    }
+    if plain { return value.clone() }
+    // Qt doubles this sign at the start, because it marks other types.
+    let out: str = if value.starts_with("@") { "\"@" } else { "\"" }
+    let from: u64 = 0u64
+    for i in 0u64..value.len() {
+        let c = value.byte(i)
+        if c != QUOTE && c != BACKSLASH && c != NEWLINE && c != RETURN { continue }
+        out.push(value[from..i])
+        // A line's end has no place in any of these values.
+        if c == QUOTE || c == BACKSLASH { out.push(if c == QUOTE { "\\\"" } else { "\\\\" }) }
+        from = i + 1u64
+    }
+    out.push(value[from..value.len()])
+    out.push("\"")
+    assert out.len() >= 2u64
+    out
+}
+
+/// Where a value goes: over an old line, or into the file with something around it.
+@derive(Copy)
+priv struct Spot { from: u64, to: u64, header: bool, found: bool }
+
+/// Looks for the line that counts, or for the place right after the part's name.
+priv fn spot_of(b: [u8], part: str, key: str) -> Spot {
+    assert part.len() > 0u64
+    assert key.len() > 0u64
+    let spot = Spot { from: b.len, to: b.len, header: false, found: false }
+    let general = part == "General"
+    let inside = general
+    let at: u64 = 0u64
+    if b.len >= 3u64 && b[0u64] == 0xEFu8 && b[1u64] == 0xBBu8 && b[2u64] == 0xBFu8 { at = 3u64 }
+    while at < b.len {
+        let line = next_line(b, at)
+        assert line.next > at
+        at = line.next
+        if line.from >= line.to { continue }
+        if b[line.from] == 91u8 {
+            let end = line.from + 1u64
+            while end < line.to && b[end] != 93u8 { end += 1u64 }
+            let (first, last) = trimmed(b, line.from + 1u64, end)
+            inside = if general { is_same(b[first..last], "general") }
+                else { std.bytes.eq(b[first..last], std.bytes.of_str(part).view_of()) }
+            if inside && !spot.found {
+                spot = Spot { from: line.next, to: line.next, header: true, found: false }
+            }
+            continue
+        }
+        let .Some(equals) = line.equals else { continue }
+        if !inside { continue }
+        let (first, last) = trimmed(b, line.from, equals)
+        if !std.bytes.eq(b[first..last], std.bytes.of_str(key).view_of()) { continue }
+        let (_, end) = trimmed(b, line.from, line.to)
+        spot = Spot { from: line.from, to: end, header: true, found: true }
+    }
+    spot
+}
+
+/// The whole file with one value set. The last line that has the key is the one that counts, so
+/// that one is changed. Fails when the file becomes too large for a reader.
+pub fn change(b: [u8], part: str, key: str, value: str) -> Vec<u8> fails { std.Malformed } {
+    assert b.len <= FILE_MAX
+    let spot = spot_of(b, part, key)
+    let words = "${key}=${quoted(value)}"
+    if !spot.found {
+        let starts = spot.from == 0u64 || b[spot.from - 1u64] == NEWLINE
+            || b[spot.from - 1u64] == RETURN
+        let before = if starts { "" } else { "\n" }
+        words = if spot.header { "${before}${words}\n" }
+            else { "${before}[${part}]\n${words}\n" }
+    }
+    if b.len + words.len() > FILE_MAX { fail std.Malformed { at: b.len } }
+    let rest = b.len - spot.to
+    let after = spot.from + words.len()
+    let out = std.Vec.filled<u8>(after + rest, 0u8)
+    out.copy_from_slice(0u64, b, 0u64, spot.from)
+    let coded = std.bytes.of_str(words)
+    out.copy_from_slice(spot.from, coded.view_of(), 0u64, words.len())
+    out.copy_from_slice(after, b, spot.to, rest)
+    assert out.len() == after + rest
+    out
+}

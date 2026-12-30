@@ -60,7 +60,7 @@ pub struct FileType { pub name: std.ffi.CStr }
 pub enum Answer { Chosen { path: str }, Cancelled, Broken }
 
 /// A text of ours for the system. Gives none for one that is too long or not UTF-8.
-priv fn text_of(words: str) -> Option<Object> needs { Shots, Panels } fails { Error } {
+fn text_of(words: str) -> Option<Object> needs { Shots, Panels } fails { Error } {
     if words.len() >= FULL_PATH_MAX { return .None }
     let bytes: [u8; 1024] = [0u8; 1024]
     assert bytes.len == FULL_PATH_MAX
@@ -69,7 +69,7 @@ priv fn text_of(words: str) -> Option<Object> needs { Shots, Panels } fails { Er
 }
 
 /// A text of the system's for us, from where it lies.
-priv fn words_at(at: u64) -> Option<str> needs { System, Panels } {
+fn words_at(at: u64) -> Option<str> needs { System, Panels } {
     if at == 0u64 { return .None }
     let most = std.ffi.CSize.from_u64(FULL_PATH_MAX)
     let size = Panels.measure(at, most).to_u64()
@@ -83,7 +83,7 @@ priv fn words_at(at: u64) -> Option<str> needs { System, Panels } {
 
 /// Asks for the place in front, so that the panel gets the keys. Waits until we have it, but not
 /// for long: a panel without the keys still works with the mouse.
-priv fn App.come_forward(a: App, mut seat: Seat)
+fn App.come_forward(a: App, mut seat: Seat)
     needs { System, Shots, Kit, Stage, std.sys.Clock } fails { Error } {
     a.take_seat(mut seat)?
     for _ in 0u64..LOOKS_MAX {
@@ -95,7 +95,7 @@ priv fn App.come_forward(a: App, mut seat: Seat)
 
 /// Copy, paste and the like only reach a text field through a menu, even one that nobody sees.
 /// Without a target each entry goes to the field that has the keys.
-priv fn App.add_edit_menu(a: App) needs { Shots, Kit, Layers, Menus, Panels } fails { Error } {
+fn App.add_edit_menu(a: App) needs { Shots, Kit, Layers, Menus, Panels } fails { Error } {
     assert a.app.raw != 0u64
     let texts = class(c"NSString")?
     let menus = class(c"NSMenu")?
@@ -130,7 +130,7 @@ priv fn App.add_edit_menu(a: App) needs { Shots, Kit, Layers, Menus, Panels } fa
 }
 
 /// Shows a panel and gives its answer. In practice it presses its own button.
-priv fn App.answer_of(a: App, panel: Object, practice: bool) -> Answer
+fn App.answer_of(a: App, panel: Object, practice: bool) -> Answer
     needs { System, Shots, Kit, Layers, Panels } fails { Error } {
     assert panel.raw != 0u64
     assert panel != a.app

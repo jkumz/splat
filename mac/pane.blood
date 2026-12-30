@@ -56,12 +56,16 @@ pub fn on_ready(_watched: u64, _what: u64, _user: u64) {
 /// Puts an event of our own at the front. 0 only wakes the loop.
 pub fn post_own(tag: i64) needs { Shots, Kit, Panes } {
     let .Some(app) = Shots.class(c"NSApplication") else { return }
-    let .Some(events) = Shots.class(c"NSEvent") else { return }
-    assert app.raw != events.raw
-    let made = Panes.own_event(
+    assert app.raw != 0u64
+    if own_event(tag) is .Some(e) { Panes.post(Kit.shared(app), e, true) }
+}
+
+fn own_event(tag: i64) -> Option<Object> needs { Shots, Panes } {
+    let .Some(events) = Shots.class(c"NSEvent") else { return .None }
+    assert events.raw != 0u64
+    Panes.own_event(
         events, OWN_EVENT, move Point { x: 0.0, y: 0.0 }, 0u64, 0.0, 0i64, 0u64, 0i16, tag, 0i64,
     )
-    if made is .Some(e) { Panes.post(Kit.shared(app), e, true) }
 }
 
 priv fn constant_of(lib: u64, name: std.ffi.CStr) -> u64 needs { System, Panes }

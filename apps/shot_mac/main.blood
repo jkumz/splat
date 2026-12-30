@@ -190,7 +190,7 @@ priv fn pin_part(s: select.Selector, area: raster.Rect, stand: mac.Stand, displa
     provide { Edited(s, area.left.to_u64(), area.top.to_u64()) } { pin_it(note) }
 }
 
-priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
+fn say_footprint() needs { mac.System, std.sys.Stdio } {
     let f = mac.footprint()
     assert f.now > 0u64
     std.sys.Stdio.eprintln("footprint KiB: now ${f.now / 1024u64}, peak ${f.peak / 1024u64}")
@@ -294,7 +294,7 @@ priv fn change_login(o: Options) -> u8
     0u8
 }
 
-priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
+fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     assert text.len() > 0u64
     std.sys.Stdio.eprintln("splat: ${text}")
     1u8
@@ -317,7 +317,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
             mac.Memory, mac.Keys, mac.Panes, mac.Menus, mac.Panels, files.Folders, std.os.FdAtSys,
-            typeset.Dl, typeset.Hb,
+            mac.Forms, typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }
             if is_opened() {
@@ -325,7 +325,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
                 return stop("cannot start a shell")
             }
             if o.stay { return stay(o) }
-            if o.edit { return edit_settings() }
+            if o.edit { return show_settings() }
             if o.show_folder { return open_folder() }
             use_settings(mut o)
             if o.pack { return if pack(o) { 0u8 } else { 1u8 } }

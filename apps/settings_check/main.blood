@@ -1,7 +1,7 @@
 /// `settings_check` prints the settings, one in each line. `settings_check new` makes the file if
 /// there is none and prints its path. `settings_check name PATTERN SECONDS` prints the file name for
 /// a time in UTC. `settings_check replace PATH TEXT` writes a file as after the save panel, and
-/// prints its name and its kind.
+/// prints its name and its kind. `settings_check set PART KEY VALUE` changes Splat's own file.
 namespace settings_check
 
 pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
@@ -11,6 +11,13 @@ pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
         provide { std.Unsafe } {
             provide { files.Folders } { std.sys.Stdio.write_out("${settings.prepare()?}\n")? }
         }
+        return
+    }
+    if args.len() == 4u64 && args[0u64] == "set" {
+        let change = settings.Change {
+            part: args[1u64].clone(), key: args[2u64].clone(), value: args[3u64].clone(),
+        }
+        provide { std.Unsafe } { provide { files.Folders } { settings.save([move change])? } }
         return
     }
     if args.len() == 3u64 && args[0u64] == "name" {

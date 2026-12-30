@@ -16,7 +16,7 @@ const TASK_ENTRIES: [mac.Entry; 7] = [
     mac.Entry { title: c"Take Screenshot", key: c"", command: false },
     mac.Entry { title: c"Open Screenshots Folder", key: c"", command: false },
     mac.Entry { title: c"", key: c"", command: false },
-    mac.Entry { title: c"Edit Settings", key: c"", command: false },
+    mac.Entry { title: c"Settings…", key: c"", command: false },
     mac.Entry { title: c"Use Changed Settings", key: c"", command: false },
     mac.Entry { title: c"", key: c"", command: false },
     mac.Entry { title: c"Quit Splat", key: c"", command: false },
