@@ -14,8 +14,8 @@ pub const HEX_MAX: u64 = 6u64
 /// What a press in the panel means.
 @derive(Copy, Eq)
 pub enum Spot {
-    Nowhere, Tab, Size, Grab, Disc, Strip, Hex, Option(u64), Font(u64), Raise, Lower, Erase,
-    Layer(u64),
+    Nowhere, Tab, Size, Grab, Disc, Strip, Hex, Grid, Step, Option(u64), Font(u64), Raise, Lower,
+    Erase, Layer(u64),
 }
 
 /// One annotation in the list.
@@ -72,6 +72,9 @@ pub struct Plan {
     pub disc: raster.Rect
     pub strip: raster.Rect
     pub hex: raster.Rect
+    pub grid: raster.Rect
+    pub step_label: raster.Rect
+    pub step: raster.Rect
     pub option: raster.Rect
     pub options: u64
     pub font: raster.Rect
@@ -118,7 +121,7 @@ pub fn plan(look: Look, scale: f64) -> Plan {
     let fonts = if look.tool == .Some(Button.Text) {
         std.num.min(look.panel.fonts, FONTS_SHOWN)
     } else { 0u64 }
-    let below: i64 = if options > 0u64 { 344i64 } else { 312i64 }
+    let below: i64 = if options > 0u64 { 376i64 } else { 344i64 }
     let list = below + fonts.to_i64() * ROW + (if fonts > 0u64 { 10i64 } else { 0i64 })
     let first = from.place(MARGIN, list + 32i64, INNER, ROW)
     let height = scaled(ROW, scale)
@@ -140,7 +143,10 @@ pub fn plan(look: Look, scale: f64) -> Plan {
         disc: from.place(MARGIN, 104i64, 161i64, 161i64),
         strip: from.place(190i64, 104i64, 24i64, 161i64),
         hex: from.place(MARGIN, 276i64, INNER, 24i64),
-        option: from.place(MARGIN, 310i64, wide, 26i64), options: options,
+        grid: from.place(MARGIN, 308i64, 62i64, 24i64),
+        step_label: from.place(84i64, 308i64, 24i64, 24i64),
+        step: from.place(112i64, 308i64, 102i64, 24i64),
+        option: from.place(MARGIN, 342i64, wide, 26i64), options: options,
         option_step: scaled(if options == 2u64 { 104i64 } else { 29i64 }, scale),
         font: from.place(MARGIN, below, INNER, ROW), fonts: fonts,
         action: from.place(MARGIN, list, 64i64, 24i64), action_step: scaled(69i64, scale),
@@ -173,11 +179,11 @@ pub fn Session.spot(s: Session, at: Place) -> Option<Spot> {
     let p = plan(look, s.scale)
     if contains(p.tab, at) && (look.has_tab() || look.has_panel()) { return .Some(Spot.Tab) }
     if !look.has_panel() || !contains(p.all, at) { return .None }
-    let fixed: [(raster.Rect, Spot); 5] = [
+    let fixed: [(raster.Rect, Spot); 7] = [
         (p.slider, Spot.Size), (p.grab, Spot.Grab), (p.disc, Spot.Disc), (p.strip, Spot.Strip),
-        (p.hex, Spot.Hex),
+        (p.hex, Spot.Hex), (p.grid, Spot.Grid), (p.step, Spot.Step),
     ]
-    for i in 0u64..5u64 { if contains(fixed[i].0, at) { return .Some(fixed[i].1) } }
+    for i in 0u64..7u64 { if contains(fixed[i].0, at) { return .Some(fixed[i].1) } }
     for i in 0u64..p.options {
         if contains(along(p.option, i, p.option_step), at) { return .Some(Spot.Option(i)) }
     }
@@ -249,6 +255,10 @@ fn Session.press_spot(mut s: Session, spot: Spot, button: u8) -> Step {
             return Step.Stay
         }
         if spot is .Layer(_) { return Step.Scroll(down) }
+        if spot == Spot.Grid || spot == Spot.Step {
+            s.turn_grid(down)
+            return Step.Stay
+        }
         return s.turn_wheel(if down { -1i32 } else { 1i32 })
     }
     if button != 1u8 { return Step.Stay }
@@ -257,11 +267,15 @@ fn Session.press_spot(mut s: Session, spot: Spot, button: u8) -> Step {
             s.look.panel.open = !s.look.panel.open
             Step.Stay
         }
-        .Size | .Disc | .Strip => {
+        .Size | .Disc | .Strip | .Step => {
             s.drag = Drag.Panel(spot)
             s.pull_spot(spot)
         }
         .Grab => s.start_grab(),
+        .Grid => {
+            s.look.grid = !s.look.grid
+            Step.Stay
+        }
         .Hex => {
             // A text and the field cannot both take the keys.
             s.stop_typing()
@@ -308,7 +322,7 @@ fn Session.take_option(mut s: Session, index: u64) {
     assert core.is_style(s.look.style)
 }
 
-/// The pointer moves with the button held on the size, the disc or the strip.
+/// The pointer moves with the button held on the size, the disc, the strip or the grid's step.
 fn Session.pull_spot(mut s: Session, spot: Spot) -> Step {
     assert s.drag is .Panel(_)
     let p = plan(s.look, s.scale)
@@ -335,6 +349,11 @@ fn Session.pull_spot(mut s: Session, spot: Spot) -> Step {
             tone.value = (std.num.max(std.num.min(part, 1.0), 0.0) * 255.0).round().to_u32()
             s.set_tone(tone)
         }
+        .Step => {
+            let room = (p.step.right - p.step.left - 1i64).to_f64()
+            let part = std.num.max(std.num.min((s.at.x - p.step.left).to_f64() / room, 1.0), 0.0)
+            s.look.grid_step = GRID_UNIT * (1u32 + (part * 9.0).round().to_u32())
+        }
         _ => assert false,
     }
     Step.Stay
@@ -343,7 +362,8 @@ fn Session.pull_spot(mut s: Session, spot: Spot) -> Step {
 fn Session.leave_spot(mut s: Session, spot: Spot) -> Step {
     assert s.drag is .Panel(_)
     s.drag = Drag.None
-    if spot == Spot.Size || s.look.object is .None { return Step.Stay }
+    if spot == Spot.Size || spot == Spot.Step { return Step.Stay }
+    if s.look.object is .None { return Step.Stay }
     assert spot == Spot.Disc || spot == Spot.Strip
     Step.Recolour
 }

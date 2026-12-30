@@ -35,6 +35,7 @@ pub fn paint(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut 
     // Only the monitor being worked on has controls. The others show the plain picture.
     if area.meet(look.area).is_empty() { return }
     dim_outside(look, area, mut pixels, stride)
+    if look.grid && look.selected { paint_dots(look, s.scale, area, mut pixels, stride) }
     if look.dot is .Some(p) { paint_dot(look, s, p, mut t, area, mut pixels, stride) }
     if look.selected {
         paint_frame(look, s.scale, mut t, area, mut pixels, stride)
@@ -591,6 +592,9 @@ pub fn changed(old: Look, new: Look, s: Session, mut d: core.Damage) {
     if old.writing != new.writing || old.colour != new.colour {
         mark_writing(old.writing, s.scale, mut d)
         mark_writing(new.writing, s.scale, mut d)
+    }
+    if old.grid != new.grid || old.grid_step != new.grid_step {
+        if new.selected { let _ = d.add(new.box) }
     }
     mark_panel(old, new, s.scale, mut d)
     mark_dot(old, s, mut d)

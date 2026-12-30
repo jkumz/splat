@@ -21,7 +21,8 @@ OUT = f"{work}/panel.png"
 MIDDLE, RADIUS = (92.5, 184.5), 80.5
 STRIP, STRIP_TOP, STRIP_LAST = 200, 104, 160
 SLIDER, SLIDER_LAST = 80, 133
-FIRST_ROW, ACTION = 344, 324
+FIRST_ROW, ACTION = 376, 356
+GRID, STEP, STEP_LAST = (40, 320), 112, 101
 
 def screen():
     return np.frombuffer(x.picture(), np.uint8).reshape(H, W, 4)[:, :, 2::-1].copy()
@@ -299,7 +300,7 @@ def check_long_list():
 def check_arrow():
     p = start()
     x.key("a")
-    click((160, 323))
+    click((160, 355))
     keep("arrow")
     x.drag((400, 300), (410, 310), (550, 420))
     want = painted("curved 3 255 0 0 255 400 300 550 420")
@@ -315,12 +316,12 @@ def check_text():
     for c in "abc":
         x.key(c)
     before = settled()
-    click((60, 344 + 20 * 3 + 10))
-    click((25, 323))
+    click((60, 376 + 20 * 3 + 10))
+    click((25, 355))
     after = settled()
     changed = (before != after)[290:420, 560:800].any()
     assert changed, "another font looks the same"
-    x.move(60, 400)
+    x.move(60, 432)
     x.click(5)
     keep("fonts")
     x.key(ESCAPE)
@@ -328,6 +329,64 @@ def check_text():
     got = finish(p)
     assert (got != desktop).any(), "no text"
     print("ok font")
+
+def check_grid():
+    """The dots, what keeps to them, what does not, and a picture without them."""
+    def dots(step, seen):
+        """Only pixels of the grid differ from the picture, by a part of the accent colour."""
+        part = np.s_[100:700, 300:1200]
+        want = desktop.astype(int)
+        mixed = (want * 156 + np.array([116, 0, 150]) * 100) // 256
+        want[::step, ::step] = mixed[::step, ::step]
+        assert np.array_equal(seen[part], want[part]), f"dots at {step}"
+    p = start()
+    plain = settled()
+    click(GRID)
+    x.move(700, 750)
+    time.sleep(3.2)
+    dots(10, settled())
+    keep("grid")
+    x.move(*GRID)
+    x.click(4)
+    x.move(700, 750)
+    dots(15, settled())
+    x.move(*GRID)
+    for _ in range(4):
+        x.click(5)
+    x.move(700, 750)
+    dots(5, settled())
+    x.drag((STEP, 320), (STEP + 50, 320), (STEP + 200, 320))
+    x.move(700, 750)
+    dots(50, settled())
+    click((STEP + round(STEP_LAST / 9), 320))
+    x.move(700, 750)
+    dots(10, settled())
+    x.key("d")
+    x.drag((403, 307), (410, 310), (512, 386))
+    x.key("d")
+    x.key("b")
+    x.fake(2, x.codes[0xFFE3])
+    x.drag((603, 307), (612, 311), (712, 386))
+    x.fake(3, x.codes[0xFFE3])
+    x.key("b")
+    # The end of the line follows its handle to a dot, and a line that is moved does not.
+    click((455, 350))
+    x.drag((510, 390), (520, 380), (547, 333))
+    x.drag((475, 320), (478, 321), (482, 323))
+    x.key(ESCAPE)
+    got = finish(p)
+    want = painted("line 3 255 0 0 255 407 313 557 333", "pixelate 2 255 0 0 255 603 307 712 386")
+    assert np.array_equal(got, want), np.argwhere((got != want).any(axis=2))[[0, -1]]
+    # Switched off again, nothing of it is left.
+    p = start()
+    click(GRID)
+    click(GRID)
+    x.move(700, 750)
+    x.key("d")
+    x.drag((403, 307), (410, 310), (512, 386))
+    want = painted("line 3 255 0 0 255 403 307 512 386")
+    assert np.array_equal(finish(p), want), "off, but it still counts"
+    print("ok grid")
 
 def check_leaving():
     """Space, the tab and a right click on a tool. Closed, nothing of it stays."""
@@ -359,7 +418,7 @@ def check_leaving():
     p.communicate(timeout=10)
     print("ok opening and closing")
 
-names = os.environ.get("ONLY", "disc hex grab size layers long_list arrow text leaving").split()
+names = os.environ.get("ONLY", "disc hex grab size grid layers long_list arrow text leaving").split()
 for name in names:
     globals()[f"check_{name}"]()
 assert np.array_equal(settled(), desktop)

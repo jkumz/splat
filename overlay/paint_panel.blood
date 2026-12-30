@@ -27,6 +27,7 @@ fn paint_panel(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mu
     paint_disc(look, p, sheet, mut t, mut pixels)
     paint_strip(look, p, sheet, mut pixels)
     paint_hex(look, p, sheet, mut t, mut pixels)
+    paint_grid(look, p, sheet, mut t, mut pixels)
     paint_options(look, p, sheet, mut t, mut pixels)
     paint_fonts(look, s, p, sheet, mut t, mut pixels)
     paint_layers(look, p, sheet, mut t, mut pixels)
@@ -95,14 +96,35 @@ priv fn paint_size(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pi
     let end = put_number(mut text, 5u64, size.to_i64())
     assert end <= 7u64
     write_left(text[0u64..end], p.label, 0i64, sheet, mut t, mut pixels)
-    let r = p.slider
+    let part = (size - 1u32).to_f64() / (SIZE_MAX - 1u32).to_f64()
+    paint_slider(p.slider, part, sheet, mut t, mut pixels)
+}
+
+/// The switch for the grid, and how far its dots are from each other.
+priv fn paint_grid(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    assert look.grid_step >= GRID_UNIT && look.grid_step <= GRID_MAX
+    if grown(p.grid.join(p.step), scaled(8i64, sheet.scale)).meet(sheet.area).is_empty() {
+        return
+    }
+    write("Grid", p.grid, if look.grid { ACCENT } else { RAISED }, sheet, mut t, mut pixels)
+    let text: [u8; 8] = [0u8; 8]
+    let end = put_number(mut text, 0u64, look.grid_step.to_i64())
+    write_left(text[0u64..end], p.step_label, 0i64, sheet, mut t, mut pixels)
+    let part = (look.grid_step - GRID_UNIT).to_f64() / (GRID_MAX - GRID_UNIT).to_f64()
+    paint_slider(p.step, part, sheet, mut t, mut pixels)
+}
+
+priv fn paint_slider(
+    r: raster.Rect, part: f64, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8],
+) {
+    assert !r.is_empty()
+    assert part >= 0.0 && part <= 1.0
     let middle = (r.top + r.bottom) / 2i64
     let half = scaled(2i64, sheet.scale)
     let track = raster.Rect {
         left: r.left, top: middle - half, right: r.right, bottom: middle + half,
     }
     fill(track, RAISED, sheet.area, mut pixels, sheet.stride)
-    let part = (size - 1u32).to_f64() / (SIZE_MAX - 1u32).to_f64()
     let at = raster.Point {
         x: r.left.to_f64() + 0.5 + part * (r.right - r.left - 1i64).to_f64(), y: middle.to_f64(),
     }
@@ -383,6 +405,9 @@ fn mark_panel(old: Look, new: Look, scale: f64, mut d: core.Damage) {
     }
     let a = old.panel
     let b = new.panel
+    if old.grid != new.grid || old.grid_step != new.grid_step {
+        let _ = d.add(grown(now.grid.join(now.step), scaled(8i64, scale)))
+    }
     if a.tone != b.tone || a.of != b.of {
         let _ = d.add(now.colour)
         let _ = d.add(grown(now.disc, scaled(8i64, scale)))

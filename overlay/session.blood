@@ -141,6 +141,10 @@ pub struct Look {
     pub loupe_at: Place
     /// Typing was tried and cannot work here.
     pub no_text: bool
+    /// Dots inside the selection that drawing keeps to, and how far they are from each other in
+    /// logical pixels.
+    pub grid: bool
+    pub grid_step: u32
 }
 
 @derive(Copy, Eq)
@@ -243,7 +247,7 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
             wheel: false, wheel_at: zero, pick: 2u64, colour: swatch(2u64), help: true,
             dot: .None, size: 3u32, object: .None, writing: .None,
             style: core.STYLE_LEFT, font: 0u16, curved: false, panel: Panel.new(swatch(2u64)),
-            loupe_at: zero, no_text: false,
+            loupe_at: zero, no_text: false, grid: false, grid_step: 2u32 * GRID_UNIT,
         },
         scale: scale, buttons: [Button.Exit; 24], button_count: 0u64, hasty: hasty,
         can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
@@ -391,7 +395,7 @@ priv fn Session.on_rest(mut s: Session, input: Input) -> Step {
             s.on_press(button, at)
         }
         .Release { button, at } => s.on_release(button, at),
-        .Motion { at, control: _ } => s.on_motion(at),
+        .Motion { at, control } => s.on_motion(at, control),
         .Key { key, point, control, shift } => {
             // The wheel of colours takes the keys first.
             if s.typing && !s.look.wheel { return s.on_typed(key, point, control, shift) }
@@ -678,7 +682,7 @@ fn Session.set_size(mut s: Session, size: u32) -> Step {
 /// Half the side of a handle's hit area.
 priv fn Session.reach(s: Session) -> i64 { scaled(9i64, s.scale) }
 
-priv fn Session.on_motion(mut s: Session, at: Place) -> Step {
+priv fn Session.on_motion(mut s: Session, at: Place, control: bool) -> Step {
     let area = s.look.area
     s.at = clamp(at, area)
     assert contains(area, s.at)
@@ -692,7 +696,7 @@ priv fn Session.on_motion(mut s: Session, at: Place) -> Step {
             let idle = s.look.tool is .None || s.look.tool == .Some(Button.Move)
             let busy = s.look.hover is .Some(_) || idle
             let hidden = busy || s.over_panel()
-            s.look.dot = if hidden { .None } else { .Some(s.at) }
+            s.look.dot = if hidden { .None } else { .Some(s.on_grid(s.at, control)) }
         }
         .Ready => {
             if s.at == s.press && at == s.press { return Step.Stay }

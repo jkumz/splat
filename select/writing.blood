@@ -46,15 +46,15 @@ pub fn Selector.combine(mut s: Selector, mark: u32) {
 }
 
 /// Steps of typing. Says if this was one.
-pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step) -> bool
+pub fn Selector.obey_writing(mut s: Selector, step: overlay.Step, control: bool) -> bool
     needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
         std.os.FdAtSys }
     fails { store.Error } {
     assert s.writer.open || !(step is .Type { .. })
     assert !s.writer.open || s.session.typing
     match step {
-        .Write => s.start_writing(.None)?,
-        .Rewrite => s.start_writing(.Some(s.session.rewriting))?,
+        .Write => s.start_writing(.None, s.session.on_grid(s.session.press, control))?,
+        .Rewrite => s.start_writing(.Some(s.session.rewriting), s.session.press)?,
         .Type { key, point } => s.type_key(key, point),
         .Point => {
             let at = s.editor.written_at()
@@ -84,7 +84,7 @@ fn Selector.find_fonts(mut s: Selector) -> bool
     true
 }
 
-priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
+priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>, at: overlay.Place)
     needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
         std.os.FdAtSys }
     fails { store.Error } {
@@ -94,7 +94,7 @@ priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
         s.session.refuse_text()
         return
     }
-    s.editor.write(slot, s.session.press)?
+    s.editor.write(slot, at)?
     let old: [u8; 4096] = [0u8; 4096]
     let size = if slot is .Some(_) { s.editor.typed(mut old)? } else { 0u64 }
     s.writer.typing.reset(old[0u64..size])

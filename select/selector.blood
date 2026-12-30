@@ -233,7 +233,7 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
         let found = s.editor.pick(s.session.press, s.session.scale)?
         step = s.session.picked(found)
     }
-    if s.obey_writing(step)? || s.obey_panel(step)? { return Verdict.Open }
+    if s.obey_writing(step, control)? || s.obey_panel(step)? { return Verdict.Open }
     if s.session.look.object is .Some(object) {
         if s.obey_object(step, object)? { return Verdict.Open }
     }
@@ -249,9 +249,16 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
             let .Some(tool) = s.session.look.tool else { assert false }
             let size = s.session.look.size
             let look = s.session.look
-            s.editor.begin(tool, look.curved, size, look.colour, s.session.press)?
+            let at = s.session.on_grid(s.session.press, control)
+            s.editor.begin(tool, look.curved, size, look.colour, at)?
         }
-        .Extend => s.editor.extend(s.session.at, control, mut s.damage)?,
+        .Extend => {
+            // What is only carried keeps its own place.
+            let carried = s.session.look.tool is .None && s.session.knob is .None
+            let at = s.session.at
+            if !carried { at = s.session.on_grid(at, control) }
+            s.editor.extend(at, control, mut s.damage)?
+        }
         .Finish => s.editor.finish()?,
         .Abandon => s.editor.abandon(mut s.damage)?,
         .Undo => s.editor.undo()?,

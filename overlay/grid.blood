@@ -1,0 +1,65 @@
+/// The grid: dots inside the selection. Drawing, and the handles of annotations, keep to them.
+/// They are not part of the picture.
+namespace overlay
+
+/// The dots are a multiple of this apart, in logical pixels, and at most so far.
+pub const GRID_UNIT: u32 = 5u32
+pub const GRID_MAX: u32 = 50u32
+/// Of 256.
+const DOT_ALPHA: u32 = 100u32
+
+/// The mouse wheel over the grid's switch or slider.
+fn Session.turn_grid(mut s: Session, down: bool) {
+    let step = s.look.grid_step
+    assert step % GRID_UNIT == 0u32
+    s.look.grid_step = if down { std.num.max(step - GRID_UNIT, GRID_UNIT) }
+        else { std.num.min(step + GRID_UNIT, GRID_MAX) }
+    assert s.look.grid_step >= GRID_UNIT
+}
+
+/// The multiple of `step` nearest to a coordinate, from `first` to before `end`. If there is none
+/// in between, the coordinate itself.
+priv fn nearest(at: i64, step: i64, first: i64, end: i64) -> i64 {
+    assert step > 0i64
+    assert first >= 0i64 && at >= first && at < end
+    let below = at / step * step
+    let near = if (at - below) * 2i64 >= step { below + step } else { below }
+    if near >= end { near -= step }
+    if near < first { near += step }
+    if near < first || near >= end { at } else { near }
+}
+
+/// Where the pointer counts: at the nearest dot, unless there is no grid or Control is held.
+pub fn Session.on_grid(s: Session, at: Place, control: bool) -> Place {
+    let area = s.look.area
+    assert contains(area, at)
+    if !s.look.grid || control { return at }
+    let step = scaled(s.look.grid_step.to_i64(), s.scale)
+    let p = Place {
+        x: nearest(at.x, step, area.left, area.right),
+        y: nearest(at.y, step, area.top, area.bottom),
+    }
+    assert contains(area, p)
+    p
+}
+
+/// Every dot is one logical pixel, from the desktop's first pixel on.
+fn paint_dots(look: Look, scale: f64, area: raster.Rect, mut pixels: [u8], stride: u64) {
+    let part = look.box.meet(area)
+    let step = scaled(look.grid_step.to_i64(), scale)
+    let size = scaled(1i64, scale)
+    assert look.grid && look.selected
+    assert size < step
+    let colour = [ACCENT.red.to_u32(), ACCENT.green.to_u32(), ACCENT.blue.to_u32()]
+    for y in part.top..part.bottom {
+        if y % step >= size { continue }
+        for x in part.left..part.right {
+            if x % step >= size { continue }
+            let at = (y - area.top).to_u64() * stride + (x - area.left).to_u64() * 4u64
+            for i in 0u64..3u64 {
+                let old = pixels[at + i].to_u32() * (256u32 - DOT_ALPHA)
+                pixels[at + i] = ((old + colour[i] * DOT_ALPHA) / 256u32).to_u8()
+            }
+        }
+    }
+}
