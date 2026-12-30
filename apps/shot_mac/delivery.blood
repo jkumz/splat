@@ -26,6 +26,9 @@ layer Clip(to: mac.Bundle): png.Sink needs { mac.Pasteboard } {
     fn write(bytes: [u8]) fails { png.Error } { to.add(bytes) }
 }
 
+/// The options, and the path that the user has just chosen for the file, or nothing.
+pub struct Goal { pub options: Options, pub to: str }
+
 @derive(Copy)
 pub struct Wish { pub raw: bool, pub copy: bool, pub save: bool }
 
@@ -59,11 +62,13 @@ priv fn encode(size: Size, profile: Option<Vec<u8>>, format: formats.Format)
     assert row.len() == bytes
 }
 
-priv fn save(size: Size, profile: Option<Vec<u8>>, o: Options) -> str
+priv fn save(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
     needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
+    let o = goal.options.clone()
     let now = std.time.local(std.sys.Clock.wall())?
     let into = if o.path.len() > 0u64 { o.path } else { o.folder }
-    let target = files.create(into, std.sys.Env.var("HOME") ?? "", now, o.style)?
+    let target = if goal.to.len() > 0u64 { files.replace(goal.to, o.style)? }
+        else { files.create(into, std.sys.Env.var("HOME") ?? "", now, o.style)? }
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
         encode(size, profile, target.format) catch { _ => { failed = true } }
@@ -86,7 +91,7 @@ priv fn copy(size: Size, profile: Option<Vec<u8>>) -> bool
 }
 
 /// Does everything that was wished for. Gives the path, if there is a file.
-pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, o: Options) -> str
+pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, goal: Goal) -> str
     needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
         std.sys.Clock }
     fails { Failure, png.Error, files.Error, std.sys.IoError } {
@@ -94,7 +99,7 @@ pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, o: Options) -> st
     if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile, formats.PNG)? } }
     let copied = !w.copy || copy(size, profile)
     // The drawing must not be lost, whatever is wrong with the clipboard.
-    let path = if w.save || !copied { save(size, profile, o)? } else { "" }
+    let path = if w.save || !copied { save(size, profile, goal)? } else { "" }
     if !copied { fail Failure.NotCopied { path: path } }
     assert w.save == (path.len() > 0u64)
     path

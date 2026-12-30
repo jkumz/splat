@@ -24,6 +24,8 @@ pub struct Settings {
     pub smooth: bool
     /// Selecting starts with what was selected last.
     pub again: bool
+    /// Saving asks for the name and the folder each time.
+    pub ask: bool
     pub colour: Option<raster.Colour>
     pub sizes: [u32; 13]
     /// How files are called, and their kind.
@@ -34,7 +36,8 @@ pub struct Settings {
 
 pub fn usual() -> Settings {
     let s = Settings {
-        folder: "", font: "", notices: true, tray: true, smooth: true, again: false, colour: .None,
+        folder: "", font: "", notices: true, tray: true, smooth: true, again: false, ask: false,
+        colour: .None,
         sizes: [0u32; 13], hotkey: "",
         style: files.usual_style(),
     }
@@ -80,6 +83,8 @@ priv fn Settings.take(mut s: Settings, b: [u8]) needs { std.os.Libc } {
     s.tray = !switch_in(b, "disabledTrayIcon", !s.tray)
     s.smooth = switch_in(b, "antialiasingPinZoom", s.smooth)
     s.again = switch_in(b, "saveLastRegion", s.again)
+    // Stock asks unless this is true. Here a file has to say so.
+    s.ask = !switch_in(b, "savePathFixed", !s.ask)
     if ini.find(b, "drawColor") is .Some(name) {
         if colour_of(name) is .Some(colour) { s.colour = .Some(colour) }
     }
@@ -149,6 +154,8 @@ const TEMPLATE: str = "; Settings of Splat, in the words of Flameshot. They go b
 [General]
 ;disabledTrayIcon=true
 ;savePath=/Users/me/Pictures
+; Ask for the name and the folder each time (macOS). Shift with the key for saving asks once.
+;savePathFixed=false
 ; %F is the date, %H, %M and %S are the time. Other signs are those of strftime.
 ;filenamePattern=%F_%H-%M
 ; png, jpg, bmp, ppm or tiff, and how good a jpg is, from 0 to 100.

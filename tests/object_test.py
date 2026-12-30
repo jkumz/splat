@@ -84,8 +84,8 @@ def draw():
     o = dict(kind=kind, size=sizes[kind], colour=colour, a=a, b=b, number=0, hidden=False)
     snapshot()
     if kind == "counter":
-        # Its button: the ninth of 15 below the selection, of 33 pixels with gaps of 8.
-        start = LEFT + (RIGHT - LEFT - (15 * 41 - 8)) // 2
+        # Its button: the ninth of 16 below the selection, of 33 pixels with gaps of 8.
+        start = LEFT + (RIGHT - LEFT - (16 * 41 - 8)) // 2
         button = (start + 8 * 41 + 16, BOTTOM - 1 + 8 + 16)
         click(button)
         if rng.random() < 0.5:

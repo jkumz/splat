@@ -45,6 +45,15 @@ fn Front.practise(mut f: Front, mut p: Practice)
     assert TAPS.len == 5u64
     if p.step == 0u64 {
         f.practise_mouse(200i64, 200i64, 1_400i64, 900i64)?
+        if is_practice_of("save") || is_practice_of("open") {
+            // Only the keys for the panel, which then answers itself.
+            let (place, flags, key) = if is_practice_of("save") {
+                (1u16, 0x12_0000u64, c"s")
+            } else { (31u16, 0x10_0000u64, c"o") }
+            f.app.press_key(f.wall, place, flags, key, key)?
+            p.step = 100u64
+            return
+        }
         let t = mac.Event.Key {
             place: 17u16, letter: 116u32, point: 116u32, second: 0u32, flags: 0u64,
             pressed_ns: 0u64, took_ns: 0u64,

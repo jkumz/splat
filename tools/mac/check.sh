@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu practice pin_practice.
+# menu practice pin_practice files panels.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -124,6 +124,40 @@ practice() {
     if grep -q "layer 1001 " "$work/windows"; then echo "PASS the emoji window opened in front"
     else echo "FAIL no emoji window. There were:"; sort "$work/windows" | uniq -c; fi
     if [ -s text.png ]; then echo "PASS the picture was saved"; else echo "FAIL no picture"; fi
+}
+
+# Every kind of file, and selections from the command line. Nobody has to do anything.
+files() {
+    local suffix said
+    echo "== Files and regions. The screen goes dark for a moment. Hands off."
+    for suffix in png jpg bmp tiff ppm; do
+        SPLAT_STATS=1 ./splat screen --region 640x400+20+100 -p "$work/one.$suffix" > /dev/null
+        # Apple reads no PPM; its first line says enough.
+        if [ $suffix = ppm ]; then said=$(head -c 11 "$work/one.ppm" | tr '\n' ' ')
+        else said=$(sips -g format -g pixelWidth -g pixelHeight -g profile "$work/one.$suffix" 2>&1 |
+            awk '/:/ { printf "%s ", $2 }'); fi
+        case "$said" in *"640 400"*) echo "PASS $suffix: $said";; *) echo "FAIL $suffix: $said";; esac
+    done
+    said=$(XDG_CACHE_HOME="$work" ./splat gui -s -g --region 300x200+40+120 -p "$work/two.png" | head -1)
+    [ "$said" = "300x200+40+120" ] && echo "PASS --region with -s" || echo "FAIL --region: $said"
+    said=$(XDG_CACHE_HOME="$work" ./splat gui -s -g --last-region -p "$work/three.png" | head -1)
+    [ "$said" = "300x200+40+120" ] && echo "PASS --last-region" || echo "FAIL --last-region: $said"
+}
+
+# The save panel and the menu of programs open and answer themselves.
+panels() {
+    local said
+    echo "== The save panel and Open With, about 15 seconds. Both close by themselves. Hands off."
+    mkdir -p "$work/splat" "$work/chosen"
+    printf '[General]\nsavePath=%s\nsaveAsFileExtension=jpg\nfilenamePattern=check %%Y\n' "$work/chosen" \
+        > "$work/splat/splat.ini"
+    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=save ./splat gui 2> "$work/said")
+    grep footprint "$work/said"
+    case "$said" in */chosen/check\ 20[0-9][0-9].jpg) echo "PASS the save panel";; *) echo "FAIL the save panel: $said $(tail -1 "$work/said")";; esac
+    sips -g format "$work/chosen/"* | tail -1
+    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=open ./splat gui 2> "$work/said")
+    grep footprint "$work/said"
+    case "$said" in *"/usr/bin/open -a "*.app*check*) echo "PASS Open With";; *) echo "FAIL Open With: $said $(tail -1 "$work/said")";; esac
 }
 
 # A pin copies itself 100 times and closes. Its memory has to come to rest.

@@ -67,17 +67,15 @@ pub fn Seat.wait_ms(seat: Seat, most: u64) -> u64 {
 pub fn App.tend_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
     fails { Error } {
     if seat.wish == Wish.None { return }
-    let program = Stage.in_front(Stage.workspace(class(c"NSWorkspace")?))
-    let ours = if program is .Some(p) { Stage.pid(p) == System.getpid() } else { false }
+    let ours = is_in_front()?
     let (wish, open) = seat.wish.after(uptime_ns() / 1_000_000u64, ours)
     seat.wish = wish
     assert !open || ours
     if open { Stage.palette(a.app, 0u64) }
 }
 
-/// Asks for the palette over our window. `App.tend_palette` opens it.
-pub fn App.want_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
-    fails { Error } {
+/// Steps in front, and remembers who was there before.
+fn App.take_seat(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage } fails { Error } {
     assert a.app.raw != 0u64
     let workspace = Stage.workspace(class(c"NSWorkspace")?)
     if Stage.in_front(workspace) is .Some(program) {
@@ -86,6 +84,22 @@ pub fn App.want_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stag
         }
     }
     Stage.step_up(a.app, true)
+    assert seat.wish == Wish.None
+}
+
+/// Whether our program is the one in front, so that it gets the keys.
+fn is_in_front() -> bool needs { System, Shots, Kit, Stage } fails { Error } {
+    let program = Stage.in_front(Stage.workspace(class(c"NSWorkspace")?))
+    let .Some(p) = program else { return false }
+    assert p.raw != 0u64
+    Stage.pid(p) == System.getpid()
+}
+
+/// Asks for the palette over our window. `App.tend_palette` opens it.
+pub fn App.want_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
+    fails { Error } {
+    seat.wish = Wish.None
+    a.take_seat(mut seat)?
     seat.wish = Wish.Asked { since: uptime_ns() / 1_000_000u64 }
 }
 

@@ -124,6 +124,27 @@ def bare():
     assert int(said[-1].removeprefix("kept=")) < 1201 * 601 // 8, said
 
 
+def panels():
+    """The keys and the button for the system's panels, only where there are any."""
+    picture = np.random.default_rng(1).integers(0, 256, (700, 1000, 3), np.uint8)
+    select = ["m 100 100", "p 1 100 100", "m 200 200", "m 800 400", "r 1 800 400", "w 4000"]
+
+    def end(*lines, own=True):
+        return play("panels", [*(["o"] if own else []), *select, *lines, "k 257 0"], [(0, 0, 1000, 700)], picture)[0].split()[0]
+
+    # Shift is 1 and control is 2.
+    assert end("k 115 3") == "save-as" and end("k 115 2") == "save" and end("k 111 2") == "open-with"
+    assert end("k 111 0") == end("k 115 1") == "open" and end("k 99 2") == "copy"
+    typing = ["k 116 0", "p 1 300 300", "r 1 300 300", "k 97 0"]
+    assert end(*typing, "k 115 3") == "save-as" and end(*typing, "k 115 2") == "save"
+    # With -p and the like the choice is made already.
+    assert end("k 115 3", own=False) == end("k 111 2", own=False) == end(own=False) == "accept"
+    # Some place on the bar is the button.
+    places = [(x, 425) for x in range(110, 800, 41)] + [(825, y) for y in range(190, 330, 30)]
+    found = {end(f"m {x} {y}", f"p 1 {x} {y}", f"r 1 {x} {y}") for x, y in places}
+    assert {"open-with", "save", "pin", "copy", "cancel"} <= found, found
+
+
 def composed():
     """Text that an input method composes: shown with a line, kept without, replaced as a whole."""
     picture = np.random.default_rng(1).integers(0, 256, (400, 600, 3), np.uint8)
@@ -226,6 +247,7 @@ if SHOT:
 else:
     bare()
     composed()
+    panels()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         ends = list(pool.map(alone, range(1, SEEDS + 1)))
         list(pool.map(beside, range(1, SEEDS + 1)))

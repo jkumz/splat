@@ -53,7 +53,8 @@ pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, names: [u32]) -
     let start = select.Start {
         scale: shelf.scale(shelf.find(x, y) ?? 0u64), monitors: move monitors,
         at: overlay.Place { x: x, y: y }, output: has_wish(o) || o.pin,
-        hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
+        hasty: o.hasty, panels: true, sizes: o.sizes, colour: o.colour, preset: preset,
+        font: o.font.clone(),
     }
     let inner = select.Selector.new(move start, whole)
     for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }

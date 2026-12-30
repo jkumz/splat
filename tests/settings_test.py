@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-USUAL = {"folder": "", "font": "", "notices": "true", "tray": "true", "smooth": "true", "again": "false", "colour": "none",
+USUAL = {"folder": "", "font": "", "notices": "true", "tray": "true", "smooth": "true", "again": "false", "ask": "false", "colour": "none",
          "sizes": "0 " * 13, "hotkey": "",
          "pattern": "", "format": "png 75"}
 
@@ -37,9 +37,9 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means(text)
     # Every line that is only commented out works once the sign is gone.
     options = [line[1:] for line in text.splitlines() if line.startswith(";") and "=" in line and line[1] != " "]
-    assert len(options) == 12, options
+    assert len(options) == 13, options
     means("\n".join(line[1:] if line[1:] in options else line for line in text.splitlines()), tray="false",
-          font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", again="true", colour="255 0 0", hotkey="Ctrl+Shift+X",
+          font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", again="true", ask="true", colour="255 0 0", hotkey="Ctrl+Shift+X",
           sizes="3 3 3 3 0 3 0 8 0 0 3 0 3 ")
     file.write_text("mine")
     assert run("new").strip() == path and file.read_text() == "mine", "a file that exists stays as it is"
@@ -72,6 +72,31 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     # Each size goes to its own tools and to no others.
     for key, places in {"Rectangle": [4], "Marker": [6], "CircleCounter": [8], "Pixelate": [9]}.items():
         means(f"draw{key}Size=5", sizes="".join("5 " if i in places else "0 " for i in range(13)))
+
+def replaced(path, text="new"):
+    done = subprocess.run([sys.argv[1], "replace", str(path), text], capture_output=True, text=True)
+    return done.stdout.splitlines(), done.returncode
+
+
+with tempfile.TemporaryDirectory(prefix="ü ") as base:
+    base = pathlib.Path(base)
+    for file, kind in {"a": "png", "a.jpg": "jpg", "a.b.tiff": "tiff", "a.gif": "png", ".jpg": "png", "a.": "png"}.items():
+        for _ in range(2):  # New, and then over the last one.
+            (other, *said), code = replaced(base / file)
+            assert (said, code) == ([kind, str(base / file)], 0), (file, said, code)
+            assert pathlib.Path(other).parent == base and other != str(base / file)
+            assert [f.name for f in base.iterdir()] == [file] and (base / file).read_text() == "new"
+        # The old one stays if the new one cannot be written.
+        assert replaced(base / file, "fail")[1] != 0
+        assert [f.name for f in base.iterdir()] == [file] and (base / file).read_text() == "new"
+        (base / file).unlink()
+    # A leftover of another name is not touched, and a folder in the place is an error.
+    (base / ".splat-0").write_text("theirs")
+    assert replaced(base / "x.png")[1] == 0 and (base / ".splat-0").read_text() == "theirs"
+    (base / "folder").mkdir()
+    assert replaced(base / "folder")[1] != 0 and len(list(base.iterdir())) == 3
+    assert replaced(base / "missing" / "x.png")[1] != 0
+
 
 def name(pattern, seconds):
     return subprocess.run([sys.argv[1], "name", pattern, str(seconds)], capture_output=True, text=True, check=True).stdout[:-1]

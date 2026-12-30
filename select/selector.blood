@@ -22,6 +22,8 @@ pub struct Start {
     pub output: bool
     /// Letting go of the button finishes at once.
     pub hasty: bool
+    /// The program can ask for a file name and for another program.
+    pub panels: bool
     /// Tool sizes from the settings, 0 for none.
     pub sizes: [u32; 13]
     pub colour: Option<raster.Colour>
@@ -54,7 +56,7 @@ pub struct Selector {
 
 /// What the user decided.
 @derive(Copy, Eq)
-pub enum Verdict { Open, Cancel, Accept, Save, Copy, Pin }
+pub enum Verdict { Open, Cancel, Accept, Save, SaveAs, OpenWith, Copy, Pin }
 
 /// A piece of one monitor that must be shown again. It fits into `PART_SIZE` bytes.
 @derive(Copy, Eq)
@@ -76,6 +78,7 @@ pub fn Selector.new(move start: Start, size: raster.Rect) -> Selector {
     let area = monitor_at(start.monitors.view_of(), start.at)
     let session = overlay.Session.new(start.scale, area, start.output, start.hasty)
     session.prefer(start.sizes, start.colour)
+    if start.panels { session.offer_panels() }
     if start.preset is .Some(box) { session.preset(box) }
     let damage = core.Damage.new(width, height)
     let _ = damage.add(size)
@@ -226,6 +229,8 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
     match step {
         .Accept => return Verdict.Accept,
         .Save => return Verdict.Save,
+        .SaveAs => return Verdict.SaveAs,
+        .OpenWith => return Verdict.OpenWith,
         .Pin => return Verdict.Pin,
         .Copy => return Verdict.Copy,
         .Cancel => return Verdict.Cancel,

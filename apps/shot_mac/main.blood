@@ -47,7 +47,8 @@ priv fn shoot(number: u32, o: Options) -> str
             }
             let pinned = o.pin && pin_it(note)
             if pinned && !has_wish(o) { return "" }
-            hand_out(size, profile, wish_of(o, o.pin && !pinned, false), o)?
+            let wish = wish_of(o, o.pin && !pinned, false)
+            hand_out(size, profile, wish, Goal { options: o.clone(), to: "" })?
         }
     }
 }
@@ -86,11 +87,15 @@ priv fn try_capture(all: mac.Displays, i: u64) -> Option<mac.Surface>
     .Some(move surface)
 }
 
-/// Lets the user select and draw on any display. Gives what to print.
-priv fn draw(o: Options) -> str
+/// What is left to do when the picture is safe: words to print, and a script to end with.
+struct Rest { words: str, script: str }
+
+/// Lets the user select and draw on any display.
+priv fn draw(o: Options) -> Rest
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
-        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
+        mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Fs,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
@@ -119,17 +124,29 @@ priv fn draw(o: Options) -> str
             f.trace.say()
         }
         if verdict == select.Verdict.Cancel { fail Failure.Cancelled }
-        deliver(f, row.shelf.stands[f.chosen()], names[f.chosen()], verdict, o)?
+        // The surfaces stay until the user has answered, because the picture is read from them.
+        let asks = verdict == select.Verdict.SaveAs || verdict == select.Verdict.Save && o.ask
+        let to = if asks { ask_for_path(app, o)? } else { "" }
+        let place = f.chosen()
+        let (words, path) = deliver(
+            f, row.shelf.stands[place], names[place], verdict, Goal { options: o.clone(), to: to },
+        )?
+        let opens = verdict == select.Verdict.OpenWith && path.len() > 0u64
+        let script = if opens { ask_for_program(app, path) } else { "" }
+        if std.sys.Env.var("SPLAT_STATS") is .Some(_) && (asks || opens) { say_footprint() }
+        Rest { words: words, script: script }
     }
 }
 
-/// Hands out the selected part of display `number`, which stands at `stand`.
-priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict, o: Options)
-    -> str
+/// Hands out the selected part of display `number`, which stands at `stand`. Gives what to print,
+/// and the file.
+priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict, goal: Goal)
+    -> (str, str)
     needs { core.Original, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local,
         mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random }
     fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
     assert number != 0u32
+    let o = goal.options.clone()
     let area = f.inner.result()
     assert area.meet(area_of(stand)) == area
     let size = Size {
@@ -144,15 +161,19 @@ priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict
     }
     let to_pin = verdict == select.Verdict.Pin || verdict == select.Verdict.Accept && o.pin
     let pinned = to_pin && pin_part(f.inner, area, stand, number)
-    if pinned && !has_wish(o) { return "" }
+    if pinned && !has_wish(o) { return ("", "") }
     // A picture that could not be pinned must not be lost.
-    let save = verdict == select.Verdict.Save || to_pin && !pinned
+    let saves = verdict == select.Verdict.Save || verdict == select.Verdict.SaveAs
+        || verdict == select.Verdict.OpenWith
+    let save = saves || to_pin && !pinned
     let wish = wish_of(o, save, verdict == select.Verdict.Copy)
     let path = provide { Edited(f.inner, area.left.to_u64(), area.top.to_u64()) } {
-        hand_out(size, mac.profile_of(number)?, wish, o)?
+        hand_out(size, mac.profile_of(number)?, wish, goal)?
     }
-    if !o.geometry { return path }
-    if path.len() > 0u64 { "${f.inner.geometry()}\n${path}" } else { f.inner.geometry() }
+    if !o.geometry { return (path.clone(), path) }
+    let words = f.inner.geometry()
+    if path.len() > 0u64 { words = "${words}\n${path}" }
+    (words, path)
 }
 
 priv fn pin_part(s: select.Selector, area: raster.Rect, stand: mac.Stand, display: u32) -> bool
@@ -177,8 +198,9 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 
 priv fn run(o: Options)
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
-        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
+        mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Fs,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
@@ -188,7 +210,12 @@ priv fn run(o: Options)
     if !mac.may_capture()? && !mac.ask_to_capture()? { fail Failure.Permission }
     let _ = mac.System.alarm(ALARM_SECONDS)
     if o.gui {
-        say(draw(o)?)
+        let rest = draw(o)?
+        say(rest.words)
+        // The other program takes our place, so it is told even if it starts slowly.
+        let _ = mac.System.alarm(0u32)
+        if rest.script.len() == 0u64 { return }
+        if is_practice() { say(rest.script) } else { mac.become_shell(rest.script) }
         return
     }
     let numbers: [u32; 16] = [0u32; 16]
@@ -289,7 +316,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
-            mac.Memory, mac.Keys, mac.Panes, mac.Menus, files.Folders, std.os.FdAtSys,
+            mac.Memory, mac.Keys, mac.Panes, mac.Menus, mac.Panels, files.Folders, std.os.FdAtSys,
             typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }

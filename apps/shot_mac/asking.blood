@@ -1,0 +1,71 @@
+/// Saving under a name that the user gives, and opening the picture in another program.
+namespace shot_mac
+
+/// What the save panel offers, in this order. PPM has no name at Apple; its suffix can be typed
+/// nowhere, but `saveAsFileExtension` and `-p` still take it.
+const OFFERED: [formats.Kind; 4] = [
+    formats.Kind.Png, formats.Kind.Jpeg, formats.Kind.Bmp, formats.Kind.Tiff,
+]
+const TYPES: [mac.FileType; 4] = [
+    mac.FileType { name: c"public.png" }, mac.FileType { name: c"public.jpeg" },
+    mac.FileType { name: c"com.microsoft.bmp" }, mac.FileType { name: c"public.tiff" },
+]
+/// Two paths and the words around them have to fit.
+const SCRIPT_MAX: u64 = 4_000u64
+
+/// Whether the program answers its own question, and which one: "save" or "open".
+pub fn is_practice_of(what: str) -> bool needs { std.sys.Env } {
+    assert what.len() > 0u64
+    (std.sys.Env.var("SPLAT_PRACTICE") ?? "") == what
+}
+
+/// Asks where the picture goes. An empty path means the usual place: a drawing must not be lost
+/// because macOS cannot show its panel.
+pub fn ask_for_path(app: mac.App, o: Options) -> str
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Menus, mac.Stage, mac.Panels,
+        std.os.Libc, std.sys.Env, std.sys.Clock }
+    fails { Failure, mac.Error, std.sys.IoError } {
+    let now = std.time.local(std.sys.Clock.wall())?
+    let usual: u64 = 0u64
+    for i in 0u64..OFFERED.len { if OFFERED[i] == o.style.format.kind { usual = i } }
+    assert OFFERED.len == TYPES.len
+    let folder = files.usual_folder(o.folder, std.sys.Env.var("HOME") ?? "")
+    let name = "${files.name_of(o.style.pattern, now)}.${OFFERED[usual].suffix()}"
+    // The user may think for as long as they like.
+    let _ = mac.System.alarm(0u32)
+    let seat = mac.Seat.new()
+    let answer = app.ask_where(
+        mut seat, folder, name, TYPES, usual, is_practice_of("save"),
+    ) catch { _ => mac.Answer.Broken }
+    seat.give_back()
+    let _ = mac.System.alarm(ALARM_SECONDS)
+    match answer {
+        .Chosen { path } => path,
+        .Cancelled => fail Failure.Cancelled,
+        .Broken => "",
+    }
+}
+
+/// Asks for a program and gives the shell's words that open the file there. Empty if the user
+/// wants none: the file is saved all the same.
+pub fn ask_for_program(app: mac.App, path: str) -> str
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Menus, mac.Stage,
+        mac.Panels, std.sys.Env, std.sys.Clock } {
+    assert path.len() > 0u64
+    let _ = mac.System.alarm(0u32)
+    let seat = mac.Seat.new()
+    let type = TYPES[0u64]
+    for i in 0u64..OFFERED.len {
+        if path.ends_with(".${OFFERED[i].suffix()}") { type = TYPES[i] }
+    }
+    let answer = app.ask_program(mut seat, type, is_practice_of("open")) catch {
+        _ => mac.Answer.Broken
+    }
+    if answer is .Chosen { path: program } {
+        let script = "exec /usr/bin/open -a ${mac.quoted(program)} ${mac.quoted(path)}"
+        assert script.len() > program.len()
+        if script.len() < SCRIPT_MAX { return script }
+    }
+    seat.give_back()
+    ""
+}

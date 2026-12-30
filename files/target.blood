@@ -6,7 +6,13 @@ const TAKEN_MAX: u64 = 10_000u64
 /// `Write` means that the file could not be filled. It is gone again.
 pub enum Error { Suffix, Open(i32), Taken, Write }
 
-pub struct Target { pub file: std.os.Fd, pub path: str, pub format: formats.Format }
+/// `path` is what is written now, and `final` how it is called in the end.
+pub struct Target {
+    pub file: std.os.Fd
+    pub path: str
+    priv final: str
+    pub format: formats.Format
+}
 
 pub fn is_folder(path: str) -> bool needs { std.os.Libc } {
     assert path.len() > 0u64
@@ -84,23 +90,53 @@ pub fn create(wanted: str, home: str, now: std.time.DateTime, style: Style) -> T
                 fail Error.Open(code)
             }
         }
-        return Target { file: move file, path: path, format: format_for(suffix, style) }
+        return Target {
+            file: move file, path: path.clone(), final: path, format: format_for(suffix, style),
+        }
     }
     fail Error.Taken
+}
+
+/// Creates the file that the user has chosen. One with this name stays until the new one is
+/// complete, and then goes: the system has asked the user already.
+pub fn replace(path: str, style: Style) -> Target needs { std.os.Libc } fails { Error } {
+    assert path.len() > 0u64
+    let (name_at, dot_at) = parts_of(path)
+    assert name_at < path.len()
+    let suffix = if dot_at < path.len() { path[dot_at + 1u64..path.len()].clone() } else { "-" }
+    let format = format_for(if suffix.len() > 0u64 { suffix } else { "-" }, style)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT
+    for attempt in 0u64..TAKEN_MAX {
+        let other = "${path[0u64..name_at]}.splat-${attempt}"
+        let file = std.os.open_bytes(other, flags | std.os.O_EXCL, 420u32) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EEXIST { continue }
+                // Only the chosen name itself may be allowed.
+                break
+            }
+        }
+        return Target { file: move file, path: other, final: path.clone(), format: format }
+    }
+    let file = std.os.open_bytes(path, flags | std.os.O_TRUNC, 420u32) catch {
+        std.os.Errno { code } => fail Error.Open(code)
+    }
+    Target { file: move file, path: path.clone(), final: path.clone(), format: format }
 }
 
 /// Closes the file and gives its path, or removes it if writing failed.
 pub fn Target.finish(move t: Target, failed: bool) -> str
     needs { std.os.Libc } fails { Error } {
     let path = t.path.clone()
+    let final = t.final.clone()
     assert path.len() > 0u64
     let broken = failed
     // Some disks only report a failed write when the file is closed.
     try { std.os.close(move t.file)? } catch { _ => { broken = true } }
+    if !broken && path != final { std.os.rename(path, final) catch { _ => { broken = true } } }
     if broken {
         try { std.os.unlink_bytes(path)? } catch { _ => () }
         fail Error.Write
     }
     assert !broken
-    path
+    final
 }

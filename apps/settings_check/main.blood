@@ -1,6 +1,7 @@
 /// `settings_check` prints the settings, one in each line. `settings_check new` makes the file if
 /// there is none and prints its path. `settings_check name PATTERN SECONDS` prints the file name for
-/// a time in UTC.
+/// a time in UTC. `settings_check replace PATH TEXT` writes a file as after the save panel, and
+/// prints its name and its kind.
 namespace settings_check
 
 pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
@@ -18,6 +19,18 @@ pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
         std.sys.Stdio.write_out("${files.name_of(args[1u64], now)}\n")?
         return
     }
+    if args.len() == 3u64 && args[0u64] == "replace" {
+        let target = files.replace(args[1u64], files.usual_style())?
+        let said = "${target.path}\n${target.format.kind.suffix()}\n"
+        let failed = false
+        let bytes = std.bytes.of_str(args[2u64])
+        std.os.write_raw_all(target.file.borrow().raw_fd(), bytes.view_of()) catch {
+            _ => { failed = true }
+        }
+        let path = target.finish(failed || args[2u64] == "fail")?
+        std.sys.Stdio.write_out("${said}${path}\n")?
+        return
+    }
     let s = settings.read()
     let colour = if s.colour is .Some(c) { "${c.red} ${c.green} ${c.blue}" } else { "none" }
     let sizes = ""
@@ -26,7 +39,7 @@ pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
         "folder=${s.folder}\nfont=${s.font}\nnotices=${s.notices}\ntray=${s.tray}\n",
     )?
     std.sys.Stdio.write_out(
-        "smooth=${s.smooth}\nagain=${s.again}\ncolour=${colour}\nsizes=${sizes}\nhotkey=${s.hotkey}\n",
+        "smooth=${s.smooth}\nagain=${s.again}\nask=${s.ask}\ncolour=${colour}\nsizes=${sizes}\nhotkey=${s.hotkey}\n",
     )?
     let format = s.style.format
     std.sys.Stdio.write_out(

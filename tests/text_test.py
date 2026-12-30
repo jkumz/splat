@@ -283,6 +283,10 @@ def compare_lines(fonts):
     # fontTools gives the middle of the line in post, or its upper edge; both are close.
     report("place of the line", abs(down + post.underlinePosition) <= post.underlineThickness,
            f"{down} {post.underlinePosition} {post.underlineThickness}")
+    through = [g[1] for g in glyphs(layout("ab", style=STRIKE)[2])[0]]
+    small = TTFont(fonts["DejaVuSans.ttf"])["glyf"]["x"].yMax
+    report("place of the line through", abs(through[0] - small / 2 - 51 - through[-1]) < EM / 16,
+           f"{through[0] - through[-1]} {small}")
     long = "\u0e01" * 1365
     box, _, record, _ = layout(long, style=UNDER)
     bars = [g for g in glyphs(record)[0] if len(g[2]) == 4 and g[2][0] == (1, 0, 0)]

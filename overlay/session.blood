@@ -8,20 +8,20 @@ namespace overlay
 @derive(Copy, Eq)
 pub enum Button {
     Pencil, Line, Arrow, Outline, Box, Ellipse, Marker, Text, Counter, Pixelate, Invert, Move,
-    Undo, Redo, Copy, Save, Exit, Pin, Accept
+    Undo, Redo, Copy, Save, Exit, Pin, OpenWith, Accept
 }
 
-const ALL: [Button; 19] = [
+const ALL: [Button; 20] = [
     Button.Pencil, Button.Line, Button.Arrow, Button.Outline, Button.Box, Button.Ellipse,
     Button.Marker, Button.Text, Button.Counter, Button.Pixelate, Button.Invert, Button.Move,
     Button.Undo, Button.Redo, Button.Copy, Button.Save, Button.Exit, Button.Pin,
-    Button.Accept,
+    Button.OpenWith, Button.Accept,
 ]
 pub const TOOLS: u64 = 12u64
 
 pub fn Button.icon(b: Button) -> u64 {
-    assert ALL.len() == 19u64
-    for i in 0u64..19u64 { if ALL[i] == b { return i } }
+    assert ALL.len() == 20u64
+    for i in 0u64..20u64 { if ALL[i] == b { return i } }
     assert false
 }
 
@@ -48,6 +48,10 @@ pub enum Step {
     Stay
     Accept
     Save
+    /// Ask for the file's name and folder first.
+    SaveAs
+    /// Ask for a program and open the saved picture there.
+    OpenWith
     Copy
     Pin
     Cancel
@@ -157,6 +161,8 @@ pub struct Session {
     /// The last press that selected a text, to know a double click.
     priv clicked: Option<(u64, u64, Place)>
     priv press_ms: u64
+    /// Whether `offer_panels` was called.
+    priv panels: bool
     sizes: [u32; 13]
     /// For `Step.Resize`.
     pub wanted_size: u32
@@ -216,16 +222,28 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
         can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
         knob: .None, locked: false, typing: false, rewriting: 0u64, before: .None, clicked: .None,
         press_ms: 0u64, sizes: SIZES, wanted_size: 1u32, label_until: 0u64,
-        bubble_until: 0u64, now_ms: 0u64,
+        bubble_until: 0u64, now_ms: 0u64, panels: false,
     }
     for i in 0u64..ALL.len() {
         let b = ALL[i]
         let own_output = b == Button.Save || b == Button.Copy || b == Button.Pin
         if own_output && s.can_accept || b == Button.Accept && !s.can_accept { continue }
+        if b == Button.OpenWith { continue }
         s.buttons[s.button_count] = b
         s.button_count += 1u64
     }
     s
+}
+
+/// The program can ask for a file and for another program. That takes windows of the system.
+pub fn Session.offer_panels(mut s: Session) {
+    assert !s.panels
+    assert !s.look.bar_shown
+    s.panels = true
+    if s.can_accept { return }
+    assert s.button_count < s.buttons.len
+    s.buttons[s.button_count] = Button.OpenWith
+    s.button_count += 1u64
 }
 
 /// Uses the user's own settings. A size of 0 keeps the usual one.
@@ -517,7 +535,7 @@ priv fn Session.on_typed(
     if control {
         if key == Key.Letter(113u8) || key == Key.Letter(115u8) {
             s.stop_typing()
-            return s.on_key(key, true, false)
+            return s.on_key(key, true, shift_held)
         }
         if key is .Letter(letter) { let _ = s.set_style(letter, shift_held) }
         return if key == Key.Letter(118u8) { Step.Paste } else { Step.Stay }
@@ -673,6 +691,7 @@ priv fn Session.push(mut s: Session, b: Button) -> Step {
         .Redo => Step.Redo,
         .Save => if s.can_accept { Step.Stay } else { Step.Save },
         .Pin => if s.can_accept { Step.Stay } else { Step.Pin },
+        .OpenWith => if s.can_accept || !s.panels { Step.Stay } else { Step.OpenWith },
         .Copy => if s.can_accept { Step.Stay } else { Step.Copy },
         .Accept => if s.can_accept { Step.Accept } else { Step.Stay },
         .Exit => Step.Cancel,
@@ -833,7 +852,11 @@ priv fn Session.on_command(mut s: Session, letter: u8, shift_held: bool) -> Step
         113u8 => Step.Cancel,
         99u8 => s.push(Button.Copy),
         109u8 => s.push(Button.Move),
-        115u8 => s.push(Button.Save),
+        111u8 => s.push(Button.OpenWith),
+        115u8 => {
+            let step = s.push(Button.Save)
+            if step == Step.Save && shift_held && s.panels { Step.SaveAs } else { step }
+        }
         122u8 => if shift_held { Step.Redo } else { Step.Undo },
         _ => Step.Stay,
     }

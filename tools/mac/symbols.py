@@ -19,15 +19,17 @@ LINKED = {
 OPENED = [FRAMEWORK % (name, version, name) for name, version in [
     ("AppKit", "C"), ("Foundation", "C"), ("CoreFoundation", "A"), ("CoreGraphics", "A"),
     ("IOSurface", "A"), ("QuartzCore", "A"), ("ScreenCaptureKit", "A"), ("CoreMedia", "A"),
-    ("CoreVideo", "A"), ("CoreText", "A"), ("ImageIO", "A")]]
+    ("CoreVideo", "A"), ("CoreText", "A"), ("ImageIO", "A"), ("UniformTypeIdentifiers", "A")]]
 HEADERS = [
     "%s.framework/Versions/%s/Headers/%s.h" % (framework, version, name)
     for framework, version, names in [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
          "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem "
-         "NSResponder NSWorkspace NSRunningApplication NSImage NSTextInputContext NSTextInputClient"),
+         "NSResponder NSWorkspace NSRunningApplication NSImage NSTextInputContext NSTextInputClient "
+         "NSSavePanel NSOpenPanel"),
         ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding NSObject "
-         "NSDictionary NSUserDefaults NSAttributedString"),
+         "NSDictionary NSUserDefaults NSAttributedString NSURL NSFileManager NSRunLoop"),
+        ("UniformTypeIdentifiers", "A", "UTType"),
         ("QuartzCore", "A", "CALayer CATransaction"),
         ("ScreenCaptureKit", "A", "SCShareableContent SCStream SCScreenshotManager"),
     ] for name in names.split()]

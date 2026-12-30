@@ -85,6 +85,8 @@ pub struct Options {
     pub cut: Option<files.Region>
     /// Start with what was selected last.
     pub again: bool
+    /// Saving asks for the name and the folder.
+    pub ask: bool
     pub number: Option<u64>
     pub path: str
     pub raw: bool
@@ -134,6 +136,7 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     o.folder = s.folder.clone()
     o.style = s.style
     if o.gui && s.again && o.cut is .None { o.again = true }
+    o.ask = s.ask
     o.font = s.font.clone()
     o.smooth = s.smooth
     o.colour = s.colour
@@ -162,8 +165,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         font: "", smooth: true, colour: .None,
         sizes: [0u32; 13], gui: false, pins: false,
         pack: false, pin: false, full: false, copy: false,
-        geometry: false, hasty: false, cut: .None, again: false, number: .None, path: "",
-        raw: false,
+        geometry: false, hasty: false, cut: .None, again: false, ask: false,
+        number: .None, path: "", raw: false,
         delay_ms: 0u64, help: false,
     }
     let login = args.len() > 0u64 && args[0u64] == "login"
