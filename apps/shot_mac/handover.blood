@@ -1,5 +1,5 @@
 /// Pinning a picture: the capture writes it into an encrypted file without a name, and the
-/// program that shows all pins (`shot pins`) takes it over. The first pin starts that program.
+/// program that shows all pins (`splat pins`) takes it over. The first pin starts that program.
 ///
 /// Message: "SPIN", version, left, top, width, height, display, display width (4 bytes each),
 /// key (32). The other side answers "R" when the picture is ready to be shown, and shows it when

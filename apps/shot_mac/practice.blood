@@ -1,4 +1,4 @@
-/// The program uses itself: `SHOT_PRACTICE=1` makes the selector select, open the text tool and
+/// The program uses itself: `SPLAT_PRACTICE=1` makes the selector select, open the text tool and
 /// type, and makes a pin copy itself 100 times. Keys take the same way as real ones, from macOS's
 /// queue on. So a person need not do the same steps for every new build.
 namespace shot_mac
@@ -25,7 +25,7 @@ const TAPS: [Tap; 5] = [
 struct Practice { step: u64, after_ms: u64 }
 
 pub fn is_practice() -> bool needs { std.sys.Env } {
-    std.sys.Env.var("SHOT_PRACTICE") is .Some(_)
+    std.sys.Env.var("SPLAT_PRACTICE") is .Some(_)
 }
 
 fn Practice.new() -> Practice needs { std.sys.Env } {

@@ -1,5 +1,5 @@
 /// The program that stays, on Wayland. There the desktop owns the keys, so it waits for no
-/// hotkey: the user tells the desktop to run `shot gui`. Everything else is as on X11.
+/// hotkey: the user tells the desktop to run `splat gui`. Everything else is as on X11.
 ///
 /// All memory is taken before the first wait.
 namespace shot
@@ -9,7 +9,7 @@ const SETTLER_WAITS: u64 = 1u64 + KEEPER_WAITS + clip.BOARD_WAITS
 const KEEPER_AT: u64 = 1u64
 const BOARD_AT: u64 = KEEPER_AT + KEEPER_WAITS
 const HOTKEY_ELSEWHERE: str =
-    "On Wayland, set the hotkey in the settings of the desktop. Its command is: shot gui"
+    "On Wayland, set the hotkey in the settings of the desktop. Its command is: splat gui"
 
 struct Settler {
     keeper: Keeper
@@ -32,12 +32,12 @@ fn settle(o: Options, link: i32) -> u8
     host.outlive_readers()
     let s = open_settler(o, link, signals) catch {
         Failure.Open => {
-            std.sys.Stdio.eprintln("shot: already running on this desktop")
+            std.sys.Stdio.eprintln("splat: already running on this desktop")
             return 0u8
         }
         _ => return stop("no lock file can be made in XDG_RUNTIME_DIR"),
     }
-    if o.hotkey is .Some(_) { std.sys.Stdio.eprintln("shot: ${HOTKEY_ELSEWHERE}") }
+    if o.hotkey is .Some(_) { std.sys.Stdio.eprintln("splat: ${HOTKEY_ELSEWHERE}") }
     let _ = s.keeper.desk.connect(now_ms())
     // Memory that starting up needed once goes back to the system.
     let _ = std.mem.trim_heap()

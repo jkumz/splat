@@ -104,7 +104,7 @@ priv fn draw(o: Options) -> str
         let verdict = f.run()?
         assert verdict != select.Verdict.Open
         let _ = mac.System.alarm(ALARM_SECONDS)
-        if std.sys.Env.var("SHOT_STATS") is .Some(_) {
+        if std.sys.Env.var("SPLAT_STATS") is .Some(_) {
             say_footprint()
             f.trace.say()
         }
@@ -204,10 +204,11 @@ priv fn choose_displays(o: Options, mut numbers: [u32; 16]) -> (u64, u64)
 
 /// Has macOS start the waiting program as its login file says: with the user's own hotkey, and
 /// again whenever it ends.
-const START_AGAIN: str = "me=gui/$$(/usr/bin/id -u); /bin/launchctl kickstart $$me/shot.hotkey ||
-exec /bin/launchctl bootstrap $$me \"$$HOME/Library/LaunchAgents/shot.hotkey.plist\""
+const START_AGAIN: str = "me=gui/$$(/usr/bin/id -u)
+/bin/launchctl kickstart $$me/splat.hotkey ||
+exec /bin/launchctl bootstrap $$me \"$$HOME/Library/LaunchAgents/splat.hotkey.plist\""
 
-/// Says if somebody opened Shot.app itself, as macOS does after a change of its permissions.
+/// Says if somebody opened Splat.app itself, as macOS does after a change of its permissions.
 /// Such a start knows nothing of the hotkey and would only take its place.
 priv fn is_opened() -> bool needs { mac.Start, std.os.Libc, std.sys.Env } {
     if std.os.args().len() > 0u64 { return false }
@@ -225,14 +226,14 @@ priv fn change_login(o: Options) -> u8
     if home.len() == 0u64 { return stop("HOME is not set") }
     if o.login == Login.Off {
         files.stay_away_at_login(home) catch { _ => return stop("cannot remove the file") }
-        std.sys.Stdio.eprintln("shot does not start at login any more. One that runs goes on.")
+        std.sys.Stdio.eprintln("splat does not start at login any more. One that runs goes on.")
         return 0u8
     }
     let program = mac.own_path() catch { _ => return stop("cannot find my own file") }
     assert program.len() > 0u64
     // Started by macOS, a plain file is not in the list of programs that may see the screen.
     if !program.contains(APP_PART) {
-        return stop("only works from inside Shot.app, which install.sh makes")
+        return stop("only works from inside Splat.app, which install.sh makes")
     }
     let words: Vec<str> = [program.clone(), "stay"]
     if o.no_tray { words.push("--no-tray") }
@@ -243,22 +244,22 @@ priv fn change_login(o: Options) -> u8
     let path = files.start_at_login(home, words.view_of()) catch {
         _ => return stop("cannot write to ${home}/Library/LaunchAgents")
     }
-    std.sys.Stdio.eprintln("shot waits for its hotkey from the next login on.")
+    std.sys.Stdio.eprintln("splat waits for its hotkey from the next login on.")
     std.sys.Stdio.eprintln("Leave the program where it is: ${program}")
-    std.sys.Stdio.eprintln("macOS reads ${path}. shot login --off removes it.")
+    std.sys.Stdio.eprintln("macOS reads ${path}. splat login --off removes it.")
     0u8
 }
 
 priv fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     assert text.len() > 0u64
-    std.sys.Stdio.eprintln("shot: ${text}")
+    std.sys.Stdio.eprintln("splat: ${text}")
     1u8
 }
 
 pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random,
     std.sys.Stdio } {
     let o = parse(std.os.args()) catch {
-        Usage.Bad(text) => return stop("${text} (see shot --help)")
+        Usage.Bad(text) => return stop("${text} (see splat --help)")
     }
     if o.help {
         std.sys.Stdio.write_out("${HELP}\n") catch { _ => return 1u8 }

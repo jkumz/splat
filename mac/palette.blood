@@ -99,7 +99,7 @@ pub fn Seat.give_back(mut seat: Seat) needs { Kit, Stage } {
     seat.owner = .None
 }
 
-/// Puts a key press into our own queue, as if the user had pressed it. For `SHOT_PRACTICE`.
+/// Puts a key press into our own queue, as if the user had pressed it. For `SPLAT_PRACTICE`.
 pub fn App.press_key(
     a: App, w: Wall, place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr,
 ) needs { Shots, Kit, Panes, Stage } fails { Error } {

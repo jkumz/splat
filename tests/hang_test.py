@@ -7,7 +7,7 @@ x = Client()
 
 def start():
     p = subprocess.Popen([sys.argv[1], "gui", "-g"], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, env={**os.environ, "SHOT_STATS": "1"})
+                         stderr=subprocess.PIPE, env={**os.environ, "SPLAT_STATS": "1"})
     end = time.time() + 5
     while x.grab():
         assert time.time() < end, "the selector never took the input"

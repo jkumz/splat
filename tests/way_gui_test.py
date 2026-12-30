@@ -1,5 +1,5 @@
 """What only Wayland has: pointer shapes, held keys, touch pads, monitors that come and go, and
-`shot screen` where the pointer is. Usage: way_gui_test.py SHOT"""
+`splat screen` where the pointer is. Usage: way_gui_test.py SHOT"""
 import io, os, random, subprocess, sys, time
 import numpy
 from PIL import Image
@@ -14,7 +14,7 @@ def screen(x):
 
 def start(x, *words):
     p = subprocess.Popen([shot, "gui", *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         env={**os.environ, "SHOT_STATS": "1"})
+                         env={**os.environ, "SPLAT_STATS": "1"})
     end = time.time() + 8
     while x.grab():
         assert p.poll() is None and time.time() < end, p.communicate(timeout=1)
@@ -204,7 +204,7 @@ with sway(two, 2):
         got = numpy.asarray(Image.open(io.BytesIO(done.stdout)))
         assert numpy.array_equal(got, area), place
         assert numpy.array_equal(screen(x), full), "something is left on the screen"
-print("ok shot screen where the pointer is")
+print("ok splat screen where the pointer is")
 
 with sway(two, 2):
     x = Client()

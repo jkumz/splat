@@ -50,7 +50,7 @@ priv fn Pins.describe(mut p: Pins, window: u32, frame: raster.Rect)
         window, x11.ATOM_NAME, x11.ATOM_STRING, 8u8, std.bytes.of_str(PIN_TITLE).view_of(),
     )?
     p.link.set_property(
-        window, x11.ATOM_CLASS, x11.ATOM_STRING, 8u8, b"shot\0flameshot-pin\0",
+        window, x11.ATOM_CLASS, x11.ATOM_STRING, 8u8, b"splat\0flameshot-pin\0",
     )?
     // WM_NORMAL_HINTS: the user's place and size, the size, and static gravity.
     x11.put32(mut bytes, 0u64, 0x20Bu32)

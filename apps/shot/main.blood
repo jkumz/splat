@@ -266,7 +266,7 @@ priv fn draw(o: Options) -> str
 fn tell_stats(taken: u64) needs { std.sys.Env, std.sys.Stdio } {
     assert taken < 1u64 << 62u64
     assert EXIT_CANCELLED != 0u8
-    if std.sys.Env.var("SHOT_STATS") is .None { return }
+    if std.sys.Env.var("SPLAT_STATS") is .None { return }
     std.sys.Stdio.eprintln("allocations=${taken}")
 }
 
@@ -473,7 +473,7 @@ priv fn run(o: Options) -> u8
     let (code, text) = attempt(o)
     assert code == 0u8 || text.len() > 0u64
     assert code <= EXIT_OPEN
-    if code != 0u8 { std.sys.Stdio.eprintln("shot: ${text}") }
+    if code != 0u8 { std.sys.Stdio.eprintln("splat: ${text}") }
     if text.len() == 0u64 { return code }
     if o.tell && code <= EXIT_FAILED {
         tell_resident(if code == 0u8 { clip.Kind.Saved } else { clip.Kind.Failed }, text)
@@ -504,7 +504,7 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
 pub fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     assert text.len() > 0u64
     assert EXIT_FAILED != 0u8
-    std.sys.Stdio.eprintln("shot: ${text}")
+    std.sys.Stdio.eprintln("splat: ${text}")
     EXIT_FAILED
 }
 
@@ -513,7 +513,7 @@ pub fn main() -> u8
         std.sys.Stdio } {
     let o = parse(std.os.args()) catch {
         Usage.Bad(text) => {
-            let _ = stop("${text} (see shot --help)")
+            let _ = stop("${text} (see splat --help)")
             return EXIT_USAGE
         }
     }

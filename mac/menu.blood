@@ -109,7 +109,7 @@ pub fn Menu.stand_in_bar(m: Menu, a: App, entries: [Entry], first: u64)
     assert item.raw != 0u64
     let button = Kit.button(item)
     let texts = class(c"NSString")?
-    let name = Kit.text(texts, c"Shot")
+    let name = Kit.text(texts, c"Splat")
     // One of the system's own drawings, so it follows light and dark by itself.
     let drawn = Menus.symbol(class(c"NSImage")?, Kit.text(texts, c"camera.viewfinder"), name)
     if drawn is .Some(image) { Menus.set_image(button, image) } else { Kit.set_title(button, name) }

@@ -1,4 +1,4 @@
-"""Real server: `shot` must equal xwd. Usage: shot_test.py SHOT WORK PIL_PATH.
+"""Real server: `splat` must equal xwd. Usage: shot_test.py SHOT WORK PIL_PATH.
 Needs DISPLAY to point at a running server."""
 import os, struct, subprocess, sys
 shot, work, pil = sys.argv[1:4]

@@ -1,4 +1,4 @@
-"""`shot screen` and `shot full` on sway against a wall of noise, and against `grim`.
+"""`splat screen` and `splat full` on sway against a wall of noise, and against `grim`.
 Usage: way_test.py SHOT [quick]"""
 import io, subprocess, sys
 import numpy

@@ -107,7 +107,7 @@ pub fn Typesetter.start(mut t: Typesetter)
     }
     if !t.library.is_open() {
         // Systems without a library folder, such as NixOS, name the file.
-        if std.sys.Env.var("SHOT_HARFBUZZ") is .Some(path) {
+        if std.sys.Env.var("SPLAT_HARFBUZZ") is .Some(path) {
             t.library.open(std.bytes.of_str("${path}\0").view_of())?
         } else { t.library.open(b"libharfbuzz.so.0\0")? }
     }

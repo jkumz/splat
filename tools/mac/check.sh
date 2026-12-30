@@ -38,7 +38,7 @@ colours() {
     sleep 8
     # Without the squares the rest would compare a screen on which things move.
     if ! kill -0 "$pid" 2> /dev/null; then echo "FAIL the squares are gone"; pid=""; return; fi
-    ./shot screen -r > "$work/ours.png"
+    ./splat screen -r > "$work/ours.png"
     screencapture -x -m "$work/apple.png"
     wait "$pid"; pid=""
     if pixels "$work/ours.png" "$work/ours.bmp" && pixels "$work/apple.png" "$work/apple.bmp"; then
@@ -55,7 +55,7 @@ colours() {
 
 clipboard() {
     echo "== Clipboard."
-    ./shot screen -c -p "$work/copied.png" > /dev/null
+    ./splat screen -c -p "$work/copied.png" > /dev/null
     osascript -e "set f to open for access POSIX file \"$work/pasted.png\" with write permission" \
         -e 'write (the clipboard as «class PNGf») to f' -e 'close access f' > /dev/null
     if [ -s "$work/copied.png" ] && cmp "$work/copied.png" "$work/pasted.png"; then
@@ -71,7 +71,7 @@ waiting() {
 
 # Starts the waiting program with these words and measures it after 5 seconds.
 waiting_with() {
-    ./shot stay ${1+"$@"} --hotkey Ctrl+Alt+Cmd+K & pid=$!
+    ./splat stay ${1+"$@"} --hotkey Ctrl+Alt+Cmd+K & pid=$!
     sleep 5
     memory "$pid" "waiting $*"
     kill "$pid"; wait "$pid" 2> /dev/null; pid=""
@@ -87,7 +87,7 @@ captures() {
 }
 
 typing() {
-    echo "== Text. Read this first. When you press Return here, the screen goes dark: that is Shot."
+    echo "== Text. Read this first. When you press Return here, the screen goes dark: that is Splat."
     echo "   1. Drag a large selection with the mouse."
     echo "   2. Press T, then click inside the selection. Now you can type."
     echo "   3. Type a few words. Then press Option+E, let go, and press E: that gives é."
@@ -96,7 +96,7 @@ typing() {
     echo "   6. Press Escape once to finish the text, then Enter. The picture opens."
     printf 'pasted: zażółć 日本 👍🏽' | pbcopy
     wait_for "To start"
-    SHOT_STATS=1 ./shot gui -p "$work/text.png" 2>&1 | grep -E 'footprint|shot:|trap|mac:'
+    SPLAT_STATS=1 ./splat gui -p "$work/text.png" 2>&1 | grep -E 'footprint|splat:|trap|mac:'
     if [ ! -s "$work/text.png" ]; then echo "FAIL no picture from the text step"; return; fi
     open "$work/text.png"
     ask "Was the accent an é, and did the pasted words appear?"
@@ -109,7 +109,7 @@ practice() {
     echo "== Text without hands. The screen goes dark for about 15 seconds. Hands off."
     printf '%s' "$words" | LC_ALL=en_GB.UTF-8 pbcopy
     rm -f text.png
-    SHOT_PRACTICE=1 ./shot gui -p "$PWD/text.png" > /dev/null 2> "$work/said" & pid=$!
+    SPLAT_PRACTICE=1 ./splat gui -p "$PWD/text.png" > /dev/null 2> "$work/said" & pid=$!
     for _ in $(seq 60); do
         kill -0 "$pid" 2> /dev/null || break
         # One above the selector: the emoji window.
@@ -130,9 +130,9 @@ practice() {
 pin_practice() {
     local pinned now last="" middle="" i=0
     echo "== A pin without hands: 100 copies, one or two minutes. A small picture shows."
-    if pgrep -f "shot pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
-    SHOT_PRACTICE=1 ./shot screen --pin
-    pinned=$(pgrep -f "shot pins" | head -1)
+    if pgrep -f "splat pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
+    SPLAT_PRACTICE=1 ./splat screen --pin
+    pinned=$(pgrep -f "splat pins" | head -1)
     if [ -z "$pinned" ]; then echo "FAIL no pin"; return; fi
     while [ $i -lt 100 ] && kill -0 "$pinned" 2> /dev/null; do
         now=$(./mac_check of "$pinned" 2>&1 | awk '$4 > 0 { print $4 }')
@@ -154,7 +154,7 @@ displays() {
     if [ "$count" -lt 2 ]; then echo "SKIPPED needs a second display"; return; fi
     echo "   A selector opens on all of them. Select on one, then on the other, draw there, Enter."
     wait_for "Ready"
-    ./shot gui -g -p "$work/display.png"
+    ./splat gui -g -p "$work/display.png"
     [ -s "$work/display.png" ] && open "$work/display.png"
     ask "Did both work, and does the picture show the right part?"
 }
@@ -163,10 +163,10 @@ pins() {
     local pinned
     echo "== A pin. When you press Return here, the screen goes dark again. Drag a small"
     echo "   selection and press Enter. The picture stays on the screen, on top."
-    if pgrep -f "shot pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
+    if pgrep -f "splat pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
     wait_for "To start"
-    ./shot gui --pin
-    pinned=$(pgrep -f "shot pins" | head -1)
+    ./splat gui --pin
+    pinned=$(pgrep -f "splat pins" | head -1)
     if [ -z "$pinned" ]; then echo "FAIL no pin"; return; fi
     memory "$pinned" "pin"
     wait_for "Click the pin and press Cmd+C once"
@@ -179,12 +179,12 @@ pins() {
 installed() {
     echo "== Install this build, and its icon."
     ./install.sh ${1+"$@"} || { echo "FAIL not installed"; return; }
-    echo "   Press the hotkey and allow Shot in System Settings. Then press the hotkey again:"
+    echo "   Press the hotkey and allow Splat in System Settings. Then press the hotkey again:"
     echo "   the screen goes dark. Drag a selection, wait 3 seconds, then press Escape."
     wait_for "When that is done"
     ask "Did the screen stay dark until you pressed Escape?"
-    number=$(launchctl print "gui/$(id -u)/shot.hotkey" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p')
-    if [ -n "$number" ]; then memory "$number" "Shot.app"; else echo "FAIL Shot.app does not run"; fi
+    number=$(launchctl print "gui/$(id -u)/splat.hotkey" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p')
+    if [ -n "$number" ]; then memory "$number" "Splat.app"; else echo "FAIL Splat.app does not run"; fi
 }
 
 menu() {
@@ -199,7 +199,7 @@ menu() {
     # Programs in the background do not hear Ctrl+C, so the last one is ended here.
     trap '[ -n "$pid" ] && kill "$pid" 2> /dev/null' EXIT
     trap 'exit 130' INT TERM PIPE
-    echo "Shot $(shasum shot | cut -c1-8), macOS $(sw_vers -productVersion)"
+    echo "Splat $(shasum splat | cut -c1-8), macOS $(sw_vers -productVersion)"
     for step in $steps; do "$step" ${1+"$@"}; done
     echo "== Done"
 } 2>&1 | tee check.txt

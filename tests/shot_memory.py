@@ -1,4 +1,4 @@
-"""Private memory of `shot full -r` just before it ends. Usage: shot_memory.py SHOT"""
+"""Private memory of `splat full -r` just before it ends. Usage: shot_memory.py SHOT"""
 import re, subprocess, sys, time
 whole = len(subprocess.run([sys.argv[1], "full", "-r"], stdout=subprocess.PIPE).stdout)
 p = subprocess.Popen([sys.argv[1], "full", "-r"], stdout=subprocess.PIPE, bufsize=0)

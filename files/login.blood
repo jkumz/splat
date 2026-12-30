@@ -3,7 +3,7 @@
 namespace files
 
 /// The name that macOS shows and that the file has.
-pub const LOGIN_NAME: str = "shot.hotkey"
+pub const LOGIN_NAME: str = "splat.hotkey"
 
 pub shareable extern service Folders {
     fn make(@ptr path: [u8], mode: u32) -> i32 = "mkdir"

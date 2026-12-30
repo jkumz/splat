@@ -232,7 +232,7 @@ priv fn Desk.send_notice(mut d: Desk, now: u64) {
     }
     // The server may have to start first, so the answer can take long.
     d.link.out.message(bus.CALL, 0u8, server, "Notify", "susssasa{sv}i")
-    d.link.out.put_text("shot")
+    d.link.out.put_text("splat")
     d.link.out.put32(d.notice_id)
     d.link.out.put_text("")
     d.link.out.put_text_of(d.title[0u64..d.title_size])
@@ -243,7 +243,7 @@ priv fn Desk.send_notice(mut d: Desk, now: u64) {
     d.link.out.entry("urgency", "y")
     // Normal. Some servers leave urgent ones on the screen until they are clicked.
     d.link.out.put8(1u8)
-    d.link.out.entry_text("desktop-entry", "s", "shot")
+    d.link.out.entry_text("desktop-entry", "s", "splat")
     d.link.out.close(hints)
     d.link.out.put32(0xFFFF_FFFFu32)
     d.notice_serial = d.link.out.end() ?? 0u32

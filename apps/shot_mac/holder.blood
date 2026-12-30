@@ -5,7 +5,7 @@
 namespace shot_mac
 
 /// Ends when macOS starts it again by itself, so this takes it off the list until the next login.
-const QUIT_SCRIPT: str = "exec /bin/launchctl bootout gui/$$(/usr/bin/id -u)/shot.hotkey"
+const QUIT_SCRIPT: str = "exec /bin/launchctl bootout gui/$$(/usr/bin/id -u)/splat.hotkey"
 const DAY_MS: u64 = 86_400_000u64
 
 /// What the menu offers, in its order. `None` is a rule between entries.
@@ -19,7 +19,7 @@ const TASK_ENTRIES: [mac.Entry; 7] = [
     mac.Entry { title: c"Edit Settings", key: c"", command: false },
     mac.Entry { title: c"Use Changed Settings", key: c"", command: false },
     mac.Entry { title: c"", key: c"", command: false },
-    mac.Entry { title: c"Quit Shot", key: c"", command: false },
+    mac.Entry { title: c"Quit Splat", key: c"", command: false },
 ]
 const TASKS: [Option<Task>; 7] = [
     .Some(Task.Shoot), .Some(Task.Folder), .None, .Some(Task.Settings), .Some(Task.Again), .None,
@@ -51,7 +51,7 @@ const LACKING: str = "this macOS lacks something that is needed"
 priv fn tell_end(done: mac.Registered) -> u8 needs { std.sys.Stdio } {
     assert LACKING.len() > 0u64
     match done {
-        .Taken => stop("another program has this hotkey, maybe shot itself. Try --hotkey"),
+        .Taken => stop("another program has this hotkey, maybe splat itself. Try --hotkey"),
         .Failed(code) => stop("macOS refused the hotkey, code ${code}"),
         .Yes => stop("the event loop ended"),
     }

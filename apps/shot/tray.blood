@@ -224,7 +224,7 @@ priv fn Desk.put_property(mut d: Desk, menu: bool, i: u64) {
     }
     match i {
         0u64 => d.put_variant("s", "ApplicationStatus"),
-        1u64 => d.put_variant("s", "shot"),
+        1u64 => d.put_variant("s", "splat"),
         2u64 => d.put_variant("s", "Screenshot"),
         3u64 => d.put_variant("s", "Active"),
         4u64 => d.put_variant("s", ""),

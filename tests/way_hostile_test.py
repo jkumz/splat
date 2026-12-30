@@ -1,4 +1,4 @@
-"""`shot full` against a compositor of ours that lies, stops, splits and floods.
+"""`splat full` against a compositor of ours that lies, stops, splits and floods.
 Usage: way_hostile_test.py SHOT [SEEDS]"""
 import array, io, mmap, os, random, socket, struct, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -171,7 +171,7 @@ class Desk:
         return bytes(row)
 
 def play(rules, words=("full", "-r"), desk_type=None):
-    """Runs `shot` against these rules. Gives its exit status, what it said and its picture."""
+    """Runs `splat` against these rules. Gives its exit status, what it said and its picture."""
     with tempfile.TemporaryDirectory() as folder:
         door = socket.socket(socket.AF_UNIX)
         door.bind(folder + "/wayland-0")
@@ -205,7 +205,7 @@ def fine(**rules):
 
 def bad(words, limit=2, **rules):
     code, said, _, seconds, problems = play(rules)
-    assert code == 1 and said.startswith("shot: ") and words in said, (rules, code, said)
+    assert code == 1 and said.startswith("splat: ") and words in said, (rules, code, said)
     assert seconds < limit and not problems, (rules, seconds, problems)
 
 BASE = [SHM, OUTPUT, PLACES]
@@ -260,7 +260,7 @@ def fuzz(seed):
     offers = [*BASE, *(NEW if seed % 2 else OLD)]
     code, said, _, seconds, problems = play({"offers": offers, "seed": seed})
     assert code in (0, 1) and seconds < 12, (seed, code, said, seconds)
-    assert code == 0 or said.startswith("shot: "), (seed, said)
+    assert code == 0 or said.startswith("splat: "), (seed, said)
     return code
 
 def main():

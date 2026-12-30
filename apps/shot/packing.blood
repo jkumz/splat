@@ -1,4 +1,4 @@
-/// Copying and saving a pinned picture. A short-lived copy of this program (`shot pack`) makes
+/// Copying and saving a pinned picture. A short-lived copy of this program (`splat pack`) makes
 /// the PNG, so that its memory is gone afterwards and the pins never stand still.
 ///
 /// Packet: "SPCK", version, 1 to save or 0 to copy, quarter turns, width, height (4 bytes each),

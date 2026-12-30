@@ -70,7 +70,7 @@ def silent(pipe): pass
 
 def result(act):
     """Opens the text tool, does this between two typed letters, and gives the picture."""
-    p = subprocess.Popen([shot, "gui", "-r"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "SHOT_STATS": "1"})
+    p = subprocess.Popen([shot, "gui", "-r"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "SPLAT_STATS": "1"})
     end = time.time() + 8
     while x.grab(): assert p.poll() is None and time.time() < end, p.communicate(); time.sleep(0.03)
     time.sleep(0.2)

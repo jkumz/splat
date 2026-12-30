@@ -4,16 +4,16 @@
 set -u
 cd "$(dirname "$0")" || exit 1
 ask() { read -r -p "   $1, then press Return here " _ < /dev/tty; }
-count() { pgrep -f "shot pins" | wc -l | tr -d ' '; }
+count() { pgrep -f "splat pins" | wc -l | tr -d ' '; }
 touch pin.txt.start
 {
     if [ "$(count)" != 0 ]; then echo "pins are open already, close them first"; exit 1; fi
     for i in 1 2; do
         echo "$i. Drag a small selection and press Enter. It should stay where it was."
         ask "Ready"
-        ./shot gui --pin; echo "exit status $?"
+        ./splat gui --pin; echo "exit status $?"
     done
-    pid=$(pgrep -f "shot pins")
+    pid=$(pgrep -f "splat pins")
     echo "programs for two pins: $(count), must be 1"
     ./mac_check of "$pid" 2>&1
     echo "Drag a pin, use the wheel on it, then R, L, 5 and 0. Is the picture sharp, are its colours right?"

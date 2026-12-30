@@ -337,7 +337,7 @@ def check_keyboards():
 
 def check_without():
     """Without HarfBuzz the rest works."""
-    p = start(out, SHOT_HARFBUZZ="/nowhere")
+    p = start(out, SPLAT_HARFBUZZ="/nowhere")
     x.key("t")
     click(AT)
     write("d")            # So this is the key of the line tool.

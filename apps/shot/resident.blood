@@ -76,7 +76,7 @@ priv fn stay_until_told(o: Options)
     assert link >= 0i32
     provide { x11.Wire.Socket(link) } {
         let .Some(r) = open_resident(o, address, signals)? else {
-            std.sys.Stdio.eprintln("shot: already running on this display")
+            std.sys.Stdio.eprintln("splat: already running on this display")
             return
         }
         // First the bus, so that a problem with the hotkey can be shown.

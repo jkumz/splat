@@ -137,7 +137,7 @@ class Resident:
             try:
                 with open(f"/proc/{p}/cmdline", "rb") as f:
                     words = f.read().split(b"\0")
-                if words[0] == b"shot":
+                if words[0] == b"splat":
                     return b" ".join(words[1:-1]).decode()
             except (FileNotFoundError, ProcessLookupError):
                 pass
@@ -375,8 +375,8 @@ def test_notices():
         r.call(*MENU, "Event", V("(isvu)", (id, "clicked", V("s", ""), 0)))
     def words(call):
         app, replaces, icon, title, body, actions, hints, wait = call[2]
-        assert (app, icon, actions, wait) == ("shot", "", [], -1)
-        assert hints == {"urgency": 1, "desktop-entry": "shot"}
+        assert (app, icon, actions, wait) == ("splat", "", [], -1)
+        assert hints == {"urgency": 1, "desktop-entry": "splat"}
         assert call[3].get_child_value(6).lookup_value("urgency", None).get_type_string() == "y"
         return title, body, replaces
     click(3)

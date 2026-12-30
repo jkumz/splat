@@ -100,9 +100,9 @@ priv fn colour_of(name: str) -> Option<raster.Colour> {
 }
 
 /// What a new file says. Qt keeps such lines away from its own reader, too.
-const TEMPLATE: str = "; Settings of Shot, in the file and the words of Flameshot.
+const TEMPLATE: str = "; Settings of Splat, in the file and the words of Flameshot.
 ; Take away the \";\" in front of a line to use it. After a change of the hotkey or the icon choose
-; \"Use Changed Settings\" in Shot's menu.
+; \"Use Changed Settings\" in Splat's menu.
 
 [General]
 ;disabledTrayIcon=true

@@ -8,7 +8,7 @@ from way_clip_test import Board, ends, paste, picture, rounds, shot, start
 from wayland_rig import sway
 from wclient import Client
 ESCAPE = 0xFF1B
-BUSLESS = {"SHOT_STATS": "1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none"}
+BUSLESS = {"SPLAT_STATS": "1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none"}
 
 def until(test, wait=4.0, what="nothing happened"):
     end = time.time() + wait

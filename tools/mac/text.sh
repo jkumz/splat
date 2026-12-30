@@ -7,14 +7,14 @@
 set -u
 cd "$(dirname "$0")" || exit 1
 mkdir -p pictures
-export SHOT_STATS=1
+export SPLAT_STATS=1
 {
     pid="" guard=""
     # Programs in the background do not hear Ctrl+C, so they are ended here.
     trap '[ -n "$pid" ] && kill $pid $guard 2>/dev/null' EXIT
     trap 'exit 130' INT TERM PIPE
     session() {
-        ./shot gui -g -p pictures 2>&1 & pid=$!
+        ./splat gui -g -p pictures 2>&1 & pid=$!
         ( sleep 60; kill "$pid" 2>/dev/null && echo "ended after 60 seconds" ) & guard=$!
         [ "$1" = look ] && sleep 20 && vmmap -summary "$pid" > memory.txt 2>/dev/null
         wait "$pid"; echo "exit status $?"

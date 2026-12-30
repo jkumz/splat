@@ -26,8 +26,8 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         shutil.copy(tools / name, pack)
 
     def program(note):
-        (pack / "shot").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" stay "${{@:2}}"\n')
-        (pack / "shot").chmod(0o755)
+        (pack / "splat").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" stay "${{@:2}}"\n')
+        (pack / "splat").chmod(0o755)
 
     def run(name, *args):
         (state / "calls").write_text("")
@@ -35,17 +35,27 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
                               env={"PATH": f"{bin}:/usr/bin:/bin", "HOME": str(home), "STATE": str(state)})
         return done.returncode, done.stdout + done.stderr, (state / "calls").read_text()
 
-    app, agent = home / "Applications/Shot.app", home / "Library/LaunchAgents/shot.hotkey.plist"
+    app, agent = home / "Applications/Splat.app", home / "Library/LaunchAgents/splat.hotkey.plist"
+    before = home / "Applications/Shot.app"
+    (before / "Contents").mkdir(parents=True)
+    (before / "Contents/Info.plist").write_text("<string>local.shot</string>")
+    old_agent = home / "Library/LaunchAgents/shot.hotkey.plist"
+    old_agent.parent.mkdir(exist_ok=True)
+    old_agent.write_text("old")
     program("one")
     (state / "flameshot").touch()
     code, said, _ = run("install.sh")
     assert code == 1 and "Flameshot is running" in said and not app.exists(), said
     (state / "flameshot").unlink()
     code, said, calls = run("install.sh")
-    assert code == 0 and "waits for Cmd+Shift+X" in said and "tccutil" not in calls, (said, calls)
-    assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.shot"
+    assert code == 0 and "waits for Cmd+Shift+X" in said and "local.splat" not in calls.split("codesign")[0], (said, calls)
+    # The program had another name before. Both would wait for the same key.
+    assert "launchctl bootout gui/%d/shot.hotkey" % os.getuid() in calls, calls
+    assert "tccutil reset ScreenCapture local.shot\n" in calls, calls
+    assert not before.exists() and not old_agent.exists()
+    assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.splat"
     assert plistlib.loads(agent.read_bytes())["ProgramArguments"] == [
-        str(app / "Contents/MacOS/shot"), "stay"]
+        str(app / "Contents/MacOS/splat"), "stay"]
     # The same build again keeps the permission, another one asks anew.
     (state / "late").touch()
     code, said, calls = run("install.sh", "--no-tray", "Cmd+Alt+S")
@@ -54,10 +64,10 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         "stay", "--no-tray", "--hotkey", "Cmd+Alt+S"]
     program("two")
     code, said, calls = run("install.sh")
-    assert code == 0 and "tccutil reset ScreenCapture local.shot" in calls, (said, calls)
+    assert code == 0 and "tccutil reset ScreenCapture local.splat" in calls, (said, calls)
     (state / "taken").touch()
     code, said, _ = run("install.sh")
-    assert code == 1 and "Shot ended at once" in said, said
+    assert code == 1 and "Splat ended at once" in said, said
     (state / "taken").unlink()
     code, said, _ = run("uninstall.sh")
     assert code == 0 and not app.exists() and not agent.exists() and not (state / "runs").exists(), said

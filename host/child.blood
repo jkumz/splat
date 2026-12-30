@@ -63,7 +63,7 @@ pub fn Program.new(words: [str], move environment: Vec<u8>) -> Program
     }
     let base = start_of(mut p.text)
     let at: u64 = 0u64
-    let name = "shot"
+    let name = "splat"
     for i in 0u64..words.len + 1u64 {
         let word = if i == 0u64 { name } else { words[i - 1u64] }
         assert at + word.len() < TEXT_MAX

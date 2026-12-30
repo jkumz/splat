@@ -69,7 +69,7 @@ def processes(word="pins"):
         if p.isdigit():
             try:
                 a = open(f"/proc/{p}/cmdline", "rb").read().split(b"\0")
-                if a[0] == b"shot" and a[1:2] == [word.encode()] and \
+                if a[0] == b"splat" and a[1:2] == [word.encode()] and \
                         open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0] != "Z":
                     if ours(int(p)):
                         out.append(int(p))

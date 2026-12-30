@@ -1,4 +1,4 @@
-"""`shot gui` against a compositor of ours that is strict about the rules, and that lies, stops or floods.
+"""`splat gui` against a compositor of ours that is strict about the rules, and that lies, stops or floods.
 Usage: way_gui_hostile_test.py SHOT [SEEDS]"""
 import mmap, os, struct, subprocess, sys, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -193,7 +193,7 @@ def fine(want="28x12+3+4", limit=2, **rules):
 
 def bad(words, code=1, limit=3, **rules):
     got, said, _, seconds, problems = play({"offers": BASE, **rules})
-    assert got == code and words in said and said.startswith("shot: "), (rules, got, said)
+    assert got == code and words in said and said.startswith("splat: "), (rules, got, said)
     assert seconds < limit and not problems, (rules, seconds, problems)
 
 def hold_key(desk):
@@ -273,7 +273,7 @@ def fuzz(seed):
     offers = [*base.BASE, *(base.NEW if seed % 2 else base.OLD), *WINDOWS]
     code, said, _, seconds, _ = play({"offers": offers, "seed": seed, "events": lambda d: message(d.pointer, 9, 0, 240) + message(d.pointer, 5)})
     assert code in (0, 1, 2) and seconds < 12, (seed, code, said, seconds)
-    assert code == 0 or said.startswith("shot: "), (seed, said)
+    assert code == 0 or said.startswith("splat: "), (seed, said)
     return code
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 /// Pinning a picture: the capture puts its pixels into an encrypted file, and the program that
-/// shows all pins of the display (`shot pins`) takes it over. The first pin starts that program.
+/// shows all pins of the display (`splat pins`) takes it over. The first pin starts that
+/// program.
 ///
 /// Packet: "SPIN", version, left, top, width, height (4 bytes each), key (32). The answer is one
 /// byte.

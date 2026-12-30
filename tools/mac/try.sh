@@ -8,8 +8,8 @@ cd "$(dirname "$0")" || exit 1
 mkdir -p pictures
 {
     ./measure.sh
-    /usr/bin/time -l ./shot screen -p pictures 2>&1 |
-        grep -E 'shot|png|real|footprint|Settings|perm'
+    /usr/bin/time -l ./splat screen -p pictures 2>&1 |
+        grep -E 'splat|png|real|footprint|Settings|perm'
     for picture in pictures/*.png; do
         [ -f "$picture" ] || continue
         sips -g pixelWidth -g pixelHeight -g profile "$picture"

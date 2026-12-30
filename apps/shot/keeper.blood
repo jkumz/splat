@@ -216,7 +216,7 @@ fn new_name() -> str needs { std.os.Libc, std.sys.Random } fails { std.os.Errno 
 fn Keeper.tell(mut k: Keeper, title: str, text: str) needs { std.sys.Stdio } {
     assert title.len() > 0u64
     assert text.len() > 0u64
-    std.sys.Stdio.eprintln("shot: ${title}: ${text}")
+    std.sys.Stdio.eprintln("splat: ${title}: ${text}")
     k.desk.notify(title, std.bytes.of_str(text).view_of())
 }
 

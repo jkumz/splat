@@ -18,13 +18,13 @@ count_for() {
 }
 {
     # One that an interrupted run of this script left behind still has the hotkey.
-    old=$(pgrep -f "shot --hotkey Ctrl\+Alt\+Cmd\+K")
+    old=$(pgrep -f "splat --hotkey Ctrl\+Alt\+Cmd\+K")
     if [ -n "$old" ]; then echo "ending my old one: $old"; kill $old; sleep 1; fi
     pid=""
     # Programs in the background do not hear Ctrl+C, so it is ended here.
     trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null' EXIT
     trap 'exit 130' INT TERM PIPE
-    ./shot --hotkey Ctrl+Alt+Cmd+K & pid=$!
+    ./splat --hotkey Ctrl+Alt+Cmd+K & pid=$!
     sleep 5
     if ! kill -0 "$pid" 2>/dev/null; then echo "it did not stay"; pid=""; exit 1; fi
     ./mac_check of "$pid" 2>&1

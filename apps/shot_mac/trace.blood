@@ -1,4 +1,4 @@
-/// Where the time between a key and its letter on the screen goes. Printed with SHOT_STATS.
+/// Where the time between a key and its letter on the screen goes. Printed with SPLAT_STATS.
 ///
 /// Why: a selector that feels slow cannot be watched from outside. Tools that look into a program
 /// may stop it meanwhile, and then they measure themselves.

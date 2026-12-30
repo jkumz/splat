@@ -1,5 +1,5 @@
 /// Putting the picture on the clipboard: the capture makes an encrypted file, and a program that
-/// stays takes it over. That is the resident, or else a small copy of ourselves (`shot hold`).
+/// stays takes it over. That is the resident, or else a small copy of ourselves (`splat hold`).
 namespace shot
 
 const ANSWER_MS: u64 = 2_000u64

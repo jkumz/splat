@@ -32,7 +32,7 @@ def answer(connection, wait=10):
         return b""
 
 def holder(shot, env=None):
-    """Starts `shot hold` and gives it with our end of the socket."""
+    """Starts `splat hold` and gives it with our end of the socket."""
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     # The child needs its end as number 3.
     p = subprocess.Popen(["bash", "-c", f'exec "$0" hold 3<&{theirs.fileno()}', shot],

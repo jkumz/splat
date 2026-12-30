@@ -3,11 +3,11 @@ namespace shot
 
 pub const HELP: str = "Take a screenshot of an X11 desktop.
 
-usage: shot        [--hotkey KEY] [--no-tray] [--no-notifications]
-       shot gui    [-c] [--pin] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
+usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
+       splat gui    [-c] [--pin] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
                    [--font FAMILY]
-       shot full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
-       shot screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
+       splat full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
+       splat screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
   (no command)     stay in the background and start gui with a hotkey
   --hotkey KEY     such as Print (the default), Ctrl+Shift+S, F9, or none

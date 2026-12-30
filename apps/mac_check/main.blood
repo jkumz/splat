@@ -247,7 +247,7 @@ priv fn choose(run: Run, rest: [str]) needs {
         "windows" => list_high()?,
         "starts" => starts(run)?,
         // A line for each capture, so that the script can count them.
-        "take" => mac.become_shell("./shot screen -r > /dev/null && echo taken >> taken.txt"),
+        "take" => mac.become_shell("./splat screen -r > /dev/null && echo taken >> taken.txt"),
         _ => std.sys.Stdio.eprintln(USAGE),
     }
 }
