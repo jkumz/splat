@@ -18,10 +18,10 @@ pub fn Wall.new() -> Wall {
 }
 
 /// Covers one more display with its picture, not yet visible. Says no if there is no room.
-pub fn Wall.add(mut w: Wall, a: App, number: u32, picture: Surface) -> bool
-    needs { System, Shots, Kit, Layers, Inputs } fails { Error } {
+pub fn Wall.add(mut w: Wall, a: App, blank: Blank, picture: Surface) -> bool
+    needs { System, Shots, Kit, Layers } fails { Error } {
     assert w.covers.len() == w.shelf.count
-    let cover = a.freeze(number, picture)?
+    let cover = a.freeze(blank, picture)?
     if !w.shelf.add(picture.width.to_i64(), picture.height.to_i64(), cover.area) {
         cover.close()
         return false

@@ -131,7 +131,7 @@ fn colours(seconds: u32) needs {
     let known = mac.capture(number, 1i64)?
     paint(known)?
     assert compare(known)?.count == 0u64
-    let cover = app.freeze(number, known)?
+    let cover = app.freeze(app.blank(number)?, known)?
     cover.appear()
     cover.take_keys()
     app.run_for(1.0)?

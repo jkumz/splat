@@ -19,7 +19,8 @@ LINKED = {
 OPENED = [FRAMEWORK % (name, version, name) for name, version in [
     ("AppKit", "C"), ("Foundation", "C"), ("CoreFoundation", "A"), ("CoreGraphics", "A"),
     ("IOSurface", "A"), ("QuartzCore", "A"), ("ScreenCaptureKit", "A"), ("CoreMedia", "A"),
-    ("CoreVideo", "A"), ("CoreText", "A"), ("ImageIO", "A"), ("UniformTypeIdentifiers", "A")]]
+    ("CoreVideo", "A"), ("CoreText", "A"), ("ImageIO", "A"), ("UniformTypeIdentifiers", "A"),
+    ("CoreAudio", "A")]]
 HEADERS = [
     "%s.framework/Versions/%s/Headers/%s.h" % (framework, version, name)
     for framework, version, names in [

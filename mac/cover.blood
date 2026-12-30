@@ -115,20 +115,33 @@ pub fn screen_of(number: u32) -> Object needs { System, Shots, Kit, Layers } fai
     fail Error.NoDisplay
 }
 
-/// Covers the display with its own picture. Nothing is copied.
-pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
-    needs { System, Shots, Kit, Layers, Inputs } fails { Error } {
+/// A window over a display that shows nothing yet and that nobody sees. It can be made while the
+/// picture is still being taken.
+@derive(Copy)
+pub struct Blank { number: u32, window: Object, area: Rect }
+
+pub fn App.blank(a: App, number: u32) -> Blank needs { System, Shots, Kit, Layers, Inputs }
+    fails { Error } {
     assert a.app.raw != 0u64
-    let screen = screen_of(number)?
-    let area = Kit.frame(screen)
+    let area = Kit.frame(screen_of(number)?)
     let kept = area
-    let scale = picture.width.to_f64() / area.width
-    if !(scale >= 0.5) || scale > 8.0 { fail Error.BadPicture }
     let window = Kit.init_panel(
         Kit.alloc(panel_class()?), move area, BORDERLESS_NONACTIVATING, BUFFERED, false,
     )
     prepare_window(window)
     use_text_view(window)?
+    assert window.raw != a.app.raw
+    Blank { number: number, window: window, area: kept }
+}
+
+/// Covers the display with its own picture. Nothing is copied.
+pub fn App.freeze(a: App, blank: Blank, picture: Surface) -> Cover
+    needs { System, Shots, Kit, Layers } fails { Error } {
+    assert a.app.raw != 0u64
+    let window = blank.window
+    let area = blank.area
+    let scale = picture.width.to_f64() / area.width
+    if !(scale >= 0.5) || scale > 8.0 { fail Error.BadPicture }
     let layer = class(c"CALayer")?
     let root = Kit.init(Kit.alloc(layer))
     Kit.set_contents(root, .Some(picture.object))
@@ -136,13 +149,14 @@ pub fn App.freeze(a: App, number: u32, picture: Surface) -> Cover
     Kit.set_layer(view, root)
     Kit.wants_layer(view, true)
     let graphics = open_framework("CoreGraphics")?
-    let .Some(space) = Layers.space(symbol(graphics, c"CGDisplayCopyColorSpace")?, number) else {
+    let space_of = symbol(graphics, c"CGDisplayCopyColorSpace")?
+    let .Some(space) = Layers.space(space_of, blank.number) else {
         fail Error.NoDisplay
     }
     let columns = (picture.width + CELL - 1u64) / CELL
     let count = columns * ((picture.height + CELL - 1u64) / CELL)
     let c = Cover {
-        window: window, area: kept, root: root, dark: [NOTHING; 4],
+        window: window, area: area, root: root, dark: [NOTHING; 4],
         cells: std.Vec.filled<Object>(count, NOTHING), shown: std.Vec.filled<bool>(count, false),
         columns: columns, width: picture.width, height: picture.height, scale: scale,
         calls: Calls {

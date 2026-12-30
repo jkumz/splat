@@ -11,6 +11,7 @@ Package {
         symbols: [
             "@indirect", "dlopen", "dlsym", "objc_*", "sel_registerName", "class_addMethod",
             "proc_pid_rusage", "getpid", "alarm", "mac_*",
+            "dispatch_get_global_queue", "dispatch_async_f",
             "sharedApplication", "setActivationPolicy:", "finishLaunching", "sendEvent:",
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "dateWithTimeIntervalSinceNow:",
             "stringWithUTF8String:", "alloc", "init",

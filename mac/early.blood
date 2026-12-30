@@ -1,0 +1,56 @@
+/// Work that macOS does for each capture and that need not hold up the main thread.
+///
+/// ScreenCaptureKit looks at the sound devices before it takes a picture, even for one without
+/// sound. The first look in a process takes about 60 ms, whoever asks. So another thread asks for
+/// something small at the very start, while the main thread waits for other programs of the system.
+namespace mac
+
+/// The thing that stands for all sound devices, and its property: which one plays sound.
+const SOUND_SYSTEM: u32 = 1u32
+const DEFAULT_OUTPUT: u32 = 0x644F_7574u32
+const ANY_SCOPE: u32 = 0x676C_6F62u32
+/// Whole paths, because nothing is allocated on a thread that is not ours.
+const RECORDING: str = "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit"
+const SOUND: str = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
+/// The user waits for this work.
+const USER_INTERACTIVE: i64 = 0x21i64
+
+@target(os: "macos")
+pub shareable extern service Early {
+    @c_symbol("mac_early") fn early_call() -> std.ffi.CFn<fn(u64) -> ()>
+    fn queue(kind: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    fn start(queue: u64, context: u64, call: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    @indirect fn property(f: u64, thing: u32, @ptr which: [u32], more_size: u32, more: u64,
+        @ptr mut size: [u32], @ptr mut value: [u32]) -> i32
+}
+
+/// Runs on a thread of the system. Nothing depends on it: when it fails or is late, the capture
+/// does the same work itself.
+@c_fn("mac_early")
+pub fn on_early(_context: u64) {
+    provide { std.Unsafe } { provide { System, Early } {
+        let _ = open_library(RECORDING) catch { _ => 0u64 }
+        look_at_sound() catch { _ => () }
+    } }
+}
+
+/// Asks for the number of a device, not for its sound, so macOS does not ask the user.
+priv fn look_at_sound() needs { System, Early } fails { Error } {
+    let audio = open_library(SOUND)?
+    let ask = symbol(audio, c"AudioObjectGetPropertyData")?
+    assert ask != audio
+    let which: [u32; 3] = [DEFAULT_OUTPUT, ANY_SCOPE, 0u32]
+    let size: [u32; 1] = [4u32]
+    let value: [u32; 1] = [0u32]
+    let _ = Early.property(ask, SOUND_SYSTEM, which, 0u32, 0u64, mut size, mut value)
+    assert size[0u64] <= 4u32
+}
+
+/// Starts that work and does not wait for it.
+pub fn begin_early() needs { Early } {
+    let queue = Early.queue(USER_INTERACTIVE, 0u64)
+    assert queue != 0u64
+    let call = Early.early_call()
+    assert call.raw() != 0u64
+    Early.start(queue, 0u64, call)
+}

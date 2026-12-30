@@ -104,7 +104,7 @@ pub fn Front.chosen(f: Front) -> u64 {
 }
 
 /// Runs until the user decides, then removes the window and finishes the picture.
-pub fn Front.run(mut f: Front) -> select.Verdict
+pub fn Front.run(mut f: Front, mut opening: Opening) -> select.Verdict
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, core.Original, store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio,
@@ -120,7 +120,9 @@ pub fn Front.run(mut f: Front) -> select.Verdict
         let done = f.show()?
         if done { f.stand_caret() }
         if done && !is_seen {
+            opening.reach(Stage.Drawn, mac.uptime_ns())
             f.wall.appear()
+            opening.reach(Stage.Shown, mac.uptime_ns())
             is_seen = true
         }
         if is_seen { f.practise(mut practice)? }

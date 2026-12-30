@@ -122,9 +122,11 @@ pub fn Displays.number(d: Displays, i: u64) -> u32 needs { Shots } {
     Shots.number(Shots.item(Shots.displays(d.content), i))
 }
 
-/// The display under the pointer, or the first one.
+/// The display under the pointer, or the first one. Asking for the pointer takes about 20 ms, so an
+/// only display is not asked for.
 pub fn Displays.under_pointer(d: Displays) -> u64 needs { System, Shots } fails { Error } {
     assert d.count > 0u64
+    if d.count == 1u64 { return 0u64 }
     let graphics = open_framework("CoreGraphics")?
     let .Some(event) = Shots.event(symbol(graphics, c"CGEventCreate")?, 0u64) else {
         return 0u64
@@ -175,27 +177,42 @@ pub fn capture(number: u32, depth: i64) -> Surface needs { System, Shots, Blocks
     assert number != 0u32
     let display = display_named(number)?
     defer Shots.drop(display)
-    capture_display(display, depth)?
+    let order = order_display(display, depth)?
+    order.wait()?
 }
 
 /// The same for a display of a list, which saves asking for the list again.
 pub fn Displays.capture(d: Displays, i: u64) -> Surface needs { System, Shots, Blocks }
     fails { Error } {
+    let order = d.order(i)?
+    order.wait()?
+}
+
+/// Asks for the picture of a display of a list and does not wait for it.
+pub fn Displays.order(d: Displays, i: u64) -> Order needs { System, Shots, Blocks }
+    fails { Error } {
     assert i < d.count
     assert d.count <= DISPLAYS_MAX
-    capture_display(Shots.item(Shots.displays(d.content), i), 1i64)?
+    order_display(Shots.item(Shots.displays(d.content), i), 1i64)?
+}
+
+/// A picture that macOS is taking. `Order.wait` must follow, once.
+pub struct Order {
+    priv question: Question
+    priv filter: Object
+    priv how: Object
+    priv width: u64
+    priv height: u64
 }
 
 /// Goes through ScreenCaptureKit.
-priv fn capture_display(display: Object, depth: i64) -> Surface needs { System, Shots, Blocks }
+priv fn order_display(display: Object, depth: i64) -> Order needs { System, Shots, Blocks }
     fails { Error } {
     assert depth >= 1i64
     assert depth <= 8i64
     let none = Shots.no_items(class(c"NSArray")?)
     let filter = Shots.init_filter(Shots.alloc(class(c"SCContentFilter")?), display, none)
-    defer Shots.drop(filter)
     let how = Shots.init(Shots.alloc(class(c"SCStreamConfiguration")?))
-    defer Shots.drop(how)
     let area = Shots.rect(filter)
     let scale = Shots.scale(filter)
     let width = pixels(area.width, scale)?
@@ -207,10 +224,18 @@ priv fn capture_display(display: Object, depth: i64) -> Surface needs { System, 
     Shots.set_depth(how, depth)
     let question = Question.new()?
     Shots.capture(class(c"SCScreenshotManager")?, filter, how, question.block())
-    let sample = question.wait(ANSWER_MS)?
+    Order { question: move question, filter: filter, how: how, width: width, height: height }
+}
+
+/// The picture, once it is there.
+pub fn Order.wait(mut o: Order) -> Surface needs { System, Shots } fails { Error } {
+    assert o.width > 0u64 && o.width <= SIDE_MAX
+    assert o.height > 0u64 && o.height <= SIDE_MAX
+    defer { Shots.drop(o.filter); Shots.drop(o.how) }
+    let sample = o.question.wait(ANSWER_MS)?
     defer Shots.drop(sample)
     let found = surface_in(sample)?
-    if found.width != width || found.height != height {
+    if found.width != o.width || found.height != o.height {
         Shots.drop(found.object)
         fail Error.BadPicture
     }

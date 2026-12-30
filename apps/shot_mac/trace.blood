@@ -18,6 +18,45 @@ priv fn Phase.place(p: Phase) -> u64 {
     }
 }
 
+/// What happens between the start of a capture and its first picture on the screen.
+@derive(Copy, Eq)
+pub enum Stage { Allowed, Listed, Ordered, Started, Taken, Covered, Drawn, Shown }
+
+const STAGES: u64 = 8u64
+
+/// When each of them was over. Nothing for one that did not come.
+@derive(Copy)
+pub struct Opening { priv from_ns: u64, priv at_ns: [u64; 8] }
+
+pub fn Opening.new(from_ns: u64) -> Opening {
+    assert from_ns > 0u64
+    Opening { from_ns: from_ns, at_ns: [0u64; 8] }
+}
+
+pub fn Opening.reach(mut o: Opening, stage: Stage, now_ns: u64) {
+    assert now_ns >= o.from_ns
+    let i = match stage {
+        .Allowed => 0u64, .Listed => 1u64, .Ordered => 2u64, .Started => 3u64, .Taken => 4u64,
+        .Covered => 5u64, .Drawn => 6u64, .Shown => 7u64,
+    }
+    assert i < STAGES
+    o.at_ns[i] = now_ns
+}
+
+pub fn Opening.say(o: Opening) needs { std.sys.Stdio } {
+    let names: [str; 8] = [
+        "may see the screen", "has the list of displays", "asked for the picture",
+        "AppKit and a window ready", "has the picture", "windows filled", "first drawing", "shown",
+    ]
+    for i in 0u64..STAGES {
+        if o.at_ns[i] == 0u64 { continue }
+        assert o.at_ns[i] >= o.from_ns
+        let us = (o.at_ns[i] - o.from_ns) / 1_000u64
+        std.sys.Stdio.eprintln("opening: ${names[i]} after ${us} us")
+    }
+    assert names.len == STAGES
+}
+
 pub struct Trace {
     priv most_ns: [u64; 6]
     priv sum_ns: [u64; 6]
