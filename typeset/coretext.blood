@@ -15,12 +15,14 @@ const UTF8: u32 = 0x0800_0100u32
 /// "Override" makes CoreText keep the direction that we found.
 const FORCE_LEFT_TO_RIGHT: i32 = 2i32
 const FORCE_RIGHT_TO_LEFT: i32 = 3i32
-const CT_SYMBOLS: u64 = 40u64
+const CT_SYMBOLS: u64 = 43u64
 const CT_GLYPHS_MAX: u64 = 4u64 * core.TEXT_MAX
 /// A line has few runs, because it has one font and one direction.
 const CT_RUNS_MAX: u64 = core.TEXT_MAX
 
-/// A font's trait: its glyphs are coloured pictures.
+/// A font's traits. The last one: its glyphs are coloured pictures.
+const TRAIT_ITALIC: u32 = 1u32
+const TRAIT_BOLD: u32 = 2u32
 const COLOUR_GLYPHS: u32 = 1u32 << 13u32
 /// Red, green, blue, alpha in this order, the colours multiplied with alpha.
 const RGBA: u32 = 1u32
@@ -28,7 +30,7 @@ const FILLING_TRIES: u64 = 8u64
 
 pub struct Apple {
     /// Addresses of functions and constants, 0 before `open`.
-    priv at: [u64; 40]
+    priv at: [u64; 43]
     priv units: Vec<u16>
     /// The byte where each unit's character starts, and one more for the end.
     priv bytes: Vec<u16>
@@ -46,7 +48,7 @@ pub fn Apple.new() -> Apple {
     let most = if std.os.target() is .MacOs { CT_GLYPHS_MAX } else { 0u64 }
     let units = most / 4u64
     Apple {
-        at: [0u64; 40], units: std.Vec.with_capacity<u16>(units + 1u64),
+        at: [0u64; 43], units: std.Vec.with_capacity<u16>(units + 1u64),
         bytes: std.Vec.with_capacity<u16>(units + 1u64), ids: std.Vec.filled<u16>(most, 0u16),
         pairs: std.Vec.filled<f64>(2u64 * most, 0.0), places: std.Vec.filled<i64>(most, 0i64),
         found: std.Vec.with_capacity<Glyph>(most),
@@ -58,7 +60,7 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
     assert a.at[0u64] == 0u64
     let lib = Dl.open(CORETEXT, RTLD_NOW)
     if lib == 0u64 { fail Error.NoLibrary }
-    let found: [u64; 40] = [
+    let found: [u64; 43] = [
         Dl.sym(lib, c"CFStringCreateWithCharacters"), Dl.sym(lib, c"CFStringCreateWithCString"),
         Dl.sym(lib, c"CFNumberCreate"), Dl.sym(lib, c"CFArrayCreate"),
         Dl.sym(lib, c"CFDictionaryCreate"), Dl.sym(lib, c"CFAttributedStringCreate"),
@@ -79,14 +81,15 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
         Dl.sym(lib, c"CTFontGetBoundingRectsForGlyphs"),
         Dl.sym(lib, c"CTFontCreateCopyWithAttributes"), Dl.sym(lib, c"CTFontDrawGlyphs"),
         Dl.sym(lib, c"CGBitmapContextCreate"), Dl.sym(lib, c"CGColorSpaceCreateWithName"),
-        Dl.sym(lib, c"kCGColorSpaceSRGB"),
+        Dl.sym(lib, c"kCGColorSpaceSRGB"), Dl.sym(lib, c"CTFontCreateCopyWithSymbolicTraits"),
+        Dl.sym(lib, c"CTFontGetUnderlinePosition"), Dl.sym(lib, c"CTFontGetUnderlineThickness"),
     ]
     for i in 0u64..CT_SYMBOLS { if found[i] == 0u64 { fail Error.NoLibrary } }
     a.at = found
 }
 
 pub fn Apple.is_open(a: Apple) -> bool {
-    assert CT_SYMBOLS == 40u64
+    assert CT_SYMBOLS == 43u64
     a.at[0u64] != 0u64
 }
 
@@ -116,11 +119,36 @@ pub fn Apple.measured(a: Apple, font: u64) -> Font needs { Hb } {
         if size > 0.0 { sizes[i] = std.num.min(size, most).round().to_i32() }
     }
     let empty = sizes[0u64] + sizes[1u64] == 0i32
+    let place = Hb.ct_length(a.at[41u64], font) * CT_SCALE
+    let thick = Hb.ct_length(a.at[42u64], font) * CT_SCALE
     assert sizes[2u64] >= 0i32
     Font {
         blob: 0u64, face: 0u64, font: font, above: if empty { EM } else { sizes[0u64] },
         below: sizes[1u64], gap: sizes[2u64],
+        line_below: if place.abs() < most { bar_place(place.round().to_i32(), sizes[1u64]) }
+            else { 0i32 },
+        line_size: if thick.abs() < most { thick.round().to_i32() } else { 0i32 },
     }
+}
+
+/// The face of the same family with these traits. macOS answers with nothing if there is none.
+pub fn Apple.styled(a: Apple, font: u64, style: u8) -> Option<Font> needs { Hb } {
+    assert font != 0u64
+    assert style & (core.STYLE_BOLD | core.STYLE_ITALIC) == style
+    let traits: u32 = 0u32
+    if style & core.STYLE_BOLD != 0u8 { traits |= TRAIT_BOLD }
+    if style & core.STYLE_ITALIC != 0u8 { traits |= TRAIT_ITALIC }
+    let found = Hb.ct_styled(a.at[40u64], font, 0.0, 0u64, traits, traits)
+    if found == 0u64 { .None } else { .Some(a.measured(found)) }
+}
+
+pub fn Apple.style_of(a: Apple, font: u64) -> u8 needs { Hb } {
+    assert a.is_open()
+    assert font != 0u64
+    let traits = Hb.ct_traits(a.at[33u64], font)
+    let bold = if traits & TRAIT_BOLD != 0u32 { core.STYLE_BOLD } else { 0u8 }
+    let italic = if traits & TRAIT_ITALIC != 0u32 { core.STYLE_ITALIC } else { 0u8 }
+    bold | italic
 }
 
 pub fn Apple.has(a: Apple, font: u64, point: u32) -> bool needs { Hb } {

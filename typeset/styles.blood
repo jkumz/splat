@@ -1,0 +1,341 @@
+/// Bold and slanted letters where no font has them, lines under and through a text, and lines of
+/// text that end at the right or stand in the middle.
+namespace typeset
+
+/// Stands for no font: the bars of underlined and struck out text.
+const NO_PLACE: u8 = 255u8
+/// One bar at most. Longer ones are several, because a stored place ends at 16 times the size.
+const BAR_MAX: i32 = 16_384i32
+const BAR_BYTES: u64 = 29u64
+/// A bar's thickness, from a twentieth of the font's size to an eighth.
+const BAR_THIN: i32 = 102i32
+const BAR_THICK: i32 = 256i32
+/// A letter becomes bold by being there twice, a 36th of the size apart. That is what Safari does.
+const SMEAR: u32 = 57u32
+const FACE_BITS: u8 = core.STYLE_BOLD | core.STYLE_ITALIC
+const LINE_BITS: u8 = core.STYLE_UNDER | core.STYLE_STRIKE
+
+/// Where a line's glyphs begin in the list, and how wide it is without what sticks out.
+@derive(Copy)
+struct Row { first: u32, width: i32 }
+
+/// The smallest box around an outline, in stored numbers.
+@derive(Copy)
+priv struct Bounds { priv low: [u32; 2], priv high: [u32; 2] }
+
+/// How many words follow a command.
+@inline
+priv fn points_of(command: u32) -> u64 {
+    assert command >= 1u32
+    assert command <= 4u32
+    std.num.max(command, 2u32).to_u64() - 1u64
+}
+
+/// Leans an outline to the right by a quarter of the height. Says if it still can be stored.
+priv fn lean(mut words: Vec<u32>, count: u64) -> bool {
+    assert count < WORDS_MAX
+    let at: u64 = 1u64
+    while at <= count {
+        let points = points_of(words[at])
+        for k in at + 1u64..at + points + 1u64 {
+            let down = (words[k] >> 16u32).to_i32()
+            let right = (words[k] & 0xFFFFu32).to_i32() + (BIAS - down) / 4i32
+            if right < 0i32 || right > 0xFFFFi32 { return false }
+            words[k] = right.to_u32() | (down.to_u32() << 16u32)
+        }
+        at += points + 1u64
+    }
+    assert at == count + 1u64
+    true
+}
+
+priv fn bounds_of(words: Vec<u32>, count: u64) -> Bounds {
+    let b = Bounds { low: [0xFFFFu32; 2], high: [0u32; 2] }
+    let at: u64 = 1u64
+    while at <= count {
+        let points = points_of(words[at])
+        for k in at + 1u64..at + points + 1u64 {
+            let both: [u32; 2] = [words[k] & 0xFFFFu32, words[k] >> 16u32]
+            for axis in 0u64..2u64 {
+                b.low[axis] = std.num.min(b.low[axis], both[axis])
+                b.high[axis] = std.num.max(b.high[axis], both[axis])
+            }
+        }
+        at += points + 1u64
+    }
+    assert b.low[0u64] <= b.high[0u64]
+    assert b.low[1u64] <= b.high[1u64]
+    b
+}
+
+/// Whether an outline runs the other way round than a bar. Only the sign counts, so the points
+/// between the ends of a curve are taken like ends.
+priv fn runs_backwards(words: Vec<u32>, count: u64) -> bool {
+    assert count > 0u64
+    assert count < WORDS_MAX
+    let area: i64 = 0i64
+    let first: [i64; 2] = [0i64; 2]
+    let last: [i64; 2] = [0i64; 2]
+    let at: u64 = 1u64
+    while at <= count {
+        let command = words[at]
+        for k in at + 1u64..at + points_of(command) + 1u64 {
+            let p: [i64; 2] = [(words[k] & 0xFFFFu32).to_i64(), (words[k] >> 16u32).to_i64()]
+            if command == 1u32 {
+                area += last[0u64] * first[1u64] - first[0u64] * last[1u64]
+                first = p
+            } else { area += last[0u64] * p[1u64] - p[0u64] * last[1u64] }
+            last = p
+        }
+        at += points_of(command) + 1u64
+    }
+    area + last[0u64] * first[1u64] - first[0u64] * last[1u64] < 0i64
+}
+
+priv fn Typesetter.put_corner(mut t: Typesetter, at: u64, word: u32, right: u32) {
+    let x = (word & 0xFFFFu32) + right
+    let y = word >> 16u32
+    assert x <= 0xFFFFu32
+    assert at + 4u64 <= t.outlines.len()
+    t.outlines[at] = (x & 255u32).to_u8()
+    t.outlines[at + 1u64] = (x >> 8u32).to_u8()
+    t.outlines[at + 2u64] = (y & 255u32).to_u8()
+    t.outlines[at + 3u64] = (y >> 8u32).to_u8()
+}
+
+/// Adds the outline in `library.words`, moved to the right.
+priv fn Typesetter.copy_outline(mut t: Typesetter, count: u64, right: u32) {
+    let at: u64 = 1u64
+    assert count > 0u64
+    while at <= count {
+        let command = t.library.words[at]
+        let points = points_of(command)
+        let to = t.outlines.len()
+        t.outlines.resize_u8(to + 1u64 + points * 4u64, 0u8)
+        t.outlines[to] = command.to_u8()
+        for k in 0u64..points {
+            t.put_corner(to + 1u64 + k * 4u64, t.library.words[at + 1u64 + k], right)
+        }
+        at += points + 1u64
+    }
+    assert at == count + 1u64
+}
+
+/// The same with every contour drawn from its end to its start.
+priv fn Typesetter.copy_backwards(mut t: Typesetter, count: u64, right: u32) {
+    let at: u64 = 1u64
+    assert count > 0u64
+    while at <= count {
+        // One contour: its size first, because it is filled in from its end on.
+        assert t.library.words[at] == 1u32
+        let size: u64 = 5u64
+        let end = at + 2u64
+        while end <= count && t.library.words[end] != 1u32 {
+            let points = points_of(t.library.words[end])
+            size += 1u64 + points * 4u64
+            end += points + 1u64
+        }
+        let to = t.outlines.len()
+        t.outlines.resize_u8(to + size, 0u8)
+        t.outlines[to] = 1u8
+        let from = t.library.words[at + 1u64]
+        let place = to + size
+        at += 2u64
+        while at < end {
+            let command = t.library.words[at]
+            let points = points_of(command)
+            place -= 1u64 + points * 4u64
+            t.outlines[place] = command.to_u8()
+            for k in 1u64..points {
+                let back = t.library.words[at + points - k]
+                t.put_corner(place + 1u64 + (k - 1u64) * 4u64, back, right)
+            }
+            t.put_corner(place + 1u64 + (points - 1u64) * 4u64, from, right)
+            from = t.library.words[at + points]
+            at += points + 1u64
+        }
+        assert place == to + 5u64
+        t.put_corner(to + 1u64, from, right)
+    }
+}
+
+/// Stores the outline in `library.words`: its box, then its commands.
+fn Typesetter.keep_outline(mut t: Typesetter, count: u64, missing: u8) -> Option<u32> {
+    assert count > 0u64
+    assert missing & FACE_BITS == missing
+    let copies: u64 = if missing & core.STYLE_BOLD != 0u8 { 2u64 } else { 1u64 }
+    let start = t.outlines.len()
+    if missing & core.STYLE_ITALIC != 0u8 && !lean(mut t.library.words, count) {
+        t.cut = true
+        return .None
+    }
+    let b = bounds_of(t.library.words, count)
+    let wider = if copies == 2u64 { SMEAR } else { 0u32 }
+    // Four bytes for each word is more than enough.
+    let most = start + 9u64 + copies * count * 4u64
+    if most > OUTLINES_MAX || b.high[0u64] + wider > 0xFFFFu32 {
+        t.cut = true
+        return .None
+    }
+    t.outlines.resize_u8(start + 8u64, 0u8)
+    t.put_corner(start, b.low[0u64] | b.low[1u64] << 16u32, 0u32)
+    t.put_corner(start + 4u64, b.high[0u64] | b.high[1u64] << 16u32, wider)
+    // Fonts of one kind draw letters clockwise, those of the other kind against it. Where a letter
+    // and a bar run in different directions, they would erase each other.
+    let turned = t.style & LINE_BITS != 0u8 && runs_backwards(t.library.words, count)
+    for i in 0u64..copies {
+        let right = if i == 0u64 { 0u32 } else { SMEAR }
+        if turned { t.copy_backwards(count, right) } else { t.copy_outline(count, right) }
+    }
+    t.outlines.push(0u8)
+    assert t.outlines.len() <= OUTLINES_MAX
+    .Some(start.to_u32())
+}
+
+/// Opens the main font again in the style that a text wants, and forgets the others.
+fn Typesetter.restyle(mut t: Typesetter, style: u8) needs { Hb, std.Unsafe } {
+    assert core.is_style(style)
+    assert t.is_ready()
+    let changed = (t.style ^ style) & FACE_BITS != 0u8
+    t.style = style
+    if !changed { return }
+    let want = style & FACE_BITS
+    // On Linux the letters themselves are changed, in every font.
+    for i in 0u64..t.font_count { t.fonts[i].missing = want }
+    if !(std.os.target() is .MacOs) { return }
+    let plain = t.library.open_again(t.catalog.wanted_family()) catch { _ => return }
+    for i in 0u64..t.font_count { t.library.close_font(t.fonts[i].font) }
+    let none: [u8] = ""
+    let (font, missing) = t.dressed(plain, none)
+    t.fonts[0u64] = Open { font: font, face: 0u32, used: false, missing: missing }
+    t.font_count = 1u64
+}
+
+/// The font's own bold or slanted face, if it has everything that `text` needs, and what is still
+/// missing then. The font that comes in is closed or given back.
+fn Typesetter.dressed(mut t: Typesetter, font: Font, text: [u8]) -> (Font, u8)
+    needs { Hb, std.Unsafe } {
+    let want = t.style & FACE_BITS
+    if want == 0u8 || t.library.is_coloured(font) { return (font, 0u8) }
+    if !(std.os.target() is .MacOs) { return (font, want) }
+    for bits in [want, core.STYLE_BOLD, core.STYLE_ITALIC] {
+        if want & bits != bits { continue }
+        let .Some(other) = t.library.styled(font, bits) else { continue }
+        if text.len > 0u64 && !t.covers(other, text) {
+            t.library.close_font(other)
+            continue
+        }
+        t.library.close_font(font)
+        return (other, want & ~(bits | t.library.style_of(other)))
+    }
+    assert want != 0u8
+    (font, want & ~t.library.style_of(font))
+}
+
+/// Adds the bars of a line whose glyphs are placed.
+fn Typesetter.add_bars(mut t: Typesetter, width: i32, baseline: i32) {
+    assert t.is_ready()
+    if t.style & LINE_BITS == 0u8 || width <= 0i32 { return }
+    let main = t.fonts[0u64].font
+    let below = main.line_below
+    let thick = main.line_size
+    for i in 0u64..t.cells.len() {
+        let f = t.fonts[t.cells[i].font.to_u64()].font
+        below = std.num.max(below, f.line_below)
+        thick = std.num.max(thick, f.line_size)
+    }
+    thick = std.num.max(std.num.min(thick, BAR_THICK), BAR_THIN)
+    if t.style & core.STYLE_UNDER != 0u8 { t.add_bar(width, baseline + below, thick) }
+    // Through the middle of small letters, as in stock.
+    let middle = baseline - main.above / 3i32
+    if t.style & core.STYLE_STRIKE != 0u8 { t.add_bar(width, middle - thick / 2i32, thick) }
+}
+
+priv fn Typesetter.add_bar(mut t: Typesetter, width: i32, y: i32, thick: i32) {
+    assert width > 0i32
+    assert thick >= BAR_THIN && thick <= BAR_THICK
+    let done: i32 = 0i32
+    let full: Option<u32> = .None
+    while done < width {
+        let size = std.num.min(width - done, BAR_MAX)
+        let known: Option<u32> = if size == BAR_MAX { full } else { .None }
+        if known is .None { known = t.keep_bar(size, thick) }
+        let .Some(outline) = known else { return }
+        if t.glyphs.len() == GLYPHS_MAX {
+            t.cut = true
+            return
+        }
+        t.glyphs.push(Placed { x: done, y: y, font: NO_PLACE, id: 0u32, outline: outline })
+        full = known
+        done += size
+    }
+    t.top = std.num.min(t.top, y)
+    t.bottom = std.num.max(t.bottom, y + thick)
+}
+
+/// Stores a bar whose place is its upper left corner.
+priv fn Typesetter.keep_bar(mut t: Typesetter, width: i32, thick: i32) -> Option<u32> {
+    assert width > 0i32 && width <= BAR_MAX
+    let start = t.outlines.len()
+    if start + BAR_BYTES > OUTLINES_MAX {
+        t.cut = true
+        return .None
+    }
+    t.outlines.resize_u8(start + BAR_BYTES, 0u8)
+    let left = BIAS.to_u32()
+    let right = left + width.to_u32()
+    let top = BIAS.to_u32() << 16u32
+    let bottom = (BIAS + thick).to_u32() << 16u32
+    t.put_corner(start, left | top, 0u32)
+    t.put_corner(start + 4u64, right | bottom, 0u32)
+    let corners: [u32; 4] = [left | top, right | top, right | bottom, left | bottom]
+    for i in 0u64..4u64 {
+        t.outlines[start + 8u64 + i * 5u64] = if i == 0u64 { 1u8 } else { 2u8 }
+        t.put_corner(start + 9u64 + i * 5u64, corners[i], 0u32)
+    }
+    assert t.outlines[start + BAR_BYTES - 1u64] == 0u8
+    .Some(start.to_u32())
+}
+
+/// Moves the lines to the right or the middle of the widest one.
+fn Typesetter.align(mut t: Typesetter) {
+    let sides = t.style & core.STYLE_SIDES
+    assert sides != core.STYLE_SIDES
+    if sides == core.STYLE_LEFT { return }
+    let wide: i32 = 0i32
+    for i in 0u64..t.rows.len() { wide = std.num.max(wide, t.rows[i].width) }
+    for i in 0u64..t.rows.len() {
+        let end = if i + 1u64 < t.rows.len() { t.rows[i + 1u64].first.to_u64() }
+            else { t.glyphs.len() }
+        let by = t.space_before(i, wide)
+        for k in t.rows[i].first.to_u64()..end { t.glyphs[k].x += by }
+    }
+    for i in 0u64..t.carets.len() {
+        t.carets[i].x += t.space_before(t.carets[i].line.to_u64(), wide)
+    }
+    // What sticks out of a line went with it.
+    t.left = 0i32
+    t.width = wide
+    for i in 0u64..t.glyphs.len() {
+        let g = t.glyphs[i]
+        let at = g.outline.to_u64()
+        t.left = std.num.min(t.left, g.x + t.side_of(at))
+        t.width = std.num.max(t.width, g.x + t.side_of(at + 4u64))
+    }
+    assert t.width >= wide
+}
+
+priv fn Typesetter.space_before(t: Typesetter, row: u64, wide: i32) -> i32 {
+    let space = wide - t.rows[row].width
+    assert space >= 0i32
+    assert row < t.rows.len()
+    if t.style & core.STYLE_SIDES == core.STYLE_MIDDLE { space / 2i32 } else { space }
+}
+
+/// One side of a stored outline's box.
+priv fn Typesetter.side_of(t: Typesetter, at: u64) -> i32 {
+    assert at + 2u64 <= t.outlines.len()
+    let side = core.get(t.outlines[at..at + 2u64], 0u64, 2u64).to_i32() - BIAS
+    assert side >= -BIAS
+    side
+}

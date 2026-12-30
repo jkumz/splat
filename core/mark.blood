@@ -40,6 +40,24 @@ pub struct Mark {
     /// The box the stored points were drawn in. For a text, how far it reaches out of its box to
     /// the left and to the top, in text units, zero or less.
     pub source: HalfBox
+    /// How a text looks: the bits below. 0 for everything else.
+    pub style: u8
+}
+
+/// The two lowest bits say where the lines of a text begin or end.
+pub const STYLE_LEFT: u8 = 0u8
+pub const STYLE_MIDDLE: u8 = 1u8
+pub const STYLE_RIGHT: u8 = 2u8
+pub const STYLE_SIDES: u8 = 3u8
+pub const STYLE_BOLD: u8 = 4u8
+pub const STYLE_ITALIC: u8 = 8u8
+pub const STYLE_UNDER: u8 = 16u8
+pub const STYLE_STRIKE: u8 = 32u8
+const STYLES: u8 = 64u8
+
+pub fn is_style(style: u8) -> bool {
+    assert STYLE_STRIKE < STYLES
+    style < STYLES && style & STYLE_SIDES != STYLE_SIDES
 }
 
 priv const SHAPES: [raster.Kind; 9] = [
@@ -96,12 +114,15 @@ pub fn Mark.encode(m: Mark, payload_mark: u64) -> [u8; 64] {
         assert side <= 32_767i32
         put(mut out, 52u64 + i * 2u64, 2u64, (side + 32_768i32).to_u64())
     }
+    assert is_style(m.style)
+    out[60u64] = m.style
     out
 }
 
 pub fn decode(from: [u8]) -> Mark {
     assert from.len == VERSION_SIZE
     assert from[1u64] <= FLAG_HIDDEN
+    assert is_style(from[60u64])
     Mark {
         kind: kind_of(from[0u64]),
         hidden: from[1u64] == FLAG_HIDDEN,
@@ -123,6 +144,7 @@ pub fn decode(from: [u8]) -> Mark {
             right: get(from, 56u64, 2u64).to_i32() - 32_768i32,
             bottom: get(from, 58u64, 2u64).to_i32() - 32_768i32,
         },
+        style: from[60u64],
     }
 }
 

@@ -25,9 +25,10 @@ def report(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + (" " + detail if detail or not ok else ""))
 
 
-def layout(text, family="DejaVu Sans"):
+def layout(text, family="DejaVu Sans", style=0):
     path = os.path.join(work, "record")
-    done = subprocess.run([check, "set", family, text, path], capture_output=True, text=True)
+    done = subprocess.run([check, "set", family, text, path, str(style)],
+                          capture_output=True, text=True)
     if done.returncode != 0:
         raise SystemExit("type_check failed: " + done.stderr[:500])
     lines = done.stdout.splitlines()
@@ -134,8 +135,8 @@ def compare_shaping():
     return fonts
 
 
-def paint(text, family, colour="255 0 0 255", at=(40, 30), size=(1400, 260), moves=""):
-    box, carets, record, _ = layout(text, family)
+def paint(text, family, colour="255 0 0 255", at=(40, 30), size=(1400, 260), moves="", style=0):
+    box, carets, record, _ = layout(text, family, style)
     script = f"text 22 {colour} {at[0]} {at[1]} {' '.join(map(str, box))} {record.hex()}\n"
     files = [os.path.join(work, n) for n in ("script", "in.rgba", "out.rgba")]
     open(files[0], "w").write(script + moves)
@@ -220,15 +221,98 @@ def random_texts(seed, rounds):
             if rng.random() < 0.03:
                 letters.append("\n")
         text = "".join(letters) or "x"
-        box, carets, record, _ = layout(text, "")
+        style = rng.randrange(64)
+        style -= style & 1 if style & 3 == 3 else 0
+        box, carets, record, _ = layout(text, "", style)
         inside = all(0 <= c[0] <= box[2] for c in carets)
         if not inside or glyphs(record)[1] != text.encode():
-            report("random text", False, repr(text))
+            report("random text", False, repr((text, style)))
             return
     report("random texts", True, str(rounds))
 
 
+MIDDLE, RIGHT, BOLD, ITALIC, UNDER, STRIKE = 1, 2, 4, 8, 16, 32
+
+
+def pairs(commands):
+    return [(c[0], [c[k:k + 2] for k in range(1, len(c), 2)]) for c in commands]
+
+
+def compare_made_letters():
+    """Bold and slanted letters follow from the plain ones by arithmetic."""
+    text = "Office gjpqy\ne\u0301"
+    plain = glyphs(layout(text)[2])[0]
+    slanted = glyphs(layout(text, style=ITALIC)[2])[0]
+    near = lambda v: int(abs(v) / 4) * (1 if v >= 0 else -1)
+    want = [[(k, [(x + near(-y), y) for x, y in p]) for k, p in pairs(o)] for _, _, o in plain]
+    report("slanted letters", want == [pairs(o) for _, _, o in slanted])
+    fat = glyphs(layout(text, style=BOLD)[2])[0]
+    want = [pairs(o) + [(k, [(x + 57, y) for x, y in p]) for k, p in pairs(o)] for _, _, o in plain]
+    report("bold letters", want == [pairs(o) for _, _, o in fat])
+    same = [layout(text, style=s)[1] == layout(text)[1] for s in (BOLD, ITALIC, UNDER, STRIKE)]
+    report("styles keep the widths", all(same))
+
+
+def compare_lines(fonts):
+    """Bars under and through letters: nothing may be cut out where they cross."""
+    for family, file in (("DejaVu Sans", "DejaVuSans.ttf"), ("Inter", "Inter-Regular.otf")):
+        if file not in fonts:
+            print("skip lines without", file)
+            continue
+        text = "gjpqy Sx"
+        ink = lambda style: 255 - paint(text, family, style=style)[0][:, :, 1].astype(int)
+        for extra in (0, BOLD, ITALIC, BOLD | ITALIC):
+            bare = ink(extra)
+            for line in (UNDER, STRIKE, UNDER | STRIKE):
+                both = ink(extra | line)
+                # A bar alone: that of spaces as wide as the text is not known, so each pixel is
+                # held against the letters, and full rows against the whole width.
+                holes = (both < bare - 2).sum()
+                full = (both > 250).sum(1)
+                width = layout(text, family)[0][2] * 80 // EM
+                rows = (full >= width * 0.97).sum()
+                bars = bin(line).count("1")
+                report(f"lines {family} {extra} {line}", holes == 0 and 3 * bars <= rows <= 11 * bars,
+                       f"holes {holes} full rows {rows}")
+    # Where fontTools says the line goes.
+    from fontTools.ttLib import TTFont
+    post = TTFont(fonts["DejaVuSans.ttf"])["post"]
+    record = layout("ab", style=UNDER)[2]
+    letters, bar = glyphs(record)[0][:-1], glyphs(record)[0][-1]
+    down = bar[1] - letters[0][1]
+    # fontTools gives the middle of the line in post, or its upper edge; both are close.
+    report("place of the line", abs(down + post.underlinePosition) <= post.underlineThickness,
+           f"{down} {post.underlinePosition} {post.underlineThickness}")
+    long = "\u0e01" * 1365
+    box, _, record, _ = layout(long, style=UNDER)
+    bars = [g for g in glyphs(record)[0] if len(g[2]) == 4 and g[2][0] == (1, 0, 0)]
+    ends = [(g[0], g[0] + g[2][2][1]) for g in bars]
+    report("long line", len(bars) > 1 and ends[0][0] == 0 and ends[-1][1] >= box[2] - 200
+           and all(a[1] == b[0] for a, b in zip(ends, ends[1:])), str(ends[-1:]))
+    box, _, record, _ = layout("\n\n", style=UNDER | STRIKE)
+    report("no line without letters", glyphs(record)[0] == [])
+
+
+def compare_sides():
+    text = "a long line\nof\n\nשלום\nthree"
+    box, carets, record, _ = layout(text)
+    widths = [max([c[0] for c in carets if c[1] == line]) for line in range(5)]
+    for name, side, part in (("middle", MIDDLE, 2), ("right", RIGHT, 1)):
+        for extra in (0, UNDER):
+            before = layout(text, style=extra)
+            after = layout(text, style=side | extra)
+            moves = [(max(widths) - w) // part for w in widths]
+            want = [(c[0] + moves[c[1]], c[1]) for c in before[1]]
+            old, new = glyphs(before[2])[0], glyphs(after[2])[0]
+            steps = {b[0] - a[0] for a, b in zip(old, new)}
+            report(f"side {name} {extra}", want == after[1] and steps <= set(moves)
+                   and [g[1:] for g in old] == [g[1:] for g in new] and after[0][2] >= max(widths))
+
+
 fonts = compare_shaping()
+compare_made_letters()
+compare_lines(fonts)
+compare_sides()
 compare_pictures(fonts)
 compare_carets()
 compare_limits()

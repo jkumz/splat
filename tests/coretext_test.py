@@ -15,13 +15,13 @@ rounds = int(sys.argv[6]) if len(sys.argv) > 6 else 60
 os.makedirs(work, exist_ok=True)
 
 
-def layout(program, text, joined=True, font=font):
+def layout(program, text, joined=True, font=font, style=0, **more):
     path = os.path.join(work, "record")
-    env = dict(os.environ, FAKE_FONT=font)
+    env = dict(os.environ, FAKE_FONT=font, **more)
     if joined:
         env["FAKE_JOINED"] = "1"
-    done = subprocess.run([program, "set", "DejaVu Sans", text, path], capture_output=True,
-                          text=True, env=env)
+    done = subprocess.run([program, "set", "DejaVu Sans", text, path, str(style)],
+                          capture_output=True, text=True, env=env)
     assert done.returncode == 0, (text, done.stderr[-600:])
     if program == mac:
         # Only the main font is still open: nothing else was forgotten.
@@ -39,8 +39,11 @@ flat = [part for part in PARTS if not any("\u0590" < c < "\u0700" or c == "\u202
 texts += ["\n".join(random.choices(PARTS, k=random.randint(2, 9))) for _ in range(rounds // 2)]
 texts += ["x" + "".join(random.choices(flat, k=random.randint(2, 9))) for _ in range(rounds // 2)]
 for text in texts:
-    one, two = layout(check, text), layout(mac, text)
-    assert one == two, (text, one[0][:300], two[0][:300])
+    # No style, and one of the others in turn.
+    for style in (0, 1 + texts.index(text) % 63):
+        if style & 3 != 3:
+            one, two = layout(check, text, style=style), layout(mac, text, style=style)
+            assert one == two, (text, style, one[0][:300], two[0][:300])
 
 # Vowel signs that stand before their letter: CoreText gives places that go back and forth.
 for text in ["कि", "हिन्दी में", "क्षत्रिय कि", "x कि y"]:
@@ -48,4 +51,19 @@ for text in ["कि", "हिन्दी में", "क्षत्रिय
     assert loose[1] == two[1], text
     carets = [int(line.split()[2]) for line in loose[0].splitlines()[1:]]
     assert carets == sorted(carets) and carets[-1] > 0, (text, carets)
+# Where the family has a bold or slanted face, that is taken, and only the rest is made here.
+faces = {4: ("FAKE_BOLD", font.replace(".ttf", "-Bold.ttf")),
+         8: ("FAKE_ITALIC", font.replace(".ttf", "-Oblique.ttf")),
+         12: ("FAKE_BOTH", font.replace(".ttf", "-BoldOblique.ttf"))}
+for have in [(4,), (8,), (4, 8), (4, 8, 12)]:
+    given = {faces[k][0]: faces[k][1] for k in have if os.path.exists(faces[k][1])}
+    if len(given) < len(have):
+        print("skip faces", have)
+        continue
+    for want in (4, 8, 12):
+        used = next((k for k in (want, 4, 8) if k & want == k and k in have), 0)
+        file = faces[used][1] if used else font
+        got = layout(mac, "Office gjp\nfjord", style=want, **given)
+        assert got == layout(mac, "Office gjp\nfjord", font=file, style=want & ~used), (have, want)
+        assert got != layout(mac, "Office gjp\nfjord"), (have, want)
 print("ok %d texts: same record and carets from both" % len(texts))

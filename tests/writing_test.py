@@ -81,8 +81,8 @@ def write(text, group=0):
             x.fake(3, x.codes[0xFFE1])
     x.sync()
 
-def stored(text, at, size=8, colour=RED):
-    subprocess.run([check, "set", "", text, f"{work}/record"], check=True,
+def stored(text, at, size=8, colour=RED, style=0):
+    subprocess.run([check, "set", "", text, f"{work}/record", str(style)], check=True,
                    stdout=open(f"{work}/said", "w"), stderr=subprocess.DEVNULL)
     box = open(f"{work}/said").readline().split()[1:5]
     data = open(f"{work}/record", "rb").read().hex()
@@ -225,6 +225,58 @@ def check_again():
              stored("third", (AT[0] + 300, AT[1]))]
     equal(got, wanted(*texts), "changed texts")
     print("ok changing a text")
+
+def check_styles():
+    """Each key changes one thing, before typing, while typing and in a text that is there."""
+    p = start(out)
+    x.key("t")
+    x.key("b", "control")          # Before the first letter: for this and the next texts.
+    click(AT)
+    write("one\nlonger")
+    x.key("i", "control")
+    x.key("r", "control", "shift")
+    x.key("x", "control", "shift")
+    x.key("x", "control", "shift")
+    x.key(ESCAPE)
+    click((AT[0], AT[1] + 200))
+    x.key("u", "control")
+    write("second")
+    x.key("i", "control")
+    x.key(ESCAPE)
+    x.key("t")
+    first = (AT[0] + 60, AT[1] + 40)
+    double(first)
+    write("!")
+    x.key(BACKSPACE)
+    x.key("e", "control", "shift")
+    x.key("b", "control")
+    x.key(ESCAPE)
+    x.key("t")
+    click((AT[0] + 300, AT[1] + 200))
+    write("third")                  # As the second left the tool.
+    got = finish(p, out)
+    texts = [stored("one\nlonger", AT, style=8 | 1),
+             stored("second", (AT[0], AT[1] + 200), style=4 | 2 | 16),
+             stored("third", (AT[0] + 300, AT[1] + 200), style=4 | 2 | 16)]
+    equal(got, wanted(*texts), "styles")
+    # Undo takes a change of style back like any other change.
+    p = start(out)
+    x.key("t")
+    click(AT)
+    write("word")
+    x.key(ESCAPE)
+    x.key("t")
+    double((AT[0] + 8, AT[1] + 12))
+    x.key("x", "control", "shift")
+    x.key(ESCAPE)
+    time.sleep(0.2)
+    changed = screen()
+    x.key("z", "control")
+    got = finish(p, out, escape=False)
+    equal(got, wanted(stored("word", AT)), "undoing a style")
+    assert not np.array_equal(changed[AT[1]:AT[1] + 40, AT[0]:AT[0] + 90],
+                              got[AT[1]:AT[1] + 40, AT[0]:AT[0] + 90])
+    print("ok styles")
 
 def check_nothing():
     """Empty texts leave nothing, also in the history."""
@@ -465,6 +517,7 @@ if seed == 1:
     check_plain()
     check_lines()
     check_again()
+    check_styles()
     check_nothing()
     check_colour()
     check_keyboards()

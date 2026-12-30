@@ -127,8 +127,8 @@ def bare():
 def composed():
     """Text that an input method composes: shown with a line, kept without, replaced as a whole."""
     picture = np.random.default_rng(1).integers(0, 256, (400, 600, 3), np.uint8)
-    start = ["m 20 20", "p 1 20 20", "m 40 40", "m 560 300", "r 1 560 300", "w 600", "k 116 0", "p 1 200 100",
-             "r 1 200 100", "k 97 0", "k 98 0", "k 258 0"]
+    start = ["m 20 20", "p 1 20 20", "m 40 40", "m 560 300", "r 1 560 300", "w 600", "k 116 0", "p 1 200 70",
+             "r 1 200 70", "k 97 0", "k 98 0", "k 258 0"]
 
     def end(*lines, keep=False):
         lines = [*start, *lines, "w 600", "c", *(["k 256 0", "k 257 0"] if keep else [])]

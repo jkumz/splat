@@ -75,7 +75,7 @@ const EMPTY: core.Mark = core.Mark {
     kind: core.Kind.Stroke, hidden: true, width: 1u32,
     colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 }, object: 0u32,
     ax: 0i32, ay: 0i32, bx: 0i32, by: 0i32, payload_at: 0u64, chunks: 0u32, number: 0u32,
-    source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+    source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, style: 0u8,
 }
 
 priv fn kind_of(b: Button) -> core.Kind {
@@ -211,7 +211,7 @@ priv fn Editor.add_shape(mut e: Editor, to: Place) needs { store.Disk } fails { 
         kind: e.kind, hidden: false, width: e.width, colour: e.colour, object: 0u32,
         ax: e.start.x.to_i32(), ay: e.start.y.to_i32(), bx: to.x.to_i32(), by: to.y.to_i32(),
         payload_at: 0u64, chunks: 0u32, number: number,
-        source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+        source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, style: 0u8,
     }
     e.history.new_step()
     // Undone strokes free their points first, so the length is right.
@@ -297,6 +297,7 @@ pub fn Editor.typed(mut e: Editor, mut to: [u8]) -> u64
 /// any other, so what is seen is what is saved. Gives the box it covers.
 pub fn Editor.rewrite(
     mut e: Editor, record: [u8], box: core.TextBox, width: u32, colour: raster.Colour,
+    style: u8,
 ) -> raster.Rect needs { store.Disk } fails { store.Error } {
     assert e.base.kind is .Text
     assert record.len <= core.TEXT_RECORD_MAX
@@ -304,6 +305,7 @@ pub fn Editor.rewrite(
     let m = e.base
     m.width = width
     m.colour = colour
+    m.style = style
     m.bx = box.width
     m.by = box.height
     m.source = core.HalfBox { left: box.left, top: box.top, right: 0i32, bottom: 0i32 }

@@ -15,6 +15,7 @@ pub struct Writer {
     /// What the picture shows.
     priv size: u32
     priv colour: raster.Colour
+    priv style: u8
     /// Bytes of the text that an input method still works on, and those of the clause it converts.
     priv composing: (u64, u64)
     priv clause: (u64, u64)
@@ -29,6 +30,7 @@ pub fn Writer.new(move family: str) -> Writer {
         open: false, stale: false, touched: false, mark: 0u32,
         size: 1u32,
         colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 },
+        style: 0u8,
         composing: (0u64, 0u64), clause: (0u64, 0u64), taken: 0u64,
     }
     assert !w.open
@@ -95,13 +97,14 @@ priv fn Selector.start_writing(mut s: Selector, slot: Option<u64>)
     s.writer.stale = true
     s.writer.size = s.session.look.size
     s.writer.colour = s.session.look.colour
+    s.writer.style = s.session.look.style
 }
 
 /// Places the text again if keys came in since, so that the caret can be moved.
 priv fn Selector.settle_text(mut s: Selector) needs { typeset.Hb, std.Unsafe } {
     assert s.writer.open
     assert s.writer.typesetter.is_ready()
-    if s.writer.stale { s.writer.typesetter.set(s.writer.typing.text()) }
+    if s.writer.stale { s.writer.typesetter.set(s.writer.typing.text(), s.writer.style) }
 }
 
 priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
@@ -137,15 +140,17 @@ priv fn Selector.type_key(mut s: Selector, key: overlay.Key, point: u32)
     assert !(changed && go is .Some(_))
 }
 
-/// The wheel changed the size, or a colour was picked. This is noted at once, because ending the
-/// text gives the tool its old size and colour back.
+/// The wheel changed the size, a colour was picked, or a key changed the style. This is noted at
+/// once, because ending the text gives the tool its old look back.
 pub fn Selector.restyle_text(mut s: Selector) {
     assert s.writer.open
     assert s.session.typing
     let look = s.session.look
-    if look.size == s.writer.size && look.colour == s.writer.colour { return }
+    let same = look.size == s.writer.size && look.colour == s.writer.colour
+    if same && look.style == s.writer.style { return }
     s.writer.size = look.size
     s.writer.colour = look.colour
+    s.writer.style = look.style
     s.writer.touched = true
     s.writer.stale = true
 }
@@ -158,10 +163,12 @@ pub fn Selector.show_text(mut s: Selector) -> bool
     let look = s.session.look
     assert look.size == s.writer.size
     s.writer.stale = false
-    s.writer.typesetter.set(s.writer.typing.text())
+    s.writer.typesetter.set(s.writer.typing.text(), s.writer.style)
     let t = s.writer.typesetter
     let size = core.TextBox { left: t.left, top: t.top, width: t.width, height: t.height }
-    let box = s.editor.rewrite(t.record.view_of(), size, look.size, look.colour)?
+    let box = s.editor.rewrite(
+        t.record.view_of(), size, look.size, look.colour, s.writer.style,
+    )?
     let caret = t.carets[s.writer.typing.caret()]
     let unit = core.text_scale(look.size, s.session.scale)
     let at = s.editor.written_at()
@@ -237,10 +244,12 @@ pub fn Selector.end_writing(mut s: Selector)
     assert !s.session.typing
     s.writer.open = false
     if s.writer.stale {
-        s.writer.typesetter.set(s.writer.typing.text())
+        s.writer.typesetter.set(s.writer.typing.text(), s.writer.style)
         let t = s.writer.typesetter
         let size = core.TextBox { left: t.left, top: t.top, width: t.width, height: t.height }
-        let _ = s.editor.rewrite(t.record.view_of(), size, s.writer.size, s.writer.colour)?
+        let _ = s.editor.rewrite(
+            t.record.view_of(), size, s.writer.size, s.writer.colour, s.writer.style,
+        )?
         s.writer.stale = false
     }
     let empty = s.writer.typing.text().len == 0u64

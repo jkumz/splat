@@ -97,7 +97,7 @@ priv fn add_shape(mut s: Session, mut w: Words, text: [u8])
         kind: kind, hidden: false, width: width.to_u32(), colour: colour, object: 0u32,
         ax: w.number(text)?, ay: w.number(text)?, bx: w.number(text)?, by: w.number(text)?,
         payload_at: 0u64, chunks: 0u32, number: 0u32,
-        source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+        source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, style: 0u8,
     }
     if !w.done(text) { mark.number = w.slot(text)?.to_u32() }
     s.history.new_step()
@@ -134,6 +134,7 @@ priv fn add_text(mut s: Session, mut w: Words, text: [u8])
         source: core.HalfBox {
             left: w.number(text)?, top: w.number(text)?, right: 0i32, bottom: 0i32,
         },
+        style: 0u8,
     }
     mark.bx = w.number(text)?
     mark.by = w.number(text)?

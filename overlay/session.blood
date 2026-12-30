@@ -116,6 +116,8 @@ pub struct Look {
     pub object: Option<Object>
     /// The text being typed: its box and its caret.
     pub writing: Option<Writing>
+    /// How new texts look, or the one that is typed: `core.STYLE_BOLD` and the like.
+    pub style: u8
     /// Typing was tried and cannot work here.
     pub no_text: bool
 }
@@ -150,8 +152,8 @@ pub struct Session {
     pub typing: bool
     /// For `Step.Rewrite`.
     pub rewriting: u64
-    /// Size and colour from before a text was changed.
-    priv before: Option<(u32, raster.Colour)>
+    /// Size, colour and style from before a text was changed.
+    priv before: Option<(u32, raster.Colour, u8)>
     /// The last press that selected a text, to know a double click.
     priv clicked: Option<(u64, u64, Place)>
     priv press_ms: u64
@@ -208,7 +210,7 @@ pub fn Session.new(scale: f64, area: raster.Rect, output: bool, hasty: bool) -> 
             bar_shown: false, tool: .None, hover: .None, label: false, bubble: 0u32,
             wheel: false, wheel_at: zero, pick: 1u64, colour: swatch(1u64), help: true,
             dot: .None, size: 3u32, object: .None, writing: .None,
-            no_text: false,
+            style: core.STYLE_LEFT, no_text: false,
         },
         scale: scale, buttons: [Button.Exit; 24], button_count: 0u64, hasty: hasty,
         can_accept: output || hasty, drag: Drag.None, press: zero, at: zero, from: none,
@@ -333,7 +335,7 @@ pub fn Session.on(mut s: Session, input: Input) -> Step {
         .Motion { at, control: _ } => s.on_motion(at),
         .Key { key, point, control, shift } => {
             // The wheel of colours takes the keys first.
-            if s.typing && !s.look.wheel { return s.on_typed(key, point, control) }
+            if s.typing && !s.look.wheel { return s.on_typed(key, point, control, shift) }
             s.on_key(key, control, shift)
         }
     }
@@ -465,10 +467,11 @@ priv fn Session.is_double(mut s: Session, object: Object) -> bool {
 priv fn Session.start_rewriting(mut s: Session, object: Object) {
     assert object.is_text
     assert !s.typing
-    s.before = .Some((s.sizes[Button.Text.icon()], s.look.colour))
+    s.before = .Some((s.sizes[Button.Text.icon()], s.look.colour, s.look.style))
     s.sizes[Button.Text.icon()] = object.width
     s.look.size = object.width
     s.look.colour = object.colour
+    s.look.style = object.style
     s.look.tool = .Some(Button.Text)
     s.look.object = .None
     s.clicked = .None
@@ -491,17 +494,20 @@ pub fn Session.stop_typing(mut s: Session) {
     assert s.drag is .None
     s.typing = false
     s.look.writing = .None
-    let .Some((size, colour)) = s.before else { return }
+    let .Some((size, colour, style)) = s.before else { return }
     s.before = .None
     s.sizes[Button.Text.icon()] = size
     s.look.colour = colour
+    s.look.style = style
     s.look.tool = .None
     s.look.size = s.sizes[s.size_index()]
     assert s.look.size >= 1u32
 }
 
 /// A key while a text is typed. Only saving and leaving keep their meaning.
-priv fn Session.on_typed(mut s: Session, key: Key, point: u32, control: bool) -> Step {
+priv fn Session.on_typed(
+    mut s: Session, key: Key, point: u32, control: bool, shift_held: bool,
+) -> Step {
     assert s.typing
     assert s.drag is .None
     if key == Key.Escape || control && key == Key.Enter {
@@ -513,9 +519,37 @@ priv fn Session.on_typed(mut s: Session, key: Key, point: u32, control: bool) ->
             s.stop_typing()
             return s.on_key(key, true, false)
         }
+        if key is .Letter(letter) { let _ = s.set_style(letter, shift_held) }
         return if key == Key.Letter(118u8) { Step.Paste } else { Step.Stay }
     }
     Step.Type { key: key, point: point }
+}
+
+/// With Control, letters change how a text looks. Says if this one did.
+priv fn Session.set_style(mut s: Session, letter: u8, shift_held: bool) -> bool {
+    assert letter >= 32u8
+    assert core.is_style(s.look.style)
+    if s.look.tool != .Some(Button.Text) { return false }
+    let style = s.look.style
+    let sides = style & core.STYLE_SIDES
+    if shift_held {
+        s.look.style = match letter {
+            101u8 => style - sides + core.STYLE_MIDDLE,
+            108u8 => style - sides + core.STYLE_LEFT,
+            114u8 => style - sides + core.STYLE_RIGHT,
+            120u8 => style ^ core.STYLE_STRIKE,
+            _ => return false,
+        }
+    } else {
+        s.look.style = style ^ (match letter {
+            98u8 => core.STYLE_BOLD,
+            105u8 => core.STYLE_ITALIC,
+            117u8 => core.STYLE_UNDER,
+            _ => return false,
+        })
+    }
+    assert core.is_style(s.look.style)
+    true
 }
 
 /// The program looked again after an edit.
@@ -789,6 +823,7 @@ priv fn Session.nudge(mut s: Session, x: i64, y: i64, edge: bool) -> Step {
 priv fn Session.on_command(mut s: Session, letter: u8, shift_held: bool) -> Step {
     assert s.drag is .None
     assert letter >= 32u8
+    if s.set_style(letter, shift_held) { return Step.Stay }
     match letter {
         97u8 => {
             s.select(s.look.area)

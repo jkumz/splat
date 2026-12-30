@@ -36,6 +36,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 - i3bar only shows icons of an older kind. The hotkey works without a tray, and `snixembed` can translate.
 - Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize`, `antialiasingPinZoom` and `saveLastRegion`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
 - The Move tool, Ctrl+M, moves the selection from anywhere. The last selection is kept in `splat/region` in the cache folder, for `--last-region`.
+- Text styles, before or while typing: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline, Ctrl+Shift+X strikeout, Ctrl+Shift+L, E and R for left, middle and right. macOS takes the family's own bold or slanted face where there is one. Otherwise, and always on Linux, `typeset/styles.blood` changes the letters.
 - In the text tool, Ctrl+V pastes.
 - The Pin button, or `--pin`, keeps a picture on the screen. Drag it, zoom with the wheel, turn it with R and L, set its opacity with 1 to 9 and 0, close it with Esc. Right click opens a menu that also copies and saves; the line around the picture then turns green, or red if it failed.
 

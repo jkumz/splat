@@ -18,7 +18,13 @@ const OUTLINES_MAX: u64 = core.TEXT_RECORD_MAX - core.TEXT_HEADER - TEXT_MAX
 const PICTURE_SHARES: [u64; 3] = [12u64, 20u64, 23u64]
 
 @derive(Copy)
-priv struct Open { priv font: Font, priv face: u32, priv used: bool }
+priv struct Open {
+    priv font: Font
+    priv face: u32
+    priv used: bool
+    /// What the font's letters lack of the wanted style.
+    priv missing: u8
+}
 
 /// One user-perceived character of the line being placed.
 @derive(Copy)
@@ -38,6 +44,9 @@ pub struct Typesetter {
     priv font_count: u64
     priv missing: [u32; 64]
     priv missing_next: u64
+    /// `core.STYLE_BOLD` and the like, for the whole text.
+    priv style: u8
+    priv rows: Vec<Row>
     priv cells: Vec<Cell>
     priv levels: Vec<u8>
     priv runs: Vec<ui.tokens.BidiRun>
@@ -59,7 +68,8 @@ pub struct Typesetter {
 }
 
 const NO_FONT: Font = Font {
-    blob: 0u64, face: 0u64, font: 0u64, above: 0i32, below: 0i32, gap: 0i32,
+    blob: 0u64, face: 0u64, font: 0u64, above: 0i32, below: 0i32, gap: 0i32, line_below: 0i32,
+    line_size: 0i32,
 }
 
 /// Takes all memory. Most of it is touched only when text is typed.
@@ -68,8 +78,9 @@ pub fn Typesetter.new(move family: str) -> Typesetter {
     assert TEXT_MAX < 65_536u64
     Typesetter {
         library: Library.new(), catalog: Catalog.new(move family),
-        fonts: [Open { font: NO_FONT, face: 0u32, used: false }; 8], font_count: 0u64,
-        missing: [0u32; 64], missing_next: 0u64,
+        fonts: [Open { font: NO_FONT, face: 0u32, used: false, missing: 0u8 }; 8],
+        font_count: 0u64, missing: [0u32; 64], missing_next: 0u64, style: 0u8,
+        rows: std.Vec.with_capacity<Row>(TEXT_MAX + 1u64),
         cells: std.Vec.with_capacity<Cell>(TEXT_MAX),
         levels: std.Vec.with_capacity<u8>(TEXT_MAX),
         runs: std.Vec.with_capacity<ui.tokens.BidiRun>(TEXT_MAX),
@@ -102,7 +113,7 @@ pub fn Typesetter.start(mut t: Typesetter)
     assert !t.is_ready()
     if std.os.target() is .MacOs {
         let font = t.library.open_first(t.catalog.wanted_family())?
-        let _ = t.keep_font(font, 0u32)
+        let _ = t.keep_font(font, 0u32, 0u8)
         return
     }
     if !t.library.is_open() {
@@ -162,14 +173,14 @@ priv fn Typesetter.free_place(mut t: Typesetter) -> Option<u64> needs { Hb, std.
 }
 
 /// Keeps an open font, or closes it when there is no room.
-priv fn Typesetter.keep_font(mut t: Typesetter, font: Font, face: u32) -> Option<u8>
-    needs { Hb, std.Unsafe } {
+priv fn Typesetter.keep_font(mut t: Typesetter, font: Font, face: u32, missing: u8)
+    -> Option<u8> needs { Hb, std.Unsafe } {
     assert font.font != 0u64
     let .Some(place) = t.free_place() else {
         t.library.close_font(font)
         return .None
     }
-    t.fonts[place] = Open { font: font, face: face, used: false }
+    t.fonts[place] = Open { font: font, face: face, used: false, missing: missing }
     assert place < t.font_count
     .Some(place.to_u8())
 }
@@ -180,7 +191,7 @@ priv fn Typesetter.open_face(mut t: Typesetter, face: u32) -> Option<u8> needs {
     let f = t.catalog.face(face.to_u64())
     let font = t.library.open_font(t.catalog.path_of(f), f.member)
     assert t.font_count <= FONTS_MAX
-    t.keep_font(font, face)
+    t.keep_font(font, face, t.style & FACE_BITS)
 }
 
 /// Characters that never need a picture: joiners, direction marks, variation selectors.
@@ -195,7 +206,7 @@ priv fn is_unseen(point: u32) -> bool {
 }
 
 /// Whether a font has everything a character needs, accents included.
-priv fn Typesetter.covers(t: Typesetter, font: Font, text: [u8]) -> bool needs { Hb, std.Unsafe } {
+fn Typesetter.covers(t: Typesetter, font: Font, text: [u8]) -> bool needs { Hb, std.Unsafe } {
     assert text.len > 0u64
     let at: u64 = 0u64
     while at < text.len {
@@ -245,7 +256,7 @@ priv fn Typesetter.coloured_font(mut t: Typesetter, text: [u8]) -> Option<u8>
         t.library.close_font(font)
         return .None
     }
-    let .Some(place) = t.keep_font(font, 0u32) else { return .None }
+    let .Some(place) = t.keep_font(font, 0u32, 0u8) else { return .None }
     t.fonts[place.to_u64()].used = true
     assert place > 0u8
     .Some(place)
@@ -267,8 +278,9 @@ priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std
     for i in 0u64..MISSING_MAX { if t.missing[i] == first { return 0u8 } }
     if std.os.target() is .MacOs {
         // macOS knows a font for everything, if only one that says "unknown".
-        if t.library.open_other(t.fonts[0u64].font, text) is .Some(font) {
-            let .Some(place) = t.keep_font(font, 0u32) else { return 0u8 }
+        if t.library.open_other(t.fonts[0u64].font, text) is .Some(other) {
+            let (font, missing) = t.dressed(other, text)
+            let .Some(place) = t.keep_font(font, 0u32, missing) else { return 0u8 }
             t.fonts[place.to_u64()].used = true
             return place
         }
@@ -291,10 +303,12 @@ priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std
 
 /// Places a whole text and builds its record. The text is valid UTF-8 without control
 /// characters other than the line feed.
-pub fn Typesetter.set(mut t: Typesetter, text: [u8]) needs { Hb, std.Unsafe } {
+pub fn Typesetter.set(mut t: Typesetter, text: [u8], style: u8) needs { Hb, std.Unsafe } {
     assert t.is_ready()
     assert text.len <= TEXT_MAX
+    t.restyle(style)
     for i in 0u64..FONTS_MAX { t.fonts[i].used = false }
+    t.rows.clear()
     t.glyphs.clear()
     t.outlines.clear()
     t.carets.clear()
@@ -314,6 +328,7 @@ pub fn Typesetter.set(mut t: Typesetter, text: [u8]) needs { Hb, std.Unsafe } {
         at = end + 1u64
     }
     t.tops.push(t.height)
+    t.align()
     t.build(text)
     assert t.tops.len() >= 2u64
     assert t.carets.len() == text.len + 1u64
@@ -344,6 +359,7 @@ priv fn Typesetter.set_line(mut t: Typesetter, text: [u8], start: u64, end: u64)
     let baseline = t.height + above
     t.height += above + below
     let x: i32 = 0i32
+    t.rows.push(Row { first: t.glyphs.len().to_u32(), width: 0i32 })
     for at in start..end + 1u64 { t.carets[at] = Caret { x: 0i32, line: line.to_u32() } }
     if start == end { return }
     ui.tokens.bidi_resolve_implicit_in_place(mut t.levels, base_rtl)
@@ -363,6 +379,8 @@ priv fn Typesetter.set_line(mut t: Typesetter, text: [u8], start: u64, end: u64)
         }
     }
     t.width = std.num.max(t.width, x)
+    t.add_bars(x, baseline)
+    t.rows[t.rows.len() - 1u64].width = x
     assert x >= 0i32
 }
 
@@ -438,6 +456,7 @@ priv fn Typesetter.set_part(
     let last = if to < t.cells.len() { t.cells[to].at.to_u64() } else { end - start }
     let c = t.cells[from]
     let font = t.fonts[c.font.to_u64()].font
+    let leans = t.fonts[c.font.to_u64()].missing & core.STYLE_ITALIC != 0u8
     let count = t.library.shape(font, text[start..end], first, last, c.script, backwards)
     // Without glyphs all characters stand in one place.
     if count == 0u64 { t.set_carets(start, first, last, (x, x), backwards) }
@@ -452,7 +471,9 @@ priv fn Typesetter.set_part(
         while i < count {
             let g = t.library.glyph(i)
             if g.cluster.to_u64() != cluster { break }
-            t.place(c.font, g, pen + g.x, baseline - g.y)
+            // An accent that stands higher leans with its letter.
+            let lean = if leans { g.y / 4i32 } else { 0i32 }
+            t.place(c.font, g, pen + g.x + lean, baseline - g.y)
             // A font may step back, but never out of the line.
             pen = std.num.max(pen + g.advance, left)
             i += 1u64
@@ -583,41 +604,7 @@ priv fn Typesetter.add_outline(mut t: Typesetter, font: u8, id: u32) -> Option<u
         return .None
     }
     if words == 0u64 { return t.add_picture(font, id) }
-    let start = t.outlines.len()
-    // Four bytes for each word is more than enough.
-    if start + 9u64 + words * 4u64 > OUTLINES_MAX {
-        t.cut = true
-        return .None
-    }
-    for _ in 0u64..8u64 { t.outlines.push(0u8) }
-    let low: [u32; 2] = [0xFFFFu32; 2]
-    let high: [u32; 2] = [0u32; 2]
-    let at: u64 = 1u64
-    while at <= words {
-        let command = t.library.words[at]
-        assert command >= 1u32 && command <= 4u32
-        t.outlines.push(command.to_u8())
-        let points = std.num.max(command, 2u32).to_u64() - 1u64
-        for k in 1u64..points + 1u64 {
-            let word = t.library.words[at + k]
-            let both: [u32; 2] = [word & 0xFFFFu32, word >> 16u32]
-            for axis in 0u64..2u64 {
-                low[axis] = std.num.min(low[axis], both[axis])
-                high[axis] = std.num.max(high[axis], both[axis])
-                t.outlines.push((both[axis] & 255u32).to_u8())
-                t.outlines.push((both[axis] >> 8u32).to_u8())
-            }
-        }
-        at += points + 1u64
-    }
-    t.outlines.push(0u8)
-    let sides: [u32; 4] = [low[0u64], low[1u64], high[0u64], high[1u64]]
-    for i in 0u64..4u64 {
-        t.outlines[start + i * 2u64] = (sides[i] & 255u32).to_u8()
-        t.outlines[start + i * 2u64 + 1u64] = (sides[i] >> 8u32).to_u8()
-    }
-    assert t.outlines.len() <= OUTLINES_MAX
-    .Some(start.to_u32())
+    t.keep_outline(words, t.fonts[font.to_u64()].missing)
 }
 
 /// Writes the record: header, text, glyphs, outlines.

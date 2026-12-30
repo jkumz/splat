@@ -17,6 +17,7 @@ hb_x *hb_blob_create_from_file(const char *), *hb_face_create(hb_x *, unsigned);
 hb_x *hb_font_create(hb_x *), *hb_buffer_create(void), *hb_draw_funcs_create(void);
 void hb_font_set_scale(hb_x *, int, int), hb_buffer_destroy(hb_x *);
 int hb_font_get_nominal_glyph(hb_x *, uint32_t, uint32_t *), hb_font_get_h_extents(hb_x *, int32_t *);
+void hb_ot_metrics_get_position_with_fallback(hb_x *, uint32_t, int32_t *);
 void hb_buffer_add_utf16(hb_x *, const uint16_t *, int, unsigned, int);
 void hb_buffer_set_direction(hb_x *, int), hb_buffer_set_cluster_level(hb_x *, int);
 void hb_buffer_set_script(hb_x *, uint32_t), hb_shape(hb_x *, hb_x *, void *, unsigned);
@@ -37,6 +38,7 @@ typedef struct object {
     struct object *a[2];
     hb_x *font;
     int colour;
+    uint32_t traits;
     double size;
     uint8_t *pixels;
     uint32_t glyph;
@@ -151,6 +153,23 @@ static double extent(object *o, int i) {
 double CTFontGetAscent(object *o) { return extent(o, 0); }
 double CTFontGetDescent(object *o) { return extent(o, 1); }
 double CTFontGetLeading(object *o) { return extent(o, 2); }
+static double metric(object *o, uint32_t tag) {
+    int32_t value = 0;
+    hb_ot_metrics_get_position_with_fallback(is(o, FONT)->font, tag, &value);
+    return value * o->size / 2048;
+}
+double CTFontGetUnderlinePosition(object *o) { return metric(o, 0x756E646F); }
+double CTFontGetUnderlineThickness(object *o) { return metric(o, 0x756E6473); }
+/* FAKE_ITALIC, FAKE_BOLD and FAKE_BOTH: files of the other faces. Without one there is no such face. */
+object *CTFontCreateCopyWithSymbolicTraits(object *o, double size, void *matrix, uint32_t value, uint32_t mask) {
+    const char *names[] = {"", "FAKE_ITALIC", "FAKE_BOLD", "FAKE_BOTH"};
+    is(o, FONT);
+    if (value != mask || mask < 1 || mask > 3 || size != 0 || matrix) abort();
+    if (o->colour || !getenv(names[mask])) return NULL;
+    object *f = font_of(getenv(names[mask]), o->size);
+    f->traits = mask;
+    return f;
+}
 uint8_t CTFontGetGlyphsForCharacters(object *o, const uint16_t *units, uint16_t *to, long count) {
     uint32_t point = units[0], glyph = 0;
     if (count == 2) point = 0x10000 + ((units[0] - 0xD800u) << 10) + (units[1] - 0xDC00u);
@@ -277,11 +296,12 @@ void CTRunGetPositions(object *o, long from, long count, double *to) {
 /* Emoji: like Apple's, a quarter larger in small sizes, a little to the right of the pen and below
  * the line. The picture is a disc whose colours tell the glyph and run from side to side. */
 const char *kCGColorSpaceSRGB = "srgb";
-uint32_t CTFontGetSymbolicTraits(object *o) { return is(o, FONT)->colour ? 1u << 13 : 1; }
+uint32_t CTFontGetSymbolicTraits(object *o) { return is(o, FONT)->colour ? 1u << 13 : o->traits; }
 object *CTFontCreateCopyWithAttributes(object *o, double size, void *matrix, void *looks) {
     object *f = make(FONT);
     f->font = is(o, FONT)->font;
     f->colour = o->colour;
+    f->traits = o->traits;
     f->size = size;
     return f;
 }

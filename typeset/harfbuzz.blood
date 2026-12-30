@@ -16,7 +16,10 @@ const LEFT_TO_RIGHT: i32 = 4i32
 const RIGHT_TO_LEFT: i32 = 5i32
 
 /// The functions used, in the order of `Library.at`.
-const SYMBOLS: u64 = 25u64
+const SYMBOLS: u64 = 26u64
+/// The tags of a font's underline: its place and its thickness.
+const UNDERLINE_PLACE: u32 = 0x756E_646Fu32
+const UNDERLINE_SIZE: u32 = 0x756E_6473u32
 
 pub extern service Dl {
     fn open(@ptr name: [u8], flags: i32) -> u64 = "dlopen"
@@ -32,6 +35,7 @@ pub extern service Hb {
     @indirect fn set_scale(f: u64, font: u64, x: i32, y: i32)
     @indirect fn glyph(f: u64, font: u64, point: u32, @ptr mut to: [u32]) -> i32
     @indirect fn extents(f: u64, font: u64, @ptr mut to: [i32]) -> i32
+    @indirect fn metric(f: u64, font: u64, tag: u32, @ptr mut to: [i32])
     @indirect fn create(f: u64) -> u64
     @indirect fn add(f: u64, b: u64, @ptr text: [u8], size: i32, from: u32, count: i32)
     @indirect fn set_direction(f: u64, b: u64, direction: i32)
@@ -94,6 +98,9 @@ pub extern service Hb {
     @indirect fn ct_boxes(
         f: u64, font: u64, way: u32, @ptr glyphs: [u16], @ptr mut to: [f64], count: i64,
     )
+    @indirect fn ct_styled(
+        f: u64, font: u64, size: f64, matrix: u64, value: u32, mask: u32,
+    ) -> u64
     @indirect fn ct_sized(f: u64, font: u64, size: f64, matrix: u64, looks: u64) -> u64
     @indirect fn ct_canvas(
         f: u64, @ptr mut to: [u8], width: u64, height: u64, bits: u64, stride: u64, space: u64,
@@ -187,7 +194,7 @@ pub fn on_cubic(
 
 pub struct Library {
     /// Addresses of the functions, 0 before `open`.
-    priv at: [u64; 25]
+    priv at: [u64; 26]
     priv buffer: u64
     priv unicode: u64
     priv pen: u64
@@ -205,6 +212,9 @@ pub struct Font {
     pub above: i32
     pub below: i32
     pub gap: i32
+    /// Where a line under the text begins, below the baseline, and how thick it is.
+    pub line_below: i32
+    pub line_size: i32
 }
 
 @derive(Copy)
@@ -218,10 +228,10 @@ pub struct Glyph {
 }
 
 pub fn Library.new() -> Library {
-    assert SYMBOLS == 25u64
+    assert SYMBOLS == 26u64
     assert WORDS_MAX < 1u64 << 32u64
     Library {
-        at: [0u64; 25], buffer: 0u64, unicode: 0u64, pen: 0u64,
+        at: [0u64; 26], buffer: 0u64, unicode: 0u64, pen: 0u64,
         apple: Apple.new(),
         words: std.Vec.filled<u32>(WORDS_MAX, 0u32),
     }
@@ -256,6 +266,7 @@ pub fn Library.open(mut l: Library, name: [u8]) needs { Dl, Hb } fails { Error }
         Dl.sym(lib, c"hb_draw_funcs_set_cubic_to_func"),
         // Before version 7 this one has another name and another meaning.
         Dl.sym(lib, c"hb_font_draw_glyph"),
+        Dl.sym(lib, c"hb_ot_metrics_get_position_with_fallback"),
     ]
     for i in 0u64..SYMBOLS { if l.at[i] == 0u64 { fail Error.NoLibrary } }
     let line = Dl.sym(lib, c"hb_draw_funcs_set_line_to_func")
@@ -287,10 +298,23 @@ pub fn Library.open_font(l: Library, path: [u8], member: u16) -> Font needs { Hb
     // Below the baseline is negative there.
     let below = std.num.max(std.num.min(-std.num.max(sizes[1u64], -most), most), 0i32)
     let empty = above + below == 0i32
+    let place: [i32; 1] = [0i32]
+    let thick: [i32; 1] = [0i32]
+    Hb.metric(l.at[25u64], font, UNDERLINE_PLACE, mut place)
+    Hb.metric(l.at[25u64], font, UNDERLINE_SIZE, mut thick)
     Font {
         blob: blob, face: face, font: font, above: if empty { EM } else { above },
         below: below, gap: std.num.max(std.num.min(sizes[2u64], most), 0i32),
+        line_below: bar_place(place[0u64], below), line_size: thick[0u64],
     }
+}
+
+/// How far a line under the text starts below the baseline, from what the font says.
+pub fn bar_place(place: i32, below: i32) -> i32 {
+    assert below >= 0i32
+    // Below the baseline is negative there.
+    let down = -std.num.max(place, -8i32 * EM)
+    std.num.max(std.num.min(down, std.num.max(below, EM / 8i32)), 0i32)
 }
 
 /// macOS only: the font to start with.
@@ -300,6 +324,27 @@ pub fn Library.open_first(mut l: Library, family: str) -> Font needs { Dl, Hb }
     if !l.apple.is_open() { l.apple.open()? }
     assert l.is_open()
     l.apple.first_font(family)?
+}
+
+/// macOS only: the same font once more.
+pub fn Library.open_again(l: Library, family: str) -> Font needs { Hb } fails { Error } {
+    assert std.os.target() is .MacOs
+    assert l.is_open()
+    l.apple.first_font(family)?
+}
+
+/// macOS only: the bold, the slanted or the bold and slanted face of a font.
+pub fn Library.styled(l: Library, f: Font, style: u8) -> Option<Font> needs { Hb } {
+    assert std.os.target() is .MacOs
+    assert style != 0u8
+    l.apple.styled(f.font, style)
+}
+
+/// macOS only: whether a font is bold or slanted.
+pub fn Library.style_of(l: Library, f: Font) -> u8 needs { Hb } {
+    assert std.os.target() is .MacOs
+    assert f.font != 0u64
+    l.apple.style_of(f.font)
 }
 
 /// macOS only: a font for a character that `f` lacks.
