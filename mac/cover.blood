@@ -39,6 +39,7 @@ pub shareable extern service Layers {
     @objc("setMinificationFilter:") fn set_reducing(layer: Object, name: Object)
     @objc("setEdgeAntialiasingMask:") fn set_soft_edges(layer: Object, edges: u32)
     @objc("makeKeyWindow") fn take_keys(window: Object)
+    @objc("isKeyWindow") fn has_keys(window: Object) -> bool
     @objc("setAcceptsMouseMovedEvents:") fn want_moves(window: Object, yes: bool)
     @indirect fn colour(f: u64, grey: f64, alpha: f64) -> Option<Object>
     @indirect fn paint(f: u64, red: f64, green: f64, blue: f64, alpha: f64) -> Option<Object>
@@ -293,6 +294,12 @@ pub fn Cover.take_keys(c: Cover) needs { Layers } {
     assert c.window.raw != 0u64
     assert c.root.raw != c.window.raw
     Layers.take_keys(c.window)
+}
+
+pub fn Cover.has_keys(c: Cover) -> bool needs { Layers } {
+    assert c.window.raw != 0u64
+    assert c.root.raw != c.window.raw
+    Layers.has_keys(c.window)
 }
 
 /// The window goes, and with it everything that it shows.

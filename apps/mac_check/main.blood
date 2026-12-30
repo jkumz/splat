@@ -9,7 +9,7 @@ namespace mac_check
 const USAGE: str = """
     mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | hotkey-app | app | tray | panel
         | permission | picture | picture-old | cover | cover-old | hold | colours | starts | take
-        | windows | blocks
+        | windows | blocks | thief
     STEP=n in front of the command sets how long each step stays (default 5).
     """
 const NAMES_MAX: u64 = 16u64
@@ -224,7 +224,7 @@ priv fn starts(run: Run) needs {
 
 priv fn choose(run: Run, rest: [str]) needs {
     mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs, mac.Start, Asks,
-    std.sys.Stdio, std.sys.Clock,
+    mac.Stage, std.sys.Stdio, std.sys.Clock,
 } fails { mac.Error } {
     assert run.mode.len() > 0u64
     assert rest.len() <= NAMES_MAX
@@ -251,6 +251,7 @@ priv fn choose(run: Run, rest: [str]) needs {
             std.sys.Stdio.eprintln("blocks: 100 were let go")
         }
         "starts" => starts(run)?,
+        "thief" => thief(run)?,
         // A line for each capture, so that the script can count them.
         "take" => mac.become_shell("./splat screen -r > /dev/null && echo taken >> taken.txt"),
         _ => std.sys.Stdio.eprintln(USAGE),
@@ -277,7 +278,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     provide { std.Unsafe } {
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs,
-            mac.Start, Asks,
+            mac.Start, mac.Stage, Asks,
         } {
             choose(run, args[1u64..args.len()]) catch {
                 e => std.sys.Stdio.eprintln("mac_check ${run.mode}: ${word_of(e)}")

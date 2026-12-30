@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu practice pin_practice files panels panel settings unsaved crashes.
+# menu practice pin_practice files panels panel settings unsaved crashes keys escape.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -197,6 +197,52 @@ panel() {
     if [ -s "$work/panel.bmp" ] && [ -n "$want" ] &&
         [ "$(colour_at "$work/panel.bmp" 250 350)" = "$want" ]; then echo "PASS the picked colour was drawn"
     else echo "FAIL picked $want, drawn $(colour_at "$work/panel.bmp" 250 350)"; fi
+}
+
+# Another program has the keyboard when the selector opens, as after installing, or takes it later.
+# Tried on macOS 26.7 with SLPSGetKeyFocusProcess: a window and the window server agree on who has the
+# keyboard, but for milliseconds. A window that has it back so fast may never notice that it lost it.
+keys() {
+    echo "== Another window wants the keyboard, about 25 seconds. The screen goes dark 3 times. Hands off."
+    steal keys-lost 0 2
+    if ! thief_had_it; then echo "FAIL the check: the other window never got the keyboard"
+    elif grep -q 'at the end: no' "$work/said"; then echo "PASS the check sees a selector that does not take the keyboard back"
+    else echo "FAIL the check: the keyboard came back without being taken: $(taken)"; fi
+    steal keys 0 2; judge_keys "a window that comes later"
+    steal keys 2 0; judge_keys "a window that was there first, as after installing"
+}
+# steal PRACTICE A B: the other window comes, A seconds later the selector; or that one first and B.
+steal() {
+    : > "$work/thief"
+    { sleep "$3"; STEP=30 exec ./mac_check thief; } 2> "$work/thief" & pid=$!
+    sleep "$2"
+    if [ "$1" = by-hand ]; then SPLAT_STATS=1 within 20 ./splat gui > /dev/null 2> "$work/said"
+    else SPLAT_STATS=1 SPLAT_PRACTICE=$1 within 20 ./splat gui > /dev/null 2> "$work/said"; fi
+    status=$?
+    # What the other window gets now, it gets because the selector is gone.
+    kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; pid=""
+}
+taken() { sed -n 's/^keyboard taken back: \([0-9]*\)x$/\1/p' "$work/said"; }
+thief_had_it() { grep -q '^thief: got' "$work/thief" || [ "$(taken)" -gt 0 ] 2> /dev/null; }
+judge_keys() {
+    if ! thief_had_it; then echo "FAIL the check: with $1, the other window never got the keyboard"
+    elif grep -q 'at the end: yes' "$work/said"; then echo "PASS the selector has the keyboard despite $1"
+    else echo "FAIL $1 kept the keyboard: $(tr '\n' ';' < "$work/said")"; fi
+}
+
+# The same with a real key: only a person's Escape shows that keys arrive.
+escape() {
+    echo "== Escape, twice. Each time the screen goes dark. Wait 4 seconds, then press Escape once."
+    echo "   If nothing happens, wait: it ends by itself after 20 seconds."
+    wait_for "Ready"
+    steal by-hand 2 0; judge_escape "a window that was there first, as after installing"
+    sleep 1
+    steal by-hand 0 2; judge_escape "a window that came later"
+}
+judge_escape() {
+    if [ "$status" != 2 ]; then echo "FAIL Escape did not close the selector, with $1: status $status, $(tr '\n' ';' < "$work/said")"
+    elif ! thief_had_it; then echo "FAIL the check: Escape came before the other window. Wait longer next time"
+    else echo "PASS Escape closed the selector despite $1"; fi
 }
 
 # The colour of one pixel of a BMP from sips, as #rrggbb.

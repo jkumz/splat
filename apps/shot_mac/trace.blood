@@ -25,11 +25,14 @@ pub struct Trace {
     priv slow: [u64; 6]
     /// When the oldest key was pressed that is not on the screen yet, or 0.
     priv key_ns: u64
+    /// How often another window had the keyboard and we took it back.
+    priv lost: u64
 }
 
 pub fn Trace.new() -> Trace {
     Trace {
         most_ns: [0u64; 6], sum_ns: [0u64; 6], count: [0u64; 6], slow: [0u64; 6], key_ns: 0u64,
+        lost: 0u64,
     }
 }
 
@@ -65,12 +68,19 @@ pub fn Trace.shown(mut t: Trace, now_ns: u64) {
     assert t.count[5u64] <= t.count[0u64]
 }
 
+pub fn Trace.lost_keys(mut t: Trace) {
+    t.lost += 1u64
+    assert t.lost > 0u64
+    assert t.slow[0u64] <= t.count[0u64]
+}
+
 pub fn Trace.say(t: Trace) needs { std.sys.Stdio } {
     let names: [str; 6] = [
         "key waited for us", "reading the key", "handling input", "drawing work",
         "showing", "key to screen",
     ]
     assert t.key_ns == 0u64 || t.count[0u64] > 0u64
+    std.sys.Stdio.eprintln("keyboard taken back: ${t.lost}x")
     for i in 0u64..PHASES {
         assert t.slow[i] <= t.count[i]
         if t.count[i] == 0u64 { continue }

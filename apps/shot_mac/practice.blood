@@ -8,6 +8,8 @@ const OPTION: u64 = 0x8_0000u64
 const STEP_BREAK_MS: u64 = 300u64
 const PALETTE_MS: u64 = 4_000u64
 const COPIES: u64 = 600u64
+/// How long the selector stays open while another program takes the keyboard.
+const KEYS_MS: u64 = 6_000u64
 
 /// A key with what macOS says that it types.
 @derive(Copy)
@@ -37,7 +39,8 @@ fn Practice.new() -> Practice needs { std.sys.Env } {
 
 /// Does the next step, if it is time for one.
 fn Front.practise(mut f: Front, mut p: Practice)
-    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Inputs, mac.Stage,
+    needs { core.Original, mac.System, mac.Layers, mac.Shots, mac.Kit, mac.Panes, mac.Inputs,
+    mac.Stage,
         store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio,
         std.os.Libc }
@@ -46,6 +49,14 @@ fn Front.practise(mut f: Front, mut p: Practice)
     if p.step > TAPS.len + 3u64 || now < p.after_ms { return }
     p.after_ms = now + STEP_BREAK_MS
     assert TAPS.len == 7u64
+    if is_practice_of("keys") || is_practice_of("keys-lost") {
+        if now < KEYS_MS { return }
+        let word = if f.wall.has_keys() { "yes" } else { "no" }
+        std.sys.Stdio.eprintln("the selector has the keyboard at the end: ${word}")
+        f.app.press_key(f.wall, 53u16, 0u64, c"", c"")?
+        p.step = 100u64
+        return
+    }
     if is_practice_of("panel") {
         f.practise_panel(p.step)?
         p.step = if p.step == 5u64 { 100u64 } else { p.step + 1u64 }

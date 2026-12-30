@@ -74,6 +74,12 @@ pub fn App.tend_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stag
     if open { Stage.palette(a.app, 0u64) }
 }
 
+/// Whether the palette was asked for. It may have the keys then, to search in it.
+pub fn Seat.is_taken(seat: Seat) -> bool {
+    assert SETTLE_MS < PATIENCE_MS
+    seat.owner is .Some(_) || seat.wish != Wish.None
+}
+
 /// Steps in front, and remembers who was there before.
 fn App.take_seat(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage } fails { Error } {
     assert a.app.raw != 0u64

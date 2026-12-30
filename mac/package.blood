@@ -33,6 +33,7 @@ Package {
             "addSublayer:", "arrowCursor", "backingScaleFactor", "begin", "characterAtIndex:",
             "characters", "charactersIgnoringModifiers", "commit", "crosshairCursor",
             "hasPreciseScrollingDeltas", "keyCode", "length", "locationInWindow", "makeKeyWindow",
+            "isKeyWindow",
             "modifierFlags", "openHandCursor", "resizeLeftRightCursor", "resizeUpDownCursor",
             "screens", "scrollingDeltaY", "set", "setAcceptsMouseMovedEvents:",
             "setDisableActions:", "setEdgeAntialiasingMask:", "setFrame:", "setHidden:",

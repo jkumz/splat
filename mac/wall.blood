@@ -64,6 +64,26 @@ pub fn Wall.appear(w: Wall) needs { Kit, Layers } {
     w.covers[on].take_keys()
 }
 
+pub fn Wall.has_keys(w: Wall) -> bool needs { Layers } {
+    let on = w.chosen ?? 0u64
+    assert on < w.covers.len()
+    assert w.covers.len() <= DISPLAYS_MAX
+    w.covers[on].has_keys()
+}
+
+/// Takes the keyboard again if another program's window got it. Says if that was so.
+///
+/// Such a window lies under ours, so nobody sees where the keys go: macOS's question whether we may
+/// see the screen comes with the first capture, and a program that just starts steps in front.
+pub fn Wall.hold_keys(w: Wall) -> bool needs { Layers } {
+    if w.has_keys() { return false }
+    let on = w.chosen ?? 0u64
+    assert on < w.covers.len()
+    w.covers[on].take_keys()
+    assert w.covers.len() <= DISPLAYS_MAX
+    true
+}
+
 pub fn Wall.close(w: Wall) needs { Kit, Layers } {
     assert w.covers.len() > 0u64
     assert w.covers.len() <= DISPLAYS_MAX

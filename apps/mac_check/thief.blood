@@ -1,0 +1,36 @@
+/// Another program's window that steps in front, as a system question or an installer does.
+///
+/// It says itself when it has the keyboard and when it loses it. So a check can tell a window that
+/// never got the keys from a selector that never took them back.
+namespace mac_check
+
+const TITLED: u64 = 1u64
+const BUFFERED: u64 = 2u64
+/// A selector takes the keys back within milliseconds.
+const LOOK_SECONDS: f64 = 0.01
+
+priv fn thief(run: Run) needs {
+    mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Stage, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    assert run.seconds > 0u32
+    assert run.seconds <= 60u32
+    let app = mac.App.start()?
+    let area = mac.Rect { x: 340.0, y: 40.0, width: 260.0, height: 60.0 }
+    let window = mac.Kit.init_panel(
+        mac.Kit.alloc(mac.class(c"NSWindow")?), move area, TITLED, BUFFERED, false,
+    )
+    mac.Stage.step_up(mac.Kit.shared(mac.class(c"NSApplication")?), true)
+    mac.Kit.show(window)
+    mac.Layers.take_keys(window)
+    let from = std.perf.now_ns()
+    let had = false
+    for _ in 0u64..run.seconds.to_u64() * 100u64 {
+        app.run_for(LOOK_SECONDS)?
+        let has = mac.Layers.has_keys(window)
+        if has != had {
+            std.sys.Stdio.eprintln(if has { "thief: got the keyboard" } else { "thief: lost it" })
+        }
+        had = has
+        if (std.perf.now_ns() - from) / 1_000_000_000u64 >= run.seconds.to_u64() { return }
+    }
+}

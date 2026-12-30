@@ -3,7 +3,8 @@ namespace shot_mac
 
 /// If the program hangs, the window must not lock the user out.
 const ALIVE_SECONDS: u32 = 20u32
-const WAIT_MS: u64 = 1_000u64
+/// Also how long the keyboard can be gone before we take it back.
+const WAIT_MS: u64 = 100u64
 const BATCH_MAX: u64 = 256u64
 const SCROLL_MAX: i64 = 5i64
 
@@ -112,6 +113,8 @@ pub fn Front.run(mut f: Front) -> select.Verdict
     let verdict = f.inner.first_verdict()
     let is_seen = false
     let practice = Practice.new()
+    // The check has to see the fault, too.
+    let holds = !is_practice_of("keys-lost")
     while verdict == select.Verdict.Open {
         let _ = mac.System.alarm(ALIVE_SECONDS)
         let done = f.show()?
@@ -121,6 +124,9 @@ pub fn Front.run(mut f: Front) -> select.Verdict
             is_seen = true
         }
         if is_seen { f.practise(mut practice)? }
+        if is_seen && holds && !f.scribe.seat.is_taken() && f.wall.hold_keys() {
+            f.trace.lost_keys()
+        }
         f.set_shape()?
         verdict = f.listen(if done { f.inner.wait_ms(WAIT_MS) } else { 0u64 })?
         if verdict == select.Verdict.Open && f.inner.is_forgotten(f.now_ms()) {
@@ -243,10 +249,10 @@ priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
 /// Handles what the user did. Movement is skipped when newer movement waits, except while a
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
-    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes,
-        mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, store.Disk, std.os.FdAtSys,
-        typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
-    fails { mac.Error, store.Error } {
+    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes, mac.Layout,
+        mac.Inputs, mac.Stage, mac.Pasteboard, store.Disk, std.os.FdAtSys, typeset.Dl,
+        typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc, mac.Layers } fails { mac.Error,
+        store.Error } {
     let wait = wait_ms
     let moved: Option<mac.Event> = .None
     for _ in 0u64..BATCH_MAX {
@@ -264,7 +270,10 @@ priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
         if event is .Key { pressed_ns, took_ns, .. } { f.trace.key(pressed_ns, took_ns, from) }
         f.take_written()
         // A click ends composing, wherever it goes.
-        if event is .Press { .. } { f.scribe.settle() }
+        if event is .Press { .. } {
+            f.scribe.settle()
+            let _ = f.wall.hold_keys()
+        }
         let verdict = f.handle(event)?
         f.paste()?
         f.follow_text()?
