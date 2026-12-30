@@ -76,9 +76,14 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     keys = [("General", "filenamePattern"), ("General", "jpegQuality"), ("Shortcuts", "TAKE_SCREENSHOT")]
     olds = ["", "; mine", "[General]\n;jpegQuality=1\n", "[Shortcuts]\nTAKE_SCREENSHOT=F1 ; old\n\n[General]\nfoo=1, 2",
             "\ufeff[General]\r\njpegQuality=3\r\njpegQuality=4\r\n[Other]\r\njpegQuality=5\r\n",
+            "\ufeff[Shortcuts]\nTAKE_SCREENSHOT=F1\n", "\ufeffjpegQuality=2\n",
             "jpegQuality=8\n[Shortcuts]\nx=\"a\\\\\"\n", text]
+    looks = []
     def everything():
-        s = QSettings(str(file), QSettings.IniFormat)
+        # Qt remembers a file whose size and time are the same, so each look gets a name of its own.
+        looks.append(pathlib.Path(base, f"look{len(looks)}"))
+        looks[-1].write_bytes(file.read_bytes())
+        s = QSettings(str(looks[-1]), QSettings.IniFormat)
         s.setIniCodec("UTF-8")
         return {key: s.value(key) for key in s.allKeys()}
     for n in range(200):
