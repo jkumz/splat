@@ -174,13 +174,13 @@ def recolour():
         return False
     o = objects[i]
     p = on_it(o)
-    n = rng.randrange(9)
+    n = rng.randrange(9)          # The tenth, first on the wheel, opens the panel.
     if COLOURS[n] != o["colour"]:
         snapshot()
     click(p, 3)
     cx = max(min(p[0], W - 80), 80)
     cy = max(min(p[1], H - 80), 80)
-    turn = n * 2 * math.pi / 9
+    turn = (n + 1) * 2 * math.pi / 10
     click((round(cx - 60 * math.sin(turn)), round(cy - 60 * math.cos(turn))))
     colour = o["colour"] = COLOURS[n]
     return True
