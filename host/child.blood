@@ -9,6 +9,8 @@ pub shareable extern service Spawn {
     fn posix_spawnp(@ptr mut pid: [i32], name: u64, @ptr actions: [u64],
         @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
         = "posix_spawnp";
+    fn execve(path: std.ffi.CStr, @ptr words: [u64], @ptr environment: [u64]) -> i32
+        = "execve";
     fn attributes_init(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_init";
     fn attributes_flags(@ptr mut a: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags";
     fn attributes_mask(@ptr mut a: [u64], @ptr set: [u64]) -> i32
@@ -34,6 +36,7 @@ const SET_WORDS: u64 = 16u64
 const FLAGS: i16 = 0x8Ci16
 const WORDS_MAX: u64 = 8u64
 const TEXT_MAX: u64 = 8_192u64
+const TEXT_LEAST: u64 = 64u64
 
 /// The words and the environment of a program, laid out for the kernel once.
 pub struct Program {
@@ -69,24 +72,41 @@ pub fn Program.new_other(name: str, words: [str], move environment: Vec<u8>) -> 
     let size = name.len() + 1u64
     for one in words { size += one.len() + 1u64 }
     assert size <= TEXT_MAX
+    // The next start may have other words of ours.
+    size = std.num.max(size, TEXT_LEAST)
     let p = Program {
         text: std.Vec.filled<u8>(size, 0u8), words: std.Vec.filled<u64>(WORDS_MAX + 2u64, 0u64),
         environment: move environment, variables: [],
         attributes: std.Vec.filled<u64>(ATTRIBUTE_WORDS, 0u64),
         actions: std.Vec.filled<u64>(ACTION_WORDS, 0u64),
     }
+    p.say(name, words)
+    p.lay_out_environment()
+    p.prepare()
+    p
+}
+
+/// Gives the program other words for the next start.
+pub fn Program.say(mut p: Program, name: str, words: [str]) needs { host.Sys } {
+    assert words.len < WORDS_MAX
     let base = start_of(mut p.text)
     let at: u64 = 0u64
     for i in 0u64..words.len + 1u64 {
         let word = if i == 0u64 { name } else { words[i - 1u64] }
-        assert at + word.len() < size
+        assert at + word.len() < p.text.len()
         p.words[i] = base + at
         for k in 0u64..word.len() { p.text[at + k] = word.byte(k) }
+        p.text[at + word.len()] = 0u8
         at += word.len() + 1u64
     }
-    p.lay_out_environment()
-    p.prepare()
-    p
+    p.words[words.len + 1u64] = 0u64
+}
+
+/// Turns this process into the program. Only comes back if that fails.
+pub fn Program.become(mut p: Program) needs { host.Spawn } {
+    assert p.words[0u64] != 0u64
+    let _ = host.Spawn.execve(c"/proc/self/exe", p.words.view_of(), p.variables.view_of())
+    assert p.text.len() > 0u64 && p.environment.len() > 0u64
 }
 
 priv fn Program.lay_out_environment(mut p: Program) needs { host.Sys } {

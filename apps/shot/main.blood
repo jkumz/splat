@@ -547,8 +547,11 @@ pub fn main() -> u8
         let _ = stop("refusing to write a PNG to a terminal, redirect it or use -p")
         return EXIT_USAGE
     }
-    provide { std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn } {
+    provide {
+        std.os.FdAtSys, x11.Kernel, typeset.Dl, std.Unsafe, host.Sys, host.Spawn, files.Folders,
+    } {
         if o.hold { return hold() }
+        if o.settings { return show_settings(o.tell) }
         use_settings(mut o)
         if o.pins { return show_pins(o.smooth) }
         if o.pack { return pack(o) }

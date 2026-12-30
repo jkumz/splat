@@ -163,7 +163,7 @@ ITEM, MENU = ("/StatusNotifierItem", "org.kde.StatusNotifierItem"), ("/MenuBar",
                                                                     "com.canonical.dbusmenu")
 PROPS = "org.freedesktop.DBus.Properties"
 V = GLib.Variant
-LABELS = ["Take screenshot", "Copy full screen", "Save full screen", None, "Quit"]
+LABELS = ["Take screenshot", "Copy full screen", "Save full screen", None, "Settings", "Quit"]
 
 def begin():
     bus = Daemon()
@@ -218,15 +218,15 @@ def test_menu():
     assert kde == gnome == xfce
     revision, (root, props, children) = kde
     assert revision == 1 and root == 0 and props == {"children-display": "submenu"}
-    assert [e[0] for e in children] == [1, 2, 3, 4, 5] and not any(e[2] for e in children)
+    assert [e[0] for e in children] == [1, 2, 3, 4, 5, 6] and not any(e[2] for e in children)
     assert [e[1].get("label") for e in children] == LABELS
     assert children[3][1] == {"type": "separator"}
     one = r.call(*MENU, "GetLayout", V("(iias)", (2, -1, [])))
     assert one == (1, (2, {"label": "Copy full screen"}, [])), one
-    group, = r.call(*MENU, "GetGroupProperties", V("(aias)", ([0, 5, 1, 99, -1], [])))
-    assert group == [(0, props), (5, {"label": "Quit"}), (1, {"label": LABELS[0]})], group
+    group, = r.call(*MENU, "GetGroupProperties", V("(aias)", ([0, 6, 1, 99, -1], [])))
+    assert group == [(0, props), (6, {"label": "Quit"}), (1, {"label": LABELS[0]})], group
     group, = r.call(*MENU, "GetGroupProperties", V("(aias)", ([], names)))
-    assert [g[0] for g in group] == [0, 1, 2, 3, 4, 5]
+    assert [g[0] for g in group] == [0, 1, 2, 3, 4, 5, 6]
     assert r.call(*MENU, "AboutToShow", V("(i)", (0,))) == (False,)
     many = V("(iias)", (0, -1, ["x" * 200] * 60))
     assert r.call(*MENU, "GetLayout", many) == kde
@@ -262,7 +262,7 @@ def test_menu():
                                "GetNameOwner", V("(s)", ("org.flameshot.Flameshot",)), None, NONE,
                                1000).unpack()
     assert owner == (r.name,)
-    r.call(*MENU, "Event", V("(isvu)", (5, "clicked", V("s", ""), 0)))
+    r.call(*MENU, "Event", V("(isvu)", (6, "clicked", V("s", ""), 0)))
     until(lambda: r.p.poll() is not None)
     assert r.p.returncode == 0
     bus.end()

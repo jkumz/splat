@@ -34,6 +34,12 @@ pub struct Portal {
     priv link: bus.Bus
     /// Where the answer comes: a path made of our name on the bus and our word.
     priv place: str
+    /// Our window that the dialog belongs to, or empty.
+    priv parent: str
+    /// The call, when it was made, and whether the portal has taken it.
+    priv serial: u32
+    priv since: u64
+    priv shown: bool
 }
 
 /// The place of the answer, as the portal's documentation gives it.
@@ -69,7 +75,9 @@ priv fn open_portal(files: bool) -> Portal
     }
     link.flush()?
     let answers = answer_place(link.own_name())
-    Portal { link: move link, place: answers }
+    Portal {
+        link: move link, place: answers, parent: "", serial: 0u32, since: 0u64, shown: false,
+    }
 }
 
 /// Starts the call that shows the dialog. `end_call` sends it.
@@ -78,8 +86,8 @@ priv fn Portal.begin_call(mut p: Portal, interface: str, member: str, signature:
     assert p.link.out.is_empty()
     assert signature.starts_with("s")
     p.link.out.message(bus.CALL, 0u8, to, member, signature)
-    // No window of ours is left that the dialog could belong to.
-    p.link.out.put_text("")
+    let parent = p.parent.clone()
+    p.link.out.put_text(parent)
 }
 
 /// A folder's name is bytes with a zero at the end, because it need not be text.
@@ -131,9 +139,10 @@ priv fn Portal.ask_where(mut p: Portal, folder: str, name: str, usual: formats.K
     p.put_filter(usual)
     p.link.out.close(list)
     p.end_call(-1i32)?
+    p.wait()?
 }
 
-priv fn Portal.ask_folder(mut p: Portal, now: str) -> Answer
+priv fn Portal.ask_folder(mut p: Portal, now: str)
     needs { host.Sys, std.os.Libc } fails { bus.Error } {
     p.begin_call(CHOOSER, "OpenFile", "ssa{sv}")
     p.link.out.put_text("Folder for Screenshots")
@@ -161,35 +170,54 @@ priv fn Portal.ask_program(mut p: Portal, file: i32) -> Answer
     p.link.out.close(list)
     assert !p.link.out.is_empty()
     p.end_call(file)?
+    p.wait()?
 }
 
-/// Sends the call and waits for the user.
-priv fn Portal.end_call(mut p: Portal, file: i32) -> Answer
+/// Sends the call.
+priv fn Portal.end_call(mut p: Portal, file: i32)
     needs { host.Sys, std.os.Libc } fails { bus.Error } {
-    let .Some(serial) = p.link.out.end() else { return Answer.Missing }
+    let .Some(serial) = p.link.out.end() else { fail bus.Error.Malformed }
     if file >= 0i32 { p.link.flush_with(file)? } else { p.link.flush()? }
-    let since = now_ms()
-    let shown = false
+    p.serial = serial
+    p.since = now_ms()
+    p.shown = false
+    assert p.serial > 0u32
+}
+
+/// Waits for the user, for as long as they think.
+priv fn Portal.wait(mut p: Portal) -> Answer
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    assert p.serial > 0u32
     // Every message is one round, and so is every second without one.
     for _ in 0u64..THINKING_MS / PORTAL_LOOK_MS * 2u64 {
-        let limit = if shown { THINKING_MS } else { PORTAL_START_MS }
-        if now_ms() - since > limit { return Answer.Missing }
-        if !p.link.next(true)? { continue }
-        if p.link.in.kind == bus.ERROR && p.link.in.reply_to == serial { return Answer.Missing }
-        if p.link.in.kind == bus.REPLY && p.link.in.reply_to == serial {
-            // Old versions choose the place themselves.
-            let place = p.link.in.get_text()?
-            p.place = text_from(p.link.in.view(place)) ?? ""
-            shown = true
-            continue
-        }
-        if p.link.in.kind != bus.SIGNAL { continue }
-        if p.link.in.is(p.link.in.member, "NameOwnerChanged") && p.has_left()? {
-            return Answer.Missing
-        }
-        if p.is_answer() { return p.read_answer(now_ms() - since < NOBODY_MS)? }
+        if p.look(true)? is .Some(answer) { return answer }
     }
     Answer.Missing
+}
+
+/// Reads one message, if there is one, or waits up to a second for it. Gives how the dialog has
+/// ended.
+fn Portal.look(mut p: Portal, wait: bool) -> Option<Answer>
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    assert p.serial > 0u32
+    let limit = if p.shown { THINKING_MS } else { PORTAL_START_MS }
+    if now_ms() - p.since > limit { return .Some(Answer.Missing) }
+    if !p.link.next(wait)? { return .None }
+    let ours = p.link.in.reply_to == p.serial
+    if p.link.in.kind == bus.ERROR && ours { return .Some(Answer.Missing) }
+    if p.link.in.kind == bus.REPLY && ours {
+        // Old versions choose the place themselves.
+        let place = p.link.in.get_text()?
+        p.place = text_from(p.link.in.view(place)) ?? ""
+        p.shown = true
+        return .None
+    }
+    if p.link.in.kind != bus.SIGNAL { return .None }
+    if p.link.in.is(p.link.in.member, "NameOwnerChanged") && p.has_left()? {
+        return .Some(Answer.Missing)
+    }
+    if !p.is_answer() { return .None }
+    .Some(p.read_answer(now_ms() - p.since < NOBODY_MS)?)
 }
 
 /// Whether the portal has ended, and the dialog with it.
@@ -228,7 +256,7 @@ priv fn text_from(bytes: [u8]) -> Option<str> {
     .Some(std.text.from_utf8(copy) catch { _ => return .None })
 }
 
-priv fn hex_digit(c: u8) -> Option<u8> {
+fn hex_digit(c: u8) -> Option<u8> {
     let low = c | 32u8
     if c >= 48u8 && c <= 57u8 { return .Some(c - 48u8) }
     if low < 97u8 || low > 102u8 { return .None }
@@ -286,16 +314,36 @@ pub fn ask_for_path(o: Options) -> str
     }
 }
 
-/// Asks for a folder. None if nothing was chosen.
-pub fn ask_for_folder(now: str) -> Option<str>
+/// Starts to ask for a folder, in front of `window`. `look` gives the answer.
+fn begin_folder(window: u32, now: str) -> Option<Portal>
     needs { host.Sys, std.os.Libc, std.sys.Env } {
-    let answer = try {
-        let p = open_portal(false)?
-        defer { p.link.close() }
-        p.ask_folder(now)?
-    } catch { _ => Answer.Missing }
-    if answer is .Chosen { path } && path.len() > 0u64 { return .Some(path) }
-    .None
+    assert window != 0u32
+    let p = open_portal(false) catch { _ => return .None }
+    p.parent = "x11:"
+    let digits = "0123456789abcdef"
+    for i in 0u32..8u32 {
+        std.text.push_byte(
+            mut p.parent, digits.byte(((window >> (28u32 - i * 4u32)) & 15u32).to_u64()))
+    }
+    p.ask_folder(now) catch {
+        _ => {
+            p.link.close()
+            return .None
+        }
+    }
+    assert p.serial > 0u32
+    .Some(p)
+}
+
+/// Opens a file with the user's usual program for it. Says if that could be started.
+fn open_usual(path: str) -> bool needs { host.Sys, host.Spawn, std.sys.Fs } {
+    assert path.len() > 0u64
+    let words: [str; 1] = [path.clone()]
+    let program = host.Program.new_other("xdg-open", words, environment())
+    program.silence()
+    let pid = program.start_other() catch { _ => return false }
+    assert pid > 1i32
+    true
 }
 
 /// Lets the user choose a program that opens the saved picture. Without a dialog the usual
@@ -315,14 +363,8 @@ pub fn open_with(path: str)
         p.ask_program(file.borrow().raw_fd())?
     } catch { _ => Answer.Missing }
     if answer is .Missing {
-        let words: [str; 1] = [path.clone()]
-        let program = host.Program.new_other("xdg-open", words, environment())
-        program.silence()
-        let _ = program.start_other() catch {
-            _ => {
-                std.sys.Stdio.eprintln("splat: no program could be started for ${path}")
-                -1i32
-            }
+        if !open_usual(path) {
+            std.sys.Stdio.eprintln("splat: no program could be started for ${path}")
         }
     }
     x11.keep_alive(WRITE_SECONDS)

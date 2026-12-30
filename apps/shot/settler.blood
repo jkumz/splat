@@ -46,6 +46,7 @@ fn settle(o: Options, link: i32) -> u8
     tell_stats(std.perf.heap_allocs() - taken)
     let ended = s.link < 0i32
     s.leave()
+    if s.keeper.renew { renew() }
     if ended { stop("the desktop ended") } else { 0u8 }
 }
 

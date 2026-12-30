@@ -16,6 +16,8 @@ SHIFT = "shift"
 NAME, PLACE = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 XML = """<node><interface name="org.freedesktop.portal.FileChooser">
 <method name="SaveFile"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+<arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+<method name="OpenFile"><arg type="s" direction="in"/><arg type="s" direction="in"/>
 <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method></interface>
 <interface name="org.freedesktop.portal.OpenURI"><method name="OpenFile">
 <arg type="s" direction="in"/><arg type="h" direction="in"/><arg type="a{sv}" direction="in"/>
@@ -49,7 +51,7 @@ class Portal:
 
     def on_call(self, connection, sender, path, interface, member, args, call):
         self.member, self.args = member, args.unpack()
-        if member == "OpenFile":
+        if interface.endswith("OpenURI"):
             fd = call.get_message().get_unix_fd_list().get(self.args[1])
             with open(fd, "rb") as f:
                 self.content = f.read()
@@ -236,10 +238,11 @@ def opening():
     assert code == 0 and path and "no program" in err, (code, path, err)
     print("the file reaches the portal, and xdg-open without one")
 
-try:
-    parts = sys.argv[2:] or ["saving", "orders", "endings", "lies", "opening"]
-    for part in parts:
-        globals()[part]()
-finally:
-    daemon.kill()
-print("ok")
+if __name__ == "__main__":
+    try:
+        parts = sys.argv[2:] or ["saving", "orders", "endings", "lies", "opening"]
+        for part in parts:
+            globals()[part]()
+    finally:
+        daemon.kill()
+    print("ok")

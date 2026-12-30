@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means("[Shortcuts]\nTAKE_SCREENSHOT=Meta+Shift+X\ndisabledTrayIcon=true\n", hotkey="Meta+Shift+X")
     means("[shortcuts]\nTAKE_SCREENSHOT=Meta+Shift+X\n")
     means("[General]\nsaveAsFileExtension=.JPEG\njpegQuality=101\n", format="jpg 75")
-    means("[General]\nsaveAsFileExtension=webp\njpegQuality=100\n", format="png 100")
+    means("[General]\nsaveAsFileExtension=webp\njpegQuality=100\n", format="webp 100")
+    means("[General]\nsaveAsFileExtension=gif\n", format="png 75")
     means("[General]\njpegQuality=0\nfilenamePattern=a b %d\n", format="png 0", pattern="a b %d")
     # A folder that this user may not even look into stays the user's choice, and is no file's name.
     if os.getuid() == 0:

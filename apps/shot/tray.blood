@@ -10,7 +10,7 @@ const ICONS_SIZE: u64 = SMALL * SMALL * 4u64 + LARGE * LARGE * 4u64
 const MENU_VERSION: u32 = 2u32
 /// The menu never changes.
 const MENU_REVISION: u32 = 1u32
-const MENU_ENTRIES: u32 = 5u32
+const MENU_ENTRIES: u32 = 6u32
 const MENU_LINE: u32 = 4u32
 /// More than any panel asks for at once.
 const IDS_MAX: u64 = 64u64
@@ -321,7 +321,8 @@ priv fn label_of(id: u32) -> str {
         1u32 => "Take screenshot",
         2u32 => "Copy full screen",
         3u32 => "Save full screen",
-        5u32 => "Quit",
+        5u32 => "Settings",
+        6u32 => "Quit",
         _ => "",
     }
 }
@@ -405,13 +406,14 @@ priv fn Desk.on_event(mut d: Desk) -> Wish fails { bus.Error } {
     let id = d.link.in.get32()?
     let what = d.link.in.get_text()?
     d.done()
-    assert MENU_ENTRIES == 5u32
+    assert MENU_ENTRIES == 6u32
     if !d.link.in.is(what, "clicked") { return Wish.Nothing }
     match id {
         1u32 => Wish.MenuCapture,
         2u32 => Wish.MenuCopy,
         3u32 => Wish.MenuSave,
-        5u32 => Wish.Quit,
+        5u32 => Wish.MenuSettings,
+        6u32 => Wish.Quit,
         _ => Wish.Nothing,
     }
 }

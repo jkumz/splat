@@ -70,6 +70,7 @@ priv fn stay_until_told(o: Options)
     fails { Failure, x11.Error, std.os.Errno } {
     // Before anything else, so that no signal can end us halfway.
     let signals = host.watch_signals()?
+    let again = false
     let (address, socket) = connect()?
     defer { try { std.os.close(move socket)? } catch { _ => () } }
     let link = socket.borrow().raw_fd()
@@ -86,7 +87,9 @@ priv fn stay_until_told(o: Options)
         let _ = std.mem.trim_heap()
         while r.keeper.life == Life.Working { r.turn(link)? }
         r.leave(link)?
+        again = r.keeper.renew
     }
+    if again { renew() }
 }
 
 /// One round: wait for anything, then handle everything that waits.

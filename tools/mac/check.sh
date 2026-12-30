@@ -186,14 +186,15 @@ panels() {
 panel() {
     local want fonts
     echo "== The side panel, about 5 seconds. Hands off."
-    SPLAT_STATS=1 SPLAT_PRACTICE=panel within 20 ./splat gui -p "$work/panel.png" > /dev/null 2> "$work/said"
+    SPLAT_STATS=1 SPLAT_PRACTICE=panel within 20 ./splat gui -p "$work/panel.bmp" > /dev/null 2> "$work/said"
     cat "$work/said"
     fonts=$(sed -n 's/^fonts: \([0-9]*\), annotations: 1$/\1/p' "$work/said")
     if [ "${fonts:-0}" -gt 20 ]; then echo "PASS the list of fonts and of annotations"
     else echo "FAIL the lists: $(tail -1 "$work/said")"; fi
     # The box was drawn 100 pixels large, 200 from the left and 300 from the top of the selection.
     want=$(sed -n 's/^picked: //p' "$work/said")
-    if pixels "$work/panel.png" "$work/panel.bmp" && [ -n "$want" ] &&
+    # Our own BMP holds the display's numbers. One made by sips would have them in sRGB.
+    if [ -s "$work/panel.bmp" ] && [ -n "$want" ] &&
         [ "$(colour_at "$work/panel.bmp" 250 350)" = "$want" ]; then echo "PASS the picked colour was drawn"
     else echo "FAIL picked $want, drawn $(colour_at "$work/panel.bmp" 250 350)"; fi
 }

@@ -62,14 +62,14 @@ assert raw == open(full, "rb").read()
 print("ok raw equals the file")
 
 # A suffix or the settings choose the kind of file. The clipboard and standard output stay PNG.
-for suffix, kind in {"jpg": "JPEG", "JPEG": "JPEG", "bmp": "BMP", "ppm": "PPM", "tiff": "TIFF"}.items():
+for suffix, kind in {"jpg": "JPEG", "JPEG": "JPEG", "bmp": "BMP", "ppm": "PPM", "tiff": "TIFF", "webp": "WEBP"}.items():
     out = run("full", "-p", f"{work}/kind.{suffix}").stdout.decode().strip()
     assert out == f"{work}/kind.{suffix}", out
     got = Image.open(out)
     assert got.format == kind and got.size == whole.size, (suffix, got.format)
     if kind != "JPEG":
         assert got.convert("RGB").tobytes() == whole.tobytes(), suffix
-run("full", "-p", f"{work}/kind.webp", code=1)
+run("full", "-p", f"{work}/kind.gif", code=1)
 assert run("full", "-p", f"{work}/kind").stdout.decode().strip() == f"{work}/kind.png"
 folder = f"{work}/home/shots"
 for path in (folder, f"{work}/home/.config/splat"):

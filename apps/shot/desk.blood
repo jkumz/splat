@@ -23,7 +23,7 @@ const BODY_MAX: u64 = 5_120u64
 
 /// What somebody on the bus wants.
 @derive(Copy, Eq)
-pub enum Wish { Nothing, Capture, MenuCapture, MenuCopy, MenuSave, Quit }
+pub enum Wish { Nothing, Capture, MenuCapture, MenuCopy, MenuSave, MenuSettings, Quit }
 
 pub struct Desk {
     priv link: bus.Bus

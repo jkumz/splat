@@ -1,0 +1,151 @@
+/// One line of text that the user edits in the settings window. It is always whole UTF-8.
+namespace shot
+
+const ENTRY_MAX: u64 = 1_000u64
+/// What the letters can draw at once.
+const ENTRY_SHOWN: u64 = 256u64
+
+struct Entry {
+    text: Vec<u8>
+    size: u64
+    /// Byte before which the next letter goes.
+    caret: u64
+    /// All of it is chosen, so the next letter replaces it.
+    all: bool
+}
+
+fn Entry.new(text: str) -> Entry {
+    assert ENTRY_SHOWN < ENTRY_MAX
+    let e = Entry {
+        text: std.Vec.filled<u8>(ENTRY_MAX, 0u8), size: 0u64, caret: 0u64, all: false,
+    }
+    e.put(std.bytes.of_str(text).view_of())
+    assert e.caret == e.size
+    e
+}
+
+/// Takes another text. What does not fit is left out, never half a letter.
+fn Entry.put(mut e: Entry, text: [u8]) {
+    e.size = 0u64
+    e.caret = 0u64
+    e.all = false
+    e.insert(text)
+    assert e.size <= ENTRY_MAX
+}
+
+fn Entry.get(e: Entry) -> str {
+    let copy = std.Vec.filled<u8>(e.size, 0u8)
+    copy.copy_from_slice(0u64, e.text.view_of(), 0u64, e.size)
+    assert copy.len() == e.size
+    std.text.from_utf8(copy) ?? ""
+}
+
+priv fn is_inside(c: u8) -> bool { (c & 0xC0u8) == 0x80u8 }
+
+fn Entry.insert(mut e: Entry, text: [u8]) {
+    if e.all {
+        e.size = 0u64
+        e.caret = 0u64
+        e.all = false
+    }
+    let count = text.len
+    let room = ENTRY_MAX - e.size
+    if count > room {
+        count = room
+        while count > 0u64 && is_inside(text[count]) { count -= 1u64 }
+    }
+    let at = e.size
+    while at > e.caret {
+        at -= 1u64
+        e.text[at + count] = e.text[at]
+    }
+    for i in 0u64..count { e.text[e.caret + i] = text[i] }
+    e.size += count
+    e.caret += count
+    assert e.caret <= e.size
+    assert e.size <= ENTRY_MAX
+}
+
+/// One character by its number.
+fn Entry.write(mut e: Entry, point: u32) {
+    assert point >= 32u32
+    assert point <= 0x10_FFFFu32
+    let bytes: [u8; 4] = [0u8; 4]
+    if point < 0x80u32 {
+        bytes[0u64] = point.to_u8()
+        e.insert(bytes[0u64..1u64])
+        return
+    }
+    let more: u64 = if point < 0x800u32 { 1u64 } else if point < 0x1_0000u32 { 2u64 }
+        else { 3u64 }
+    let head: u32 = if more == 1u64 { 0xC0u32 } else if more == 2u64 { 0xE0u32 } else { 0xF0u32 }
+    for i in 0u64..more {
+        let shift = (more - 1u64 - i).to_u32() * 6u32
+        bytes[i + 1u64] = (0x80u32 | ((point >> shift) & 63u32)).to_u8()
+    }
+    bytes[0u64] = (head | (point >> (more.to_u32() * 6u32))).to_u8()
+    e.insert(bytes[0u64..more + 1u64])
+}
+
+/// The start of the character before `at`, or after it.
+priv fn Entry.beside(e: Entry, at: u64, ahead: bool) -> u64 {
+    assert at <= e.size
+    let next = at
+    if ahead {
+        if next < e.size { next += 1u64 }
+        while next < e.size && is_inside(e.text[next]) { next += 1u64 }
+    } else {
+        if next > 0u64 { next -= 1u64 }
+        while next > 0u64 && is_inside(e.text[next]) { next -= 1u64 }
+    }
+    assert next <= e.size
+    next
+}
+
+fn Entry.go(mut e: Entry, ahead: bool, whole: bool) {
+    let edge = if ahead { e.size } else { 0u64 }
+    e.caret = if whole || e.all { edge } else { e.beside(e.caret, ahead) }
+    e.all = false
+    assert e.caret <= e.size
+}
+
+fn Entry.erase(mut e: Entry, ahead: bool) {
+    if e.all {
+        let nothing: [u8; 0] = []
+        e.put(nothing)
+        return
+    }
+    let other = e.beside(e.caret, ahead)
+    let from = std.num.min(e.caret, other)
+    let until = std.num.max(e.caret, other)
+    for i in until..e.size { e.text[from + i - until] = e.text[i] }
+    e.size -= until - from
+    e.caret = from
+    assert e.caret <= e.size
+}
+
+/// One byte for each character up to `until`, as the built-in letters know only ASCII: others
+/// show as a question mark. Gives how many there are.
+fn Entry.letters(e: Entry, until: u64, mut to: [u8; 256]) -> u64 {
+    assert until <= e.size
+    let count: u64 = 0u64
+    for i in 0u64..until {
+        if is_inside(e.text[i]) { continue }
+        if count == ENTRY_SHOWN { return count }
+        to[count] = e.text[i]
+        count += 1u64
+    }
+    assert count <= until
+    count
+}
+
+/// Puts the caret in front of the `index`th character.
+fn Entry.point(mut e: Entry, index: u64) {
+    e.caret = 0u64
+    e.all = false
+    for _ in 0u64..index {
+        if e.caret == e.size { return }
+        e.caret = e.beside(e.caret, true)
+    }
+    assert e.caret <= e.size
+}

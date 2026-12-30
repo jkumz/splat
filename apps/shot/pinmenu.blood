@@ -337,7 +337,7 @@ priv fn Menu.paint_part(mut m: Menu, area: raster.Rect, mut to: [u8], stride: u6
 }
 
 /// Fills the part of `box` that lies in `area`, whose pixels `to` holds.
-priv fn fill_box(area: raster.Rect, box: raster.Rect, colour: u32, mut to: [u8], stride: u64) {
+fn fill_box(area: raster.Rect, box: raster.Rect, colour: u32, mut to: [u8], stride: u64) {
     let part = box.meet(area)
     if part.is_empty() { return }
     assert colour <= 0xFF_FFFFu32

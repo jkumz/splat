@@ -1,0 +1,597 @@
+/// `splat settings`: a window for the settings, drawn by us. A program of its own, so that the
+/// waiting one stays small.
+namespace shot
+
+/// Stock's sizes, which count when no file says anything.
+const USUAL_LINE: u32 = 3u32
+const USUAL_TEXT: u32 = 8u32
+const FORM_TITLE: str = "Splat Settings"
+/// The window is painted this many rows at a time.
+const FORM_STRIP: i64 = 16i64
+const FORM_PASTE_MAX: u64 = 1_000u64
+/// Tells the waiting program, which started us, to start again.
+const EXIT_RENEW: u8 = 4u8
+const KEY_TAB: u32 = 0xFF09u32
+const KEY_BACK_TAB: u32 = 0xFE20u32
+
+/// How the window ends.
+@derive(Copy, Eq)
+enum Next { Nothing, Renew, File }
+
+priv struct Board {
+    link: x11.Connection
+    window: u32
+    context: u32
+    keys: keys.KeyMap
+    keys_major: u8
+    reload: bool
+    composer: keys.Composer
+    protocols: u32
+    delete: u32
+    ping: u32
+    clipboard: u32
+    utf8: u32
+    place: u32
+    block: Vec<u8>
+    form: Form
+    given: pin.Size
+    dirty: bool
+    /// The desktop's dialog for a folder while it is open, and nothing otherwise.
+    portals: Vec<Portal>
+    next: Option<Next>
+    /// Started by the waiting program.
+    tell: bool
+}
+
+priv fn switch_word(yes: bool) -> str { if yes { "true" } else { "false" } }
+
+priv fn number_of(yes: bool) -> u64 { if yes { 1u64 } else { 0u64 } }
+
+priv fn words_line(label: str, field: Field, key: str, value: str) -> Line {
+    assert label.len() > 0u64
+    assert key.len() > 0u64
+    Line {
+        label: label.clone(), field: field,
+        part: if key == "TAKE_SCREENSHOT" { "Shortcuts" } else { "General" }, key: key.clone(),
+        entry: Entry.new(value), index: 0u64, before: value.clone(),
+    }
+}
+
+/// A switch, or a choice by its number.
+priv fn index_line(label: str, field: Field, key: str, index: u64) -> Line {
+    let line = words_line(label, field, key, "")
+    assert index < OFFERED.len
+    line.index = index
+    line.before = "${index}"
+    line
+}
+
+priv fn size_word(size: u32, usual: u32) -> str {
+    assert usual > 0u32
+    "${if size == 0u32 { usual } else { size }}"
+}
+
+priv fn colour_name(colour: Option<raster.Colour>) -> str {
+    let .Some(c) = colour else { return "#ff0000" }
+    let digits = "0123456789abcdef"
+    let name = "#"
+    for part in [c.red, c.green, c.blue] {
+        std.text.push_byte(mut name, digits.byte((part >> 4u8).to_u64()))
+        std.text.push_byte(mut name, digits.byte((part & 15u8).to_u64()))
+    }
+    assert name.len() == 7u64
+    name
+}
+
+/// What the window shows, in its order.
+priv fn all_lines(s: settings.Settings) -> Vec<Line> needs { std.os.Libc, std.sys.Env } {
+    let kind: u64 = 0u64
+    for i in 0u64..OFFERED.len { if OFFERED[i] == s.style.format.kind { kind = i } }
+    let folder = files.usual_folder(s.folder, std.sys.Env.var("HOME") ?? "")
+    let hotkey = if s.hotkey.len() == 0u64 { "Print" } else { s.hotkey.clone() }
+    let all: Vec<Line> = [
+        words_line("Hotkey, or none", Field.Words, "TAKE_SCREENSHOT", hotkey),
+        words_line("Save to", Field.Folder, "savePath", folder),
+        words_line("File name (%F is the date)", Field.Words, "filenamePattern", s.style.pattern),
+        index_line("Format", Field.Choice, "saveAsFileExtension", kind),
+        words_line("JPEG quality, 0 to 100", Field.Words, "jpegQuality",
+            "${s.style.format.quality}"),
+        words_line("Colour", Field.Colour, "drawColor", colour_name(s.colour)),
+        words_line("Line thickness, 1 to 50", Field.Words, "drawThickness",
+            size_word(s.sizes[0u64], USUAL_LINE)),
+        words_line("Text size, 1 to 50", Field.Words, "drawFontSize",
+            size_word(s.sizes[7u64], USUAL_TEXT)),
+        words_line("Font, empty for the usual", Field.Words, "fontFamily", s.font),
+        index_line("Ask for the name and folder every time", Field.Switch, "savePathFixed",
+            number_of(s.ask)),
+        index_line("Start with the last selection", Field.Switch, "saveLastRegion",
+            number_of(s.again)),
+        index_line("Smooth pinned pictures when enlarged", Field.Switch, "antialiasingPinZoom",
+            number_of(s.smooth)),
+        index_line("Icon in the tray", Field.Switch, "disabledTrayIcon",
+            number_of(s.tray)),
+        index_line("Notifications", Field.Switch, "showDesktopNotification",
+            number_of(s.notices)),
+    ]
+    assert all.len() == 14u64
+    all
+}
+
+/// The word for the file, or what is wrong with the user's.
+priv enum Checked { Good(str), Wrong(str) }
+
+priv fn number_in(value: str, least: u64, most: u64, name: str) -> Checked {
+    assert least < most
+    let number = std.text.parse_u64(value) catch { _ => most + 1u64 }
+    if number < least || number > most {
+        return Checked.Wrong("${name} must be a number from ${least} to ${most}.")
+    }
+    Checked.Good("${number}")
+}
+
+priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
+    assert key.len() > 0u64
+    assert value.len() <= ENTRY_MAX
+    match key {
+        "TAKE_SCREENSHOT" => {
+            if value != "none" && x11.parse_chord(value) is .None {
+                return Checked.Wrong("The hotkey must look like Print, F9 or Ctrl+Shift+S.")
+            }
+            Checked.Good(value.clone())
+        }
+        "savePath" => {
+            if value.starts_with("/") && files.is_folder(value) { Checked.Good(value.clone()) }
+            else { Checked.Wrong("There is no such folder.") }
+        }
+        "filenamePattern" => {
+            if value.contains("/") { Checked.Wrong("A file name cannot have a slash.") }
+            else { Checked.Good(value.clone()) }
+        }
+        "drawColor" => {
+            if colour_word(value) is .Some(_) { Checked.Good(value.clone()) }
+            else { Checked.Wrong("The colour must look like #ff0000.") }
+        }
+        "fontFamily" => {
+            if value.len() < 256u64 { Checked.Good(value.clone()) }
+            else { Checked.Wrong("The font's name is too long.") }
+        }
+        "jpegQuality" => number_in(value, 0u64, 100u64, "The quality"),
+        "drawThickness" => number_in(value, 1u64, 50u64, "The line thickness"),
+        "drawFontSize" => number_in(value, 1u64, 50u64, "The text size"),
+        "saveAsFileExtension" => {
+            let index = std.text.parse_u64(value) catch { _ => 0u64 }
+            Checked.Good(OFFERED[index].suffix())
+        }
+        // Stock's words say the opposite: true means that it does not ask, or has no icon.
+        "savePathFixed" | "disabledTrayIcon" => Checked.Good(switch_word(value != "1")),
+        _ => Checked.Good(switch_word(value == "1")),
+    }
+}
+
+fn Line.value(l: Line) -> str {
+    assert l.key.len() > 0u64
+    if l.field == Field.Switch || l.field == Field.Choice { "${l.index}" } else { l.entry.get() }
+}
+
+/// What the user changed, or the first thing that is wrong. What was not touched is not
+/// written, so that Flameshot's file still counts there.
+priv fn changes_in(f: Form) -> (Vec<settings.Change>, str) needs { std.os.Libc } {
+    let changes = std.Vec.with_capacity<settings.Change>(f.lines.len())
+    for i in 0u64..f.lines.len() {
+        let now = f.lines[i].value()
+        if now == f.lines[i].before { continue }
+        match checked(f.lines[i].key, now) {
+            .Good(word) => changes.push(settings.Change {
+                part: f.lines[i].part.clone(), key: f.lines[i].key.clone(), value: word,
+            }),
+            .Wrong(why) => return (changes, why),
+        }
+    }
+    assert changes.len() <= f.lines.len()
+    (changes, "")
+}
+
+/// Whether the waiting program has to start again to know of this.
+priv fn needs_restart(changes: [settings.Change]) -> bool {
+    assert changes.len < 100u64
+    for c in changes {
+        if c.key == "TAKE_SCREENSHOT" || c.key == "disabledTrayIcon"
+            || c.key == "showDesktopNotification" { return true }
+    }
+    false
+}
+
+priv fn Board.complain(mut b: Board, words: str, wrong: bool) {
+    assert words.len() < ENTRY_SHOWN
+    b.form.words = words.clone()
+    b.form.wrong = wrong
+    b.dirty = true
+}
+
+/// Writes what was changed, and ends if that worked.
+priv fn Board.save(mut b: Board)
+    needs { x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let (changes, wrong) = changes_in(b.form)
+    if wrong.len() > 0u64 { return b.complain(wrong, true) }
+    settings.save(changes.view_of()) catch {
+        _ => return b.complain("The settings file could not be written.", true)
+    }
+    let restart = needs_restart(changes.view_of())
+    b.next = .Some(if restart && b.tell { Next.Renew } else { Next.Nothing })
+    if !restart || b.tell { return }
+    // Somebody else's child: it reads these settings only when it starts.
+    let other = find_resident() catch { _ => return }
+    host.close(other)
+    b.next = .None
+    for i in 0u64..b.form.lines.len() {
+        let now = b.form.lines[i].value()
+        b.form.lines[i].before = now
+    }
+    b.complain("Saved. For the hotkey and the icon, quit Splat and start it again.", false)
+}
+
+priv fn Board.focus(mut b: Board, item: Item, all: bool) {
+    b.form.focus = item
+    b.composer.clear()
+    b.dirty = true
+    if item is .Row(i) {
+        assert i < b.form.lines.len()
+        if all { b.form.lines[i].entry.go(true, true) }
+        b.form.lines[i].entry.all = all && b.form.lines[i].entry.size > 0u64
+    }
+}
+
+/// Does what a button or a switch is for.
+priv fn Board.use_item(mut b: Board, item: Item)
+    needs { x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    b.dirty = true
+    match item {
+        .Row(i) => if b.form.lines[i].field == Field.Switch {
+            b.form.lines[i].index = 1u64 - b.form.lines[i].index
+            assert b.form.lines[i].index < 2u64
+        },
+        .Browse => {
+            // One dialog is enough.
+            if b.portals.len() > 0u64 { return }
+            let now = b.form.lines[b.form.folder_row()].entry.get()
+            let .Some(portal) = begin_folder(b.window, now) else {
+                return b.complain("This desktop has no dialog for folders. Type the path.", true)
+            }
+            b.portals.push(portal)
+        }
+        .File => { b.next = .Some(Next.File) }
+        .Close => { b.next = .Some(Next.Nothing) }
+        .Save => b.save(),
+    }
+}
+
+priv fn Board.press(mut b: Board, x: i64, y: i64)
+    needs { x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let .Some(item) = b.form.item_at(x, y) else { return }
+    b.focus(item, false)
+    assert b.dirty
+    let .Row(i) = item else { return b.use_item(item) }
+    match b.form.lines[i].field {
+        .Switch => b.use_item(item),
+        .Choice => for k in 0u64..b.form.choices.len {
+            let r = b.form.choice_place(i, k)
+            if x >= r.left && x < r.right { b.form.lines[i].index = k }
+        },
+        _ => b.form.click_text(i, x),
+    }
+}
+
+/// The next item for the Tab key, or the one before.
+priv fn Board.step(mut b: Board, back: bool) {
+    let count = b.form.lines.len() + 4u64
+    let at: u64 = 0u64
+    for i in 0u64..count { if b.form.item(i) == b.form.focus { at = i } }
+    let next = b.form.item(if back { (at + count - 1u64) % count } else { (at + 1u64) % count })
+    assert next != b.form.focus
+    b.focus(next, true)
+}
+
+priv fn Board.key(mut b: Board, code: u8, state: u32)
+    needs { x11.Wire, x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env,
+        std.sys.Fs } fails { x11.Error } {
+    if b.reload {
+        b.reload = false
+        b.link.load_keys(mut b.keys, b.keys_major)?
+    }
+    let symbol = b.keys.symbol(code, state)
+    b.dirty = true
+    if symbol == KEY_ESCAPE {
+        b.next = .Some(Next.Nothing)
+        return
+    }
+    if symbol == KEY_TAB || symbol == KEY_BACK_TAB {
+        return b.step(symbol == KEY_BACK_TAB || (state & STATE_SHIFT) != 0u32)
+    }
+    let .Row(i) = b.form.focus else {
+        if symbol == KEY_ENTER || symbol == KEY_ENTER_PAD || symbol == 32u32 {
+            b.use_item(b.form.focus)
+        }
+        return
+    }
+    if symbol == KEY_ENTER || symbol == KEY_ENTER_PAD { return b.save() }
+    assert i < b.form.lines.len()
+    let key = key_from(symbol)
+    if b.form.lines[i].field == Field.Switch {
+        if symbol == 32u32 { b.use_item(b.form.focus) }
+        return
+    }
+    if b.form.lines[i].field == Field.Choice {
+        let last = b.form.choices.len - 1u64
+        let now = b.form.lines[i].index
+        if key == overlay.Key.Left { b.form.lines[i].index = now.saturating_sub(1u64) }
+        if key == overlay.Key.Right { b.form.lines[i].index = std.num.min(now + 1u64, last) }
+        return
+    }
+    if has_control(state) {
+        let letter = b.keys.symbol_in(code, 0u32, 0u64)
+        if letter == 0x61u32 { b.focus(Item.Row(i), true) }
+        if letter == 0x76u32 {
+            b.link.delete_property(b.link.own, b.place)?
+            b.link.convert(b.clipboard, b.utf8, b.place, 0u32)?
+        }
+        return
+    }
+    b.edit(i, key, symbol, state)
+}
+
+priv fn Board.edit(mut b: Board, i: u64, key: overlay.Key, symbol: u32, state: u32) {
+    assert i < b.form.lines.len()
+    let waiting = b.composer.is_waiting()
+    match key {
+        .Left | .Right => b.form.lines[i].entry.go(key == overlay.Key.Right, false),
+        .Home | .End => b.form.lines[i].entry.go(key == overlay.Key.End, true),
+        .Backspace if waiting => {}
+        .Backspace | .Delete => b.form.lines[i].entry.erase(key == overlay.Key.Delete),
+        _ => {
+            let letter = b.composer.type_symbol(symbol, state)
+            if letter.point >= 32u32 && letter.point != 127u32 {
+                b.form.lines[i].entry.write(letter.point)
+                // The accent of a dead key goes onto its letter.
+                if letter.mark != 0u32 { b.form.lines[i].entry.write(letter.mark) }
+            }
+            return
+        }
+    }
+    b.composer.clear()
+    assert !b.composer.is_waiting()
+}
+
+/// The clipboard's text has arrived. Only the first line of it is taken.
+priv fn Board.take_paste(mut b: Board) needs { x11.Wire } fails { x11.Error } {
+    let p = b.link.get_property(b.link.own, b.place, 0u64, FORM_PASTE_MAX, true)?
+    assert p.size <= FORM_PASTE_MAX
+    if p.more > 0u64 { b.link.delete_property(b.link.own, b.place)? }
+    if p.kind != b.utf8 || p.bits != 8u8 { return }
+    let .Row(i) = b.form.focus else { return }
+    if b.form.lines[i].field == Field.Switch || b.form.lines[i].field == Field.Choice { return }
+    let size: u64 = 0u64
+    while size < p.size && b.link.in[size] >= 32u8 { size += 1u64 }
+    let .Some(text) = text_from(b.link.in[0u64..size]) else {
+        return b.complain("What is on the clipboard is not a short text.", true)
+    }
+    b.form.lines[i].entry.insert(std.bytes.of_str(text).view_of())
+    b.dirty = true
+}
+
+priv fn Board.hear(mut b: Board)
+    needs { x11.Wire, x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env,
+        std.sys.Fs } fails { x11.Error } {
+    let window = b.window
+    match b.link.pane_event(b.protocols) {
+        .Press { window: w, button: 1u8, x, y, .. } => if w == window {
+            let (left, top) = b.link.corner_of(window)?
+            b.press(x - left, y - top)
+        },
+        .Key { code, state, .. } => b.key(code, state)?,
+        .Exposed { .. } => { b.dirty = true }
+        .Resized { window: w, width, height } => if w == window {
+            b.given = pin.Size { width: width, height: height }
+            b.dirty = true
+        },
+        .Asked { protocol, .. } => {
+            if protocol == b.ping { b.link.answer_ping()? }
+            if protocol == b.delete { b.next = .Some(Next.Nothing) }
+        }
+        .Keyboard => { b.reload = true }
+        .Gone { window: w } => if w == window { b.next = .Some(Next.Nothing) },
+        _ => if b.link.change() is .Arrived { property, .. } {
+            if property == b.place { b.take_paste()? }
+        },
+    }
+    assert b.link.left == 0u64
+}
+
+/// The dialog for a folder may have ended.
+priv fn Board.hear_portal(mut b: Board) needs { host.Sys, std.os.Libc } {
+    assert b.portals.len() == 1u64
+    let ended = b.portals[0u64].look(false) catch { _ => .Some(Answer.Missing) }
+    let .Some(answer) = ended else { return }
+    b.portals[0u64].link.close()
+    b.portals.clear()
+    match answer {
+        .Chosen { path } if path.len() > 0u64 => {
+            let i = b.form.folder_row()
+            b.form.lines[i].entry.put(std.bytes.of_str(path).view_of())
+            b.focus(Item.Row(i), true)
+        }
+        .Missing => b.complain("This desktop has no dialog for folders. Type the path.", true),
+        _ => {}
+    }
+}
+
+priv fn Board.paint(mut b: Board) needs { x11.Wire } fails { x11.Error } {
+    b.dirty = false
+    let width = b.form.size.width.to_i64()
+    let height = b.form.size.height.to_i64()
+    let wide = pin.BLOCK.to_i64()
+    assert width > 0i64 && height > 0i64
+    for row in 0i64..(height + FORM_STRIP - 1i64) / FORM_STRIP {
+        for column in 0i64..(width + wide - 1i64) / wide {
+            let area = raster.Rect {
+                left: column * wide, top: row * FORM_STRIP,
+                right: std.num.min((column + 1i64) * wide, width),
+                bottom: std.num.min((row + 1i64) * FORM_STRIP, height),
+            }
+            let stride = (area.right - area.left).to_u64() * 4u64
+            let size = stride * (area.bottom - area.top).to_u64()
+            assert size <= BLOCK_BYTES
+            b.form.paint(area, mut b.block.slice_mut(0u64, size), stride)
+            b.link.put_pixels(b.window, b.context, area, b.block[0u64..size])?
+        }
+    }
+    // A window manager that tiles gives more room than was asked for.
+    let right = b.given.width.to_i64()
+    let bottom = b.given.height.to_i64()
+    b.link.fill(b.window, b.context, raster.Rect {
+        left: width, top: 0i64, right: right, bottom: bottom,
+    }, FORM_BACK)?
+    b.link.fill(b.window, b.context, raster.Rect {
+        left: 0i64, top: height, right: width, bottom: bottom,
+    }, FORM_BACK)?
+}
+
+priv fn Board.set_words(mut b: Board, name: str, kind: u32, words: [u32])
+    needs { x11.Wire } fails { x11.Error } {
+    let bytes: [u8; 72] = [0u8; 72]
+    assert words.len > 0u64 && words.len <= 18u64
+    for i in 0u64..words.len { x11.put32(mut bytes, i * 4u64, words[i]) }
+    let atom = if name == "WM_NORMAL_HINTS" { x11.ATOM_SIZE_HINTS } else { b.link.atom(name)? }
+    b.link.set_property(b.window, atom, kind, 32u8, bytes[0u64..words.len * 4u64])?
+}
+
+/// Makes the window: an ordinary dialog that cannot be resized.
+priv fn Board.open(mut b: Board) needs { x11.Wire, host.Sys } fails { x11.Error } {
+    let list: [raster.Rect; 16] = [NO_AREA; 16]
+    let count = b.link.monitors(mut list)?
+    assert count > 0u64
+    let (x, y) = b.link.pointer()?
+    let near = list[0u64]
+    for k in 0u64..count {
+        let r = list[k]
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom { near = r }
+    }
+    let width = b.form.size.width.to_i64()
+    let height = b.form.size.height.to_i64()
+    let left = std.num.max(near.left, (near.left + near.right - width) / 2i64)
+    let top = std.num.max(near.top, (near.top + near.bottom - height) / 2i64)
+    b.link.make_pane(b.window, raster.Rect {
+        left: left, top: top, right: left + width, bottom: top + height,
+    })?
+    let title = std.bytes.of_str(FORM_TITLE)
+    b.link.set_property(b.window, x11.ATOM_NAME, x11.ATOM_STRING, 8u8, title.view_of())?
+    b.link.set_property(
+        b.window, x11.ATOM_CLASS, x11.ATOM_STRING, 8u8, b"splat-settings\0Splat\0")?
+    // Place, size, least and largest size.
+    let hints: [u32; 18] = [0u32; 18]
+    hints[0u64] = 0x3Cu32
+    for k in [3u64, 5u64, 7u64] {
+        hints[k] = x11.word_of(width)
+        hints[k + 1u64] = x11.word_of(height)
+    }
+    hints[1u64] = x11.word_of(left)
+    hints[2u64] = x11.word_of(top)
+    b.set_words("WM_NORMAL_HINTS", x11.ATOM_SIZE_KIND, hints)?
+    b.set_words("WM_PROTOCOLS", x11.ATOM_ATOM, [b.delete, b.ping])?
+    b.set_words("_NET_WM_WINDOW_TYPE", x11.ATOM_ATOM,
+        [b.link.atom("_NET_WM_WINDOW_TYPE_DIALOG")?])?
+    b.set_words("_NET_WM_PID", x11.ATOM_CARDINAL, [host.own_pid()])?
+    b.link.map_pane(b.window)?
+}
+
+priv fn open_board(address: x11.Address, tell: bool) -> Board
+    needs { x11.Wire, host.Sys, std.os.Libc, std.sys.Env, std.sys.Fs } fails { x11.Error } {
+    let c = x11.Connection.new()
+    login(mut c, address)?
+    c.make_own()?
+    let choices: [str; 6] = ["", "", "", "", "", ""]
+    for i in 0u64..OFFERED.len { choices[i] = OFFERED[i].suffix() }
+    let form = Form.new(
+        all_lines(settings.read()), choices, scale_of(c.text_dpi()?), raster.Tile.new())
+    let board = c.watch_keyboard()?
+    let b = Board {
+        window: c.pane_name(1u32), context: c.make_context()?, keys: keys.KeyMap.new(),
+        keys_major: if board is .Some(k) { k.major } else { 0u8 }, reload: true,
+        composer: keys.Composer.new(), protocols: c.atom("WM_PROTOCOLS")?,
+        delete: c.atom("WM_DELETE_WINDOW")?, ping: c.atom("_NET_WM_PING")?,
+        clipboard: c.atom("CLIPBOARD")?, utf8: c.atom("UTF8_STRING")?,
+        place: c.atom("_SHOT_PASTE")?, block: std.Vec.filled<u8>(BLOCK_BYTES, 0u8),
+        given: form.size, form: move form, dirty: true, portals: [], next: .None, tell: tell,
+        link: move c,
+    }
+    b.focus(Item.Row(0u64), false)
+    b.form.lines[0u64].entry.go(true, true)
+    b.open()?
+    assert b.next is .None
+    b
+}
+
+/// One round: wait for anything, handle all of it, then paint.
+priv fn Board.turn(mut b: Board, link: i32)
+    needs { x11.Wire, x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env,
+        std.sys.Fs } fails { x11.Error } {
+    let batch = std.os.poll_batch(link, std.os.POLLIN)
+    let other = if b.portals.len() > 0u64 { b.portals[0u64].link.fd } else { NO_ONE }
+    batch.items[1u64] = std.os.PollFd { fd: other, events: std.os.POLLIN, revents: 0i16 }
+    let wait: i32 = if b.link.has_event() { 0i32 } else if other >= 0i32 { 1_000i32 }
+        else { 60_000i32 }
+    let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(2u64), wait) catch {
+        std.os.Errno { .. } => 0i32
+    }
+    for _ in 0u64..1_024u64 {
+        if b.next is .Some(_) || !b.link.read_event(0u64)? { break }
+        if (b.link.head[0u64] & 127u8) == 0u8 { continue }
+        b.hear() catch {
+            // The window went while we asked about it. Its end is reported as well.
+            x11.Error.Refused { .. } => {}
+            _ => ?
+        }
+    }
+    if other >= 0i32 { b.hear_portal() }
+    if b.dirty && b.next is .None { b.paint()? }
+    assert b.link.left == 0u64
+}
+
+priv fn ask_settings(tell: bool) -> Next
+    needs { x11.Kernel, host.Sys, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs }
+    fails { Failure, x11.Error, std.os.Errno } {
+    let (address, socket) = connect()?
+    defer { try { std.os.close(move socket)? } catch { _ => () } }
+    let link = socket.borrow().raw_fd()
+    assert link >= 0i32
+    provide { x11.Wire.Socket(link) } {
+        let b = open_board(address, tell)?
+        while b.next is .None { b.turn(link)? }
+        b.next ?? Next.Nothing
+    }
+}
+
+/// Makes the file if there is none, and opens it in the user's program for texts.
+priv fn open_settings_file() -> u8
+    needs { host.Sys, host.Spawn, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs,
+        std.sys.Stdio } {
+    let path = settings.prepare() catch {
+        _ => return stop("the settings file could not be made: ${settings.path()}")
+    }
+    assert path.len() > 0u64
+    if !open_usual(path) { return stop("no program could be started for ${path}") }
+    0u8
+}
+
+pub fn show_settings(tell: bool) -> u8
+    needs { x11.Kernel, host.Sys, host.Spawn, files.Folders, std.os.Libc, std.sys.Env,
+        std.sys.Fs, std.sys.Stdio } {
+    assert EXIT_RENEW > EXIT_OPEN
+    let next = ask_settings(tell) catch {
+        _ => return stop("no window can be shown, so change the file ${settings.path()}")
+    }
+    match next {
+        .Nothing => 0u8,
+        .Renew => EXIT_RENEW,
+        .File => open_settings_file(),
+    }
+}

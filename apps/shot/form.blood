@@ -1,0 +1,368 @@
+/// The settings window as it looks: its rows, where they are, and how they are painted.
+/// `preferences.blood` says what the rows mean.
+namespace shot
+
+const FORM_WIDTH: i64 = 540i64
+const FORM_PAD: i64 = 16i64
+const FORM_ROW: i64 = 34i64
+const FORM_BOX: i64 = 26i64
+/// Where the fields begin.
+const FORM_FIELD: i64 = 190i64
+const FORM_TEXT: i64 = 13i64
+const FORM_BUTTON: i64 = 96i64
+const FORM_BACK: u32 = 0xF3_F3F5u32
+const FORM_RULE: u32 = 0xA0_A0A8u32
+const FORM_PAPER: u32 = 0xFF_FFFFu32
+const FORM_CHOSEN: u32 = 0xD8_C2E2u32
+const FORM_WRONG: raster.Colour = raster.Colour {
+    red: 176u8, green: 0u8, blue: 32u8, alpha: 255u8,
+}
+
+/// What a row lets the user do.
+@derive(Copy, Eq)
+enum Field { Words, Folder, Colour, Choice, Switch }
+
+struct Line {
+    label: str
+    field: Field
+    part: str
+    key: str
+    /// For words. A choice is a number, and a switch 0 or 1.
+    entry: Entry
+    index: u64
+    /// What the window showed first.
+    before: str
+}
+
+/// Something that takes a click: a row, or a button after the last row.
+@derive(Copy, Eq)
+enum Item { Row(u64), Browse, File, Close, Save }
+
+struct Form {
+    lines: Vec<Line>
+    choices: [str; 6]
+    focus: Item
+    scale: f64
+    size: pin.Size
+    /// What is wrong, or what to do next.
+    words: str
+    wrong: bool
+    tile: raster.Tile
+}
+
+fn Form.new(move lines: Vec<Line>, choices: [str; 6], scale: f64, move tile: raster.Tile) -> Form {
+    assert lines.len() > 0u64
+    assert scale >= 1.0
+    let height = 2i64 * FORM_PAD + (lines.len().to_i64() + 2i64) * FORM_ROW
+    Form {
+        lines: move lines, choices: choices.clone(), focus: Item.Row(0u64), scale: scale,
+        size: pin.Size {
+            width: overlay.scaled(FORM_WIDTH, scale).to_u64(),
+            height: overlay.scaled(height, scale).to_u64(),
+        },
+        words: "", wrong: false, tile: move tile,
+    }
+}
+
+/// A box in logical pixels, in those of the window.
+priv fn Form.box(f: Form, left: i64, top: i64, width: i64, height: i64) -> raster.Rect {
+    assert width > 0i64
+    assert height > 0i64
+    let x = overlay.scaled(left, f.scale)
+    let y = overlay.scaled(top, f.scale)
+    raster.Rect {
+        left: x, top: y, right: x + overlay.scaled(width, f.scale),
+        bottom: y + overlay.scaled(height, f.scale),
+    }
+}
+
+/// Where the user presses for an item.
+fn Form.place(f: Form, item: Item) -> raster.Rect {
+    let rows = f.lines.len().to_i64()
+    let bottom = FORM_PAD + (rows + 1i64) * FORM_ROW + 4i64
+    let right = FORM_WIDTH - FORM_PAD
+    match item {
+        .Row(i) => {
+            assert i < f.lines.len()
+            let top = FORM_PAD + i.to_i64() * FORM_ROW
+            let whole = right - FORM_FIELD
+            match f.lines[i].field {
+                .Words | .Choice => f.box(FORM_FIELD, top, whole, FORM_BOX),
+                .Folder => f.box(FORM_FIELD, top, whole - FORM_BUTTON - 8i64, FORM_BOX),
+                .Colour => f.box(FORM_FIELD, top, 120i64, FORM_BOX),
+                .Switch => f.box(FORM_FIELD, top, whole, FORM_BOX),
+            }
+        }
+        .Browse => f.box(
+            right - FORM_BUTTON, FORM_PAD + f.folder_row().to_i64() * FORM_ROW, FORM_BUTTON,
+            FORM_BOX,
+        ),
+        .File => f.box(FORM_PAD, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+        .Close => f.box(
+            right - 2i64 * FORM_BUTTON - 8i64, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+        .Save => f.box(right - FORM_BUTTON, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+    }
+}
+
+fn Form.folder_row(f: Form) -> u64 {
+    for i in 0u64..f.lines.len() { if f.lines[i].field == Field.Folder { return i } }
+    assert false
+    0u64
+}
+
+/// The items in the order of the Tab key.
+fn Form.item(f: Form, index: u64) -> Item {
+    let folder = f.folder_row()
+    let rows = f.lines.len()
+    assert index < rows + 4u64
+    if index <= folder { return Item.Row(index) }
+    if index == folder + 1u64 { return Item.Browse }
+    if index <= rows { return Item.Row(index - 1u64) }
+    if index == rows + 1u64 { Item.File } else if index == rows + 2u64 { Item.Close }
+    else { Item.Save }
+}
+
+fn Form.item_at(f: Form, x: i64, y: i64) -> Option<Item> {
+    for i in 0u64..f.lines.len() + 4u64 {
+        let one = f.item(i)
+        let r = f.place(one)
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return .Some(one) }
+    }
+    assert f.lines.len() > 0u64
+    .None
+}
+
+/// The part of a row of choices that shows the `k`th.
+fn Form.choice_place(f: Form, i: u64, k: u64) -> raster.Rect {
+    let r = f.place(Item.Row(i))
+    let wide = (r.right - r.left) / f.choices.len.to_i64()
+    assert k < f.choices.len
+    assert wide > 0i64
+    raster.Rect {
+        left: r.left + k.to_i64() * wide, top: r.top,
+        right: r.left + (k.to_i64() + 1i64) * wide, bottom: r.bottom,
+    }
+}
+
+priv fn Form.text_size(f: Form) -> f64 { FORM_TEXT.to_f64() * f.scale }
+
+/// How far a field's text is moved to the left, so that the caret can be seen.
+priv fn Form.shift(f: Form, i: u64) -> f64 {
+    assert i < f.lines.len()
+    if f.focus != Item.Row(i) { return 0.0 }
+    let bytes: [u8; 256] = [0u8; 256]
+    let count = f.lines[i].entry.letters(f.lines[i].entry.caret, mut bytes)
+    let r = f.place(Item.Row(i))
+    let room = (r.right - r.left).to_f64() - 16.0 * f.scale
+    let past = outline.text_width(bytes[0u64..count], f.text_size()) - room
+    assert room > 0.0
+    if past > 0.0 { past } else { 0.0 }
+}
+
+/// Puts the caret where the user has clicked.
+fn Form.click_text(mut f: Form, i: u64, x: i64) {
+    let r = f.place(Item.Row(i))
+    let bytes: [u8; 256] = [0u8; 256]
+    let count = f.lines[i].entry.letters(f.lines[i].entry.size, mut bytes)
+    let wanted = (x - r.left).to_f64() - 6.0 * f.scale + f.shift(i)
+    let best: u64 = 0u64
+    let left = 0.0
+    for k in 0u64..count {
+        let wide = outline.text_width(bytes[k..k + 1u64], f.text_size())
+        if left + wide / 2.0 < wanted { best = k + 1u64 }
+        left += wide
+    }
+    assert best <= count
+    f.lines[i].entry.point(best)
+}
+
+/// Pixels of a part of the window.
+priv struct FormPart { area: raster.Rect, stride: u64 }
+
+/// Writes one line of text into `clip`, from `x` on.
+priv fn Form.write(
+    mut f: Form, sheet: FormPart, clip: raster.Rect, text: [u8], x: f64, colour: raster.Colour,
+    mut to: [u8],
+) {
+    let part = clip.meet(sheet.area)
+    if part.is_empty() || text.len == 0u64 { return }
+    assert text.len <= ENTRY_SHOWN
+    let at = (part.top - sheet.area.top).to_u64() * sheet.stride
+        + (part.left - sheet.area.left).to_u64() * 4u64
+    let size = f.text_size()
+    let end = to.len
+    assert at < end
+    f.tile.begin(part)
+    outline.add_text(mut f.tile, text, raster.Point {
+        x: x, y: (clip.top + clip.bottom).to_f64() / 2.0 + size * 0.357,
+    }, size)
+    f.tile.paint(colour, raster.Blend.Over, mut to[at..end], sheet.stride)
+}
+
+/// The same for words of ours, in the middle of `clip` or at its left edge.
+priv fn Form.say(
+    mut f: Form, sheet: FormPart, clip: raster.Rect, text: str, middle: bool,
+    colour: raster.Colour, mut to: [u8],
+) {
+    let bytes: [u8; 256] = [0u8; 256]
+    let count = std.num.min(text.len(), ENTRY_SHOWN)
+    for i in 0u64..count { bytes[i] = text.byte(i) }
+    let x = clip.left.to_f64()
+    if middle {
+        let wide = outline.text_width(bytes[0u64..count], f.text_size())
+        x += ((clip.right - clip.left).to_f64() - wide) / 2.0
+    }
+    assert count <= 256u64
+    f.write(sheet, clip, bytes[0u64..count], x, colour, mut to)
+}
+
+priv fn inner(r: raster.Rect, by: i64) -> raster.Rect {
+    assert by > 0i64
+    assert !r.is_empty()
+    raster.Rect { left: r.left + by, top: r.top + by, right: r.right - by, bottom: r.bottom - by }
+}
+
+/// A box with a line around it, which is thicker where the keys go.
+priv fn Form.frame(f: Form, sheet: FormPart, r: raster.Rect, on: bool, back: u32, mut to: [u8]) {
+    assert back <= 0xFF_FFFFu32
+    assert !r.is_empty()
+    fill_box(sheet.area, r, if on { PIN_LINE } else { FORM_RULE }, mut to, sheet.stride)
+    fill_box(sheet.area, inner(r, if on { 2i64 } else { 1i64 }), back, mut to, sheet.stride)
+}
+
+/// Paints `area`, a part of the window, into `to`.
+fn Form.paint(mut f: Form, area: raster.Rect, mut to: [u8], stride: u64) {
+    let sheet = FormPart { area: area, stride: stride }
+    assert !area.is_empty()
+    assert stride == (area.right - area.left).to_u64() * 4u64
+    fill_box(area, area, FORM_BACK, mut to, stride)
+    for i in 0u64..f.lines.len() { f.paint_row(sheet, i, mut to) }
+    let buttons: [(Item, str); 4] = [
+        (Item.Browse, "Choose..."), (Item.File, "Open File"), (Item.Close, "Cancel"),
+        (Item.Save, "Save"),
+    ]
+    for (item, label) in buttons {
+        let r = f.place(item)
+        if r.meet(area).is_empty() { continue }
+        let main = item == Item.Save
+        f.frame(sheet, r, f.focus == item, if main { PIN_LINE } else { FORM_PAPER }, mut to)
+        f.say(sheet, r, label, true, if main { PAPER } else { INK }, mut to)
+    }
+    let rows = f.lines.len().to_i64()
+    let line = f.box(
+        FORM_PAD, FORM_PAD + rows * FORM_ROW, FORM_WIDTH - 2i64 * FORM_PAD, FORM_BOX)
+    let words = f.words.clone()
+    f.say(sheet, line, words, false, if f.wrong { FORM_WRONG } else { INK }, mut to)
+}
+
+priv fn Form.paint_row(mut f: Form, sheet: FormPart, i: u64, mut to: [u8]) {
+    let r = f.place(Item.Row(i))
+    if r.top >= sheet.area.bottom || r.bottom <= sheet.area.top { return }
+    let on = f.focus == Item.Row(i)
+    let label = f.lines[i].label.clone()
+    assert label.len() > 0u64
+    let left = overlay.scaled(FORM_PAD, f.scale)
+    if f.lines[i].field == Field.Switch {
+        let side = overlay.scaled(18i64, f.scale)
+        let top = (r.top + r.bottom - side) / 2i64
+        let box = raster.Rect { left: r.left, top: top, right: r.left + side, bottom: top + side }
+        let yes = f.lines[i].index == 1u64
+        f.frame(sheet, box, on, if yes { PIN_LINE } else { FORM_PAPER }, mut to)
+        if yes { f.tick(sheet, box, mut to) }
+        let text = raster.Rect {
+            left: box.right + side / 2i64, top: r.top, right: r.right, bottom: r.bottom,
+        }
+        f.say(sheet, text, label, false, INK, mut to)
+        return
+    }
+    let name = raster.Rect { left: left, top: r.top, right: r.left - 4i64, bottom: r.bottom }
+    f.say(sheet, name, label, false, INK, mut to)
+    if f.lines[i].field == Field.Choice {
+        f.frame(sheet, r, on, FORM_PAPER, mut to)
+        for k in 0u64..f.choices.len {
+            let one = f.choice_place(i, k)
+            let chosen = f.lines[i].index == k
+            if chosen { fill_box(sheet.area, inner(one, 3i64), PIN_LINE, mut to, sheet.stride) }
+            f.say(sheet, one, f.choices[k], true, if chosen { PAPER } else { INK }, mut to)
+        }
+        return
+    }
+    f.paint_text(sheet, i, mut to)
+}
+
+/// A place in a square, in shares of its side.
+priv fn at_share(box: raster.Rect, x: f64, y: f64) -> raster.Point {
+    let side = (box.right - box.left).to_f64()
+    assert side > 0.0
+    assert x >= 0.0 && y >= 0.0
+    raster.Point { x: box.left.to_f64() + x * side, y: box.top.to_f64() + y * side }
+}
+
+/// White, in a box that is on.
+priv fn Form.tick(mut f: Form, sheet: FormPart, box: raster.Rect, mut to: [u8]) {
+    let part = box.meet(sheet.area)
+    if part.is_empty() { return }
+    let at = (part.top - sheet.area.top).to_u64() * sheet.stride
+        + (part.left - sheet.area.left).to_u64() * 4u64
+    let end = to.len
+    assert at < end
+    f.tile.begin(part)
+    f.tile.quad(at_share(box, 0.20, 0.54), at_share(box, 0.29, 0.44), at_share(box, 0.45, 0.60),
+        at_share(box, 0.45, 0.78))
+    f.tile.quad(at_share(box, 0.45, 0.78), at_share(box, 0.45, 0.60), at_share(box, 0.72, 0.25),
+        at_share(box, 0.82, 0.33))
+    f.tile.paint(PAPER, raster.Blend.Over, mut to[at..end], sheet.stride)
+}
+
+priv fn Form.paint_text(mut f: Form, sheet: FormPart, i: u64, mut to: [u8]) {
+    let r = f.place(Item.Row(i))
+    let on = f.focus == Item.Row(i)
+    let bytes: [u8; 256] = [0u8; 256]
+    let count = f.lines[i].entry.letters(f.lines[i].entry.size, mut bytes)
+    let size = f.text_size()
+    f.frame(sheet, r, on, FORM_PAPER, mut to)
+    let clip = inner(r, 3i64)
+    let x = r.left.to_f64() + 6.0 * f.scale - f.shift(i)
+    let wide = outline.text_width(bytes[0u64..count], size)
+    if on && f.lines[i].entry.all {
+        let chosen = raster.Rect {
+            left: x.to_i64(), top: clip.top + 2i64, right: (x + wide).to_i64() + 1i64,
+            bottom: clip.bottom - 2i64,
+        }
+        fill_box(sheet.area, chosen.meet(clip), FORM_CHOSEN, mut to, sheet.stride)
+    }
+    f.write(sheet, clip, bytes[0u64..count], x, INK, mut to)
+    if on && !f.lines[i].entry.all {
+        let before = f.lines[i].entry.letters(f.lines[i].entry.caret, mut bytes)
+        let at = (x + outline.text_width(bytes[0u64..before], size)).to_i64()
+        let caret = raster.Rect {
+            left: at, top: clip.top + 2i64, right: at + overlay.scaled(1i64, f.scale),
+            bottom: clip.bottom - 2i64,
+        }
+        assert caret.right > caret.left
+        fill_box(sheet.area, caret.meet(clip), 0x20_2020u32, mut to, sheet.stride)
+    }
+    if f.lines[i].field == Field.Colour {
+        let wanted = f.lines[i].entry.get()
+        if colour_word(wanted) is .Some(colour) {
+            let gap = overlay.scaled(8i64, f.scale)
+            let swatch = raster.Rect {
+                left: r.right + gap, top: r.top, right: r.right + gap + (r.bottom - r.top),
+                bottom: r.bottom,
+            }
+            f.frame(sheet, swatch, false, colour, mut to)
+        }
+    }
+}
+
+/// `#rrggbb` as one number.
+fn colour_word(name: str) -> Option<u32> {
+    if name.len() != 7u64 || name.byte(0u64) != 35u8 { return .None }
+    let word: u32 = 0u32
+    for i in 1u64..7u64 {
+        let .Some(digit) = hex_digit(name.byte(i)) else { return .None }
+        word = word << 4u32 | digit.to_u32()
+    }
+    assert word <= 0xFF_FFFFu32
+    .Some(word)
+}

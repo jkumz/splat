@@ -621,7 +621,7 @@ def test_button():
         if args:
             c.key(ENTER)
         else:
-            c.move(X + 175, Y + 251)  # The last of the ring around the selection.
+            c.move(X + 175, Y + 210)  # In the ring, left of the selection.
             c.click()
             c.sync()
         out, err = p.communicate(timeout=10)

@@ -6,6 +6,7 @@ pub const HELP: str = "Take a screenshot of an X11 desktop.
 usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
        splat gui    [-c] [--pin] [-p PATH] [-r] [-g] [-s] [-d MS] [--region WxH+X+Y]
                    [--font FAMILY]
+       splat settings
        splat full   [-c] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
        splat screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS] [--region WxH+X+Y]
 
@@ -16,6 +17,7 @@ usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
   gui              select, draw, then copy, save or accept
   full             all monitors in one picture
   screen           one monitor, by default the one under the pointer
+  settings         a window for the settings
   -n, --number N   which monitor, counted from 0
   -c, --clipboard  copy the picture
   --pin            keep the picture on the screen, on top (gui, screen)
@@ -62,9 +64,13 @@ pub struct Options {
     pub pack: bool
     /// Pin the picture.
     pub pin: bool
+    /// Show the window for the settings.
+    pub settings: bool
     /// Stay in the background.
     pub stay: bool
     pub hotkey: Option<x11.Chord>
+    /// The command line has named the hotkey, so the file does not count.
+    pub named_key: bool
     pub tray: bool
     pub notices: bool
     /// Started by the resident, which shows the messages.
@@ -121,6 +127,7 @@ priv fn parse_resident(args: Vec<str>, mut o: Options) fails { Usage } {
         if i + 1u64 == args.len() { fail Usage.Bad("--hotkey needs a key, such as Ctrl+Print") }
         let value = args[i + 1u64]
         o.hotkey = x11.parse_chord(value)
+        o.named_key = true
         if value != "none" && o.hotkey is .None {
             fail Usage.Bad("'${value}' is not a hotkey such as Print, F9 or Ctrl+Shift+S")
         }
@@ -151,7 +158,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         gui: false, geometry: false, hasty: false, again: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
         help: false, font: "", copy: false,
-        hold: false, pins: false, pack: false, pin: false, stay: false, hotkey: .None,
+        hold: false, pins: false, pack: false, pin: false, settings: false, stay: false,
+        hotkey: .None, named_key: false,
         tray: true, notices: true, tell: false,
         folder: "", style: files.usual_style(), ask: false,
         sizes: [0u32; 13], colour: .None, smooth: true,
@@ -165,6 +173,11 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "full" => { o.whole = true }
         "screen" => { o.whole = false }
         "gui" => { o.gui = true }
+        "settings" => {
+            let told = args.len() == 2u64 && args[1u64] == "--tell"
+            if args.len() != 1u64 && !told { fail Usage.Bad("settings takes no options") }
+            o.settings = true
+        }
         "hold" | "pins" | "pack" => {
             if args.len() != 1u64 { fail Usage.Bad("${args[0u64]} takes no options") }
             o.hold = args[0u64] == "hold"
@@ -172,7 +185,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
             o.pack = args[0u64] == "pack"
         }
         "-h" | "--help" | "help" => { o.help = true }
-        _ => fail Usage.Bad("unknown command '${args[0u64]}', expected gui, full or screen")
+        _ => fail Usage.Bad(
+            "unknown command '${args[0u64]}', expected gui, full, screen or settings")
     }
     while i < args.len() {
         let name = args[i]
@@ -218,6 +232,11 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     if o.gui && o.font.len() == 0u64 { o.font = s.font.clone() }
     if !s.notices { o.notices = false }
     if !s.tray { o.tray = false }
+    if o.stay && !o.named_key && s.hotkey.len() > 0u64 {
+        // A key that this program does not know leaves the usual one.
+        if s.hotkey == "none" { o.hotkey = .None }
+        else if x11.parse_chord(s.hotkey) is .Some(chord) { o.hotkey = .Some(chord) }
+    }
     o.smooth = s.smooth
     o.colour = s.colour
     o.sizes = s.sizes
