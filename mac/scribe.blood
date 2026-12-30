@@ -67,6 +67,7 @@ pub shareable extern service Inputs {
     @c_symbol("mac_selected") fn selected_call() -> std.ffi.CFn<fn(u64, u64) -> Range>
     @c_symbol("mac_marked") fn marked_call() -> std.ffi.CFn<fn(u64, u64) -> Range>
     @c_symbol("mac_has_marked") fn has_marked_call() -> std.ffi.CFn<fn(u64, u64) -> u8>
+    @c_symbol("mac_wants") fn wants_call() -> std.ffi.CFn<fn(u64, u64) -> u8>
     @c_symbol("mac_names") fn names_call() -> std.ffi.CFn<fn(u64, u64) -> u64>
     @c_symbol("mac_level") fn level_call() -> std.ffi.CFn<fn(u64, u64) -> u64>
     @c_symbol("mac_part") fn part_call()
@@ -115,13 +116,14 @@ priv fn bytes(words: u64) -> std.ffi.CSize {
     std.ffi.CSize.from_u64(words * 8u64)
 }
 
-/// The block of the view that a callback was made for.
-priv fn block_of(view: u64) -> u64 needs { Inputs } {
+/// The block of the view that a callback was made for, or nothing while no text is typed. macOS
+/// asks views whenever it likes, also as soon as their window has the keyboard.
+priv fn block_of(view: u64) -> Option<u64> needs { Inputs } {
+    assert view != 0u64
     let word: [u64; 1] = [0u64]
     let _ = Inputs.get_word(Object { raw: view }, STATE_NAME, mut word)
-    assert word[0u64] != 0u64
     assert word[0u64] % 8u64 == 0u64
-    word[0u64]
+    if word[0u64] == 0u64 { .None } else { .Some(word[0u64]) }
 }
 
 /// Copies the draft out of the block at `at`.
@@ -204,7 +206,7 @@ priv fn thick_part(text: u64) -> Part needs { Inputs, Kit, Hands } {
 @c_fn("mac_insert")
 pub fn on_insert(view: u64, _name: u64, text: u64, place: u64, length: u64) {
     provide { std.Unsafe } { provide { Inputs, Shots, Kit, Panes, Hands } {
-        let at = block_of(view)
+        let .Some(at) = block_of(view) else { return }
         let d = take_draft(at)
         let units: [u16; 4096] = [0u16; 4096]
         let size = units_from(text, mut units)
@@ -219,7 +221,7 @@ pub fn on_mark(
     view: u64, _name: u64, text: u64, inner: u64, inner_length: u64, place: u64, length: u64,
 ) {
     provide { std.Unsafe } { provide { Inputs, Shots, Kit, Panes, Hands } {
-        let at = block_of(view)
+        let .Some(at) = block_of(view) else { return }
         let d = take_draft(at)
         let units: [u16; 4096] = [0u16; 4096]
         let size = units_from(text, mut units)
@@ -237,7 +239,7 @@ pub fn on_mark(
 @c_fn("mac_unmark")
 pub fn on_unmark(view: u64, _name: u64) {
     provide { std.Unsafe } { provide { Inputs, Shots, Kit, Panes } {
-        let at = block_of(view)
+        let .Some(at) = block_of(view) else { return }
         let d = take_draft(at)
         d.settle()
         give_draft(at, d)
@@ -249,7 +251,7 @@ pub fn on_unmark(view: u64, _name: u64) {
 @c_fn("mac_command")
 pub fn on_command(view: u64, _name: u64, _command: u64) {
     provide { std.Unsafe } { provide { Inputs } {
-        let at = block_of(view)
+        let .Some(at) = block_of(view) else { return }
         let d = take_draft(at)
         d.commands += 1u64
         give_draft(at, d)
@@ -259,15 +261,16 @@ pub fn on_command(view: u64, _name: u64, _command: u64) {
 @c_fn("mac_selected")
 pub fn on_selected(view: u64, _name: u64) -> Range {
     provide { std.Unsafe } { provide { Inputs } {
-        let d = take_draft(block_of(view))
-        Range { place: d.caret, length: 0u64 }
+        let .Some(at) = block_of(view) else { return Range { place: NOWHERE, length: 0u64 } }
+        Range { place: take_draft(at).caret, length: 0u64 }
     } }
 }
 
 @c_fn("mac_marked")
 pub fn on_marked(view: u64, _name: u64) -> Range {
     provide { std.Unsafe } { provide { Inputs } {
-        let d = take_draft(block_of(view))
+        let .Some(at) = block_of(view) else { return Range { place: NOWHERE, length: 0u64 } }
+        let d = take_draft(at)
         if d.is_composing() { Range { place: d.from, length: d.to - d.from } }
         else { Range { place: NOWHERE, length: 0u64 } }
     } }
@@ -276,16 +279,21 @@ pub fn on_marked(view: u64, _name: u64) -> Range {
 @c_fn("mac_has_marked")
 pub fn on_has_marked(view: u64, _name: u64) -> u8 {
     provide { std.Unsafe } { provide { Inputs } {
-        if take_draft(block_of(view)).is_composing() { 1u8 } else { 0u8 }
+        let .Some(at) = block_of(view) else { return 0u8 }
+        if take_draft(at).is_composing() { 1u8 } else { 0u8 }
     } }
 }
 
 /// The attributes that `thick_part` reads.
 @c_fn("mac_names")
 pub fn on_names(view: u64, _name: u64) -> u64 {
-    provide { std.Unsafe } { provide { Inputs } {
+    provide { std.Unsafe } { provide { Inputs, Shots } {
+        let .Some(at) = block_of(view) else {
+            let .Some(arrays) = Shots.class(c"NSArray") else { return 0u64 }
+            return Shots.no_items(arrays).raw
+        }
         let names: [u64; 1] = [0u64]
-        let _ = Inputs.load(mut names, block_of(view) + NAMES_AT * 8u64, bytes(1u64))
+        let _ = Inputs.load(mut names, at + NAMES_AT * 8u64, bytes(1u64))
         assert names[0u64] != 0u64
         names[0u64]
     } }
@@ -299,7 +307,8 @@ pub fn on_level(_view: u64, _name: u64) -> u64 { LEVEL.to_u64() }
 @c_fn("mac_part")
 pub fn on_part(view: u64, _name: u64, place: u64, length: u64, real: u64) -> u64 {
     provide { std.Unsafe } { provide { Inputs, Kit } {
-        let d = take_draft(block_of(view))
+        let .Some(at) = block_of(view) else { return 0u64 }
+        let d = take_draft(at)
         let .Some(p) = d.part_of(place, length) else { return 0u64 }
         if real != 0u64 { let _ = Inputs.save(real, [p.from, p.to - p.from], bytes(2u64)) }
         let .Some(texts) = Kit.class(c"NSString") else { return 0u64 }
@@ -317,7 +326,9 @@ pub fn on_part(view: u64, _name: u64, place: u64, length: u64, real: u64) -> u64
 pub fn on_place(view: u64, _name: u64, place: u64, length: u64, real: u64) -> Rect {
     provide { std.Unsafe } { provide { Inputs } {
         let at: [f64; 4] = [0.0; 4]
-        let _ = Inputs.load_place(mut at, block_of(view) + PLACE_AT * 8u64, bytes(4u64))
+        if block_of(view) is .Some(block) {
+            let _ = Inputs.load_place(mut at, block + PLACE_AT * 8u64, bytes(4u64))
+        }
         if real != 0u64 { let _ = Inputs.save(real, [place, length], bytes(2u64)) }
         Rect { x: at[0u64], y: at[1u64], width: at[2u64], height: at[3u64] }
     } }
@@ -325,6 +336,15 @@ pub fn on_place(view: u64, _name: u64, place: u64, length: u64, real: u64) -> Re
 
 @c_fn("mac_index")
 pub fn on_index(_view: u64, _name: u64, _x: f64, _y: f64) -> u64 { NOWHERE }
+
+/// Only while a text is typed. Otherwise macOS would start its input methods for the whole
+/// selector, which takes memory and could keep letters that are shortcuts.
+@c_fn("mac_wants")
+pub fn on_wants(view: u64, _name: u64) -> u8 {
+    provide { std.Unsafe } { provide { Inputs } {
+        if block_of(view) is .Some(_) { 1u8 } else { 0u8 }
+    } }
+}
 
 /// What a key press came to.
 @derive(Copy, Eq)
@@ -402,8 +422,8 @@ priv fn text_view_class() -> Object needs { Shots, Kit, Layers, Inputs } fails {
     let good = Inputs.add_word(
         made, STATE_NAME, std.ffi.CSize.from_u64(8u64), POINTER_ALIGN, c"Q",
     ) && add_changes(made) && add_answers(made)
-        && Layers.add_method(
-            made, Layers.selector(c"acceptsFirstResponder"), Layers.yes_call(), c"B@:",
+        && Inputs.add_flag(
+            made, Layers.selector(c"acceptsFirstResponder"), Inputs.wants_call(), c"B@:",
         )
     if !good { fail Error.Memory }
     let protocol = Inputs.protocol(c"NSTextInputClient")
@@ -467,7 +487,10 @@ pub fn Scribe.start(mut s: Scribe, window: Object, text: [u8], caret: u64)
     let view = Kit.view_of(window)
     let _ = Inputs.set_word(view, STATE_NAME, s.at)
     let _ = Inputs.listen(window, .Some(view))
-    let .Some(context) = Inputs.context(view) else { return }
+    let .Some(context) = Inputs.context(view) else {
+        let _ = Inputs.set_word(view, STATE_NAME, 0u64)
+        return
+    }
     s.context = .Some(context)
     s.window = window
     // The first key would be lost if another text were still thought to be the current one.
@@ -545,10 +568,13 @@ pub fn Scribe.settle(mut s: Scribe) needs { Inputs } {
     assert s.at != 0u64
 }
 
-/// The text is finished. The window's keys are its own again.
-pub fn Scribe.stop(mut s: Scribe) needs { Inputs } {
+/// The text is finished. The window's keys are its own again, and its view forgets the block.
+pub fn Scribe.stop(mut s: Scribe) needs { Kit, Inputs } {
     s.settle()
-    if s.is_on() { let _ = Inputs.listen(s.window, .None) }
+    if s.is_on() {
+        let _ = Inputs.listen(s.window, .None)
+        let _ = Inputs.set_word(Kit.view_of(s.window), STATE_NAME, 0u64)
+    }
     s.context = .None
     assert !s.is_on()
 }

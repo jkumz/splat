@@ -1,0 +1,115 @@
+/// Asks our text view everything that macOS asks, before, while and after a text is typed.
+///
+/// macOS asks at times of its own choosing: a view that answered only while typing ended the
+/// selector as soon as it opened. Nothing of this needs a key press or an input method.
+namespace mac_check
+
+const NONE_THERE: u64 = 0x7FFF_FFFF_FFFF_FFFFu64
+const ROUNDS: u64 = 3u64
+
+@target(os: "macos")
+priv shareable extern service Asks {
+    @objc("insertText:replacementRange:")
+    fn insert(view: mac.Object, text: mac.Object, move place: mac.Range)
+    @objc("setMarkedText:selectedRange:replacementRange:")
+    fn mark(view: mac.Object, text: mac.Object, move inner: mac.Range, move place: mac.Range)
+    @objc("unmarkText") fn unmark(view: mac.Object)
+    @objc("doCommandBySelector:") fn command(view: mac.Object, name: u64)
+    @objc("selectedRange") fn caret(view: mac.Object) -> mac.Range
+    @objc("markedRange") fn marked(view: mac.Object) -> mac.Range
+    @objc("hasMarkedText") fn has_marked(view: mac.Object) -> bool
+    @objc("validAttributesForMarkedText") fn names(view: mac.Object) -> Option<mac.Object>
+    @objc("count") fn count(list: mac.Object) -> u64
+    @objc("windowLevel") fn level(view: mac.Object) -> i64
+    @objc("attributedSubstringForProposedRange:actualRange:")
+    fn part(view: mac.Object, move at: mac.Range, real: u64) -> Option<mac.Object>
+    @objc("length") fn length(text: mac.Object) -> u64
+    @objc("firstRectForCharacterRange:actualRange:")
+    fn place(view: mac.Object, move at: mac.Range, real: u64) -> mac.Rect
+    @objc("acceptsFirstResponder") fn wants(view: mac.Object) -> bool
+}
+
+priv fn range(place: u64, length: u64) -> mac.Range {
+    assert length <= NONE_THERE
+    mac.Range { place: place, length: length }
+}
+
+/// How many attributes the view knows. Nothing if it gives no list at all.
+priv fn count_names(view: mac.Object) -> Option<u64> needs { Asks } {
+    let .Some(list) = Asks.names(view) else { return .None }
+    let count = Asks.count(list)
+    assert count <= 1u64
+    .Some(count)
+}
+
+/// The first answer that is wrong, or nothing.
+priv fn ask_idle(view: mac.Object) -> Option<str> needs { Asks, mac.Kit } {
+    if Asks.wants(view) { return .Some("wants the keyboard") }
+    if count_names(view) != .Some(0u64) { return .Some("no empty list of attributes") }
+    if Asks.caret(view).place != NONE_THERE { return .Some("a caret without a text") }
+    if Asks.marked(view).place != NONE_THERE { return .Some("a marked part without a text") }
+    if Asks.has_marked(view) { return .Some("marked without a text") }
+    if Asks.part(view, range(0u64, 1u64), 0u64) is .Some(_) { return .Some("a part of nothing") }
+    if Asks.place(view, range(0u64, 0u64), 0u64).width != 0.0 { return .Some("a place") }
+    let .Some(texts) = mac.Kit.class(c"NSString") else { return .Some("no NSString") }
+    // Too late or too early: nothing may happen.
+    let text = mac.Kit.text(texts, c"x")
+    Asks.insert(view, text, range(NONE_THERE, 0u64))
+    Asks.mark(view, text, range(1u64, 0u64), range(NONE_THERE, 0u64))
+    Asks.unmark(view)
+    Asks.command(view, 0u64)
+    .None
+}
+
+/// The same while "ab" is typed with the caret at its end.
+priv fn ask_busy(view: mac.Object, s: mac.Scribe) -> Option<str>
+    needs { Asks, mac.Kit, mac.Inputs } {
+    assert s.is_on()
+    let .Some(texts) = mac.Kit.class(c"NSString") else { return .Some("no NSString") }
+    if !Asks.wants(view) { return .Some("does not want the keyboard") }
+    if count_names(view) != .Some(1u64) { return .Some("not one attribute") }
+    if Asks.level(view) < 1i64 { return .Some("a low window") }
+    if Asks.caret(view).place != 2u64 { return .Some("the caret is not at the end") }
+    // A letter with an accent, and an emoji, which is two units.
+    Asks.insert(view, mac.Kit.text(texts, c"é😀"), range(NONE_THERE, 0u64))
+    if Asks.caret(view).place != 5u64 { return .Some("the caret after typing") }
+    Asks.mark(view, mac.Kit.text(texts, c"にほ"), range(2u64, 0u64), range(NONE_THERE, 0u64))
+    let m = Asks.marked(view)
+    if !Asks.has_marked(view) || m.place != 5u64 || m.length != 2u64 {
+        return .Some("the marked part is ${m.place}+${m.length}")
+    }
+    let part = Asks.part(view, range(5u64, 9u64), 0u64)
+    if part is .Some(p) { if Asks.length(p) != 2u64 { return .Some("the length of a part") } }
+    else { return .Some("no part") }
+    Asks.insert(view, mac.Kit.text(texts, c"日"), range(NONE_THERE, 0u64))
+    if Asks.has_marked(view) { return .Some("still marked") }
+    Asks.command(view, 0u64)
+    let d = s.draft()
+    if d.size != 6u64 || d.caret != 6u64 || d.commands != 1u64 { return .Some("the text itself") }
+    .None
+}
+
+/// Starts and ends typing several times in a window that has the keyboard, and says how it went.
+priv fn ask_all(app: mac.App, window: mac.Object) needs {
+    Asks, mac.System, mac.Shots, mac.Kit, mac.Inputs, std.sys.Stdio, std.sys.Clock,
+} fails { mac.Error } {
+    let view = mac.Kit.view_of(window)
+    let s = mac.Scribe.new()
+    for i in 1u64..=ROUNDS {
+        if ask_idle(view) is .Some(wrong) { return complain("idle", i, wrong) }
+        s.start(window, [97u8, 98u8], 2u64)?
+        if !s.is_on() { return complain("start", i, "macOS gave no input context") }
+        app.run_for(0.3)?
+        if ask_busy(view, s) is .Some(wrong) { return complain("typing", i, wrong) }
+        s.stop()
+        app.run_for(0.3)?
+    }
+    assert !s.is_on()
+    std.sys.Stdio.eprintln("PASS the text view answers before, while and after typing")
+}
+
+priv fn complain(when: str, round: u64, wrong: str) needs { std.sys.Stdio } {
+    assert wrong.len() > 0u64
+    assert round <= ROUNDS
+    std.sys.Stdio.eprintln("FAIL the text view, ${when}, round ${round}: ${wrong}")
+}

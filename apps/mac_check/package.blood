@@ -3,5 +3,22 @@ Package {
     name: "mac_check"
     entry: "mac_check.main"
     deps: [Dep { name: "mac", caps: [], allow_ffi: true }]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: [
+            "insertText:replacementRange:",
+            "setMarkedText:selectedRange:replacementRange:",
+            "unmarkText",
+            "doCommandBySelector:",
+            "selectedRange",
+            "markedRange",
+            "hasMarkedText",
+            "validAttributesForMarkedText",
+            "count",
+            "windowLevel",
+            "attributedSubstringForProposedRange:actualRange:",
+            "length",
+            "firstRectForCharacterRange:actualRange:",
+            "acceptsFirstResponder",
+        ]
+    }
 }

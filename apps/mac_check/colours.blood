@@ -79,7 +79,7 @@ priv fn compare(s: mac.Surface) -> (u64, u64) needs { mac.System, mac.Shots }
 /// Shows the known colours, checks them, and leaves them there for other programs to capture.
 fn colours(seconds: u32) needs {
     mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Inputs, mac.Start,
-    std.sys.Stdio, std.sys.Clock,
+    Asks, std.sys.Stdio, std.sys.Clock,
 } fails { mac.Error } {
     let number = mac.main_display()?
     let app = mac.App.start()?
@@ -89,12 +89,15 @@ fn colours(seconds: u32) needs {
     assert wrong == 0u64
     let cover = app.freeze(number, known)?
     cover.appear()
+    cover.take_keys()
     app.run_for(1.0)?
+    ask_all(app, cover.window)?
     let seen = mac.capture(number, 1i64)?
     assert seen.width == known.width && seen.height == known.height
     let (count, most) = compare(seen)?
+    let word = if count == 0u64 { "PASS" } else { "FAIL" }
     std.sys.Stdio.eprintln(
-        "colours: ${count} of ${seen.width * seen.height} pixels differ, by ${most} at most")
+        "${word} known colours: ${count} of ${seen.width * seen.height} pixels differ, by ${most}")
     app.run_for(seconds.to_f64())?
     cover.close()
     app.run_for(0.2)?

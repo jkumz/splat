@@ -1,11 +1,15 @@
 #!/bin/bash
-# check.sh [--no-tray] [KEY]: every check that needs a real Mac, once, and installs this build.
+# check.sh [--only "STEP..."] [--no-tray] [KEY]: every check that needs a real Mac, once, and installs this build.
 #
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
+# Steps for --only: colours clipboard waiting captures typing displays pins installed
+# menu.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
+steps="colours clipboard waiting captures typing displays pins installed menu"
+if [ "${1:-}" = --only ]; then steps=$2; shift 2; fi
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work" taken.txt' EXIT
 trap 'exit 130' INT TERM
@@ -28,10 +32,12 @@ others() {
 pixels() { sips -s format bmp "$1" --out "$2" > /dev/null 2>&1 && [ -s "$2" ]; }
 
 colours() {
-    echo "== 1. Colours. The screen shows small coloured squares for 15 seconds. Hands off."
+    echo "== Colours. The screen shows small coloured squares for 15 seconds. Hands off."
     sleep 2
     STEP=15 ./mac_check colours 2>&1 & pid=$!
-    sleep 5
+    sleep 8
+    # Without the squares the rest would compare a screen on which things move.
+    if ! kill -0 "$pid" 2> /dev/null; then echo "FAIL the squares are gone"; pid=""; return; fi
     ./shot screen -r > "$work/ours.png"
     screencapture -x -m "$work/apple.png"
     wait "$pid"; pid=""
@@ -44,7 +50,7 @@ colours() {
 }
 
 clipboard() {
-    echo "== 2. Clipboard."
+    echo "== Clipboard."
     ./shot screen -c -p "$work/copied.png" > /dev/null
     osascript -e "set f to open for access POSIX file \"$work/pasted.png\" with write permission" \
         -e 'write (the clipboard as «class PNGf») to f' -e 'close access f' > /dev/null
@@ -53,8 +59,14 @@ clipboard() {
     else echo "FAIL the clipboard has something else"; fi
 }
 
-# Starts the waiting program with these words and measures it after 5 seconds.
 waiting() {
+    echo "== What waiting costs, with the icon and without."
+    waiting_with
+    waiting_with --no-tray
+}
+
+# Starts the waiting program with these words and measures it after 5 seconds.
+waiting_with() {
     ./shot stay ${1+"$@"} --hotkey Ctrl+Alt+Cmd+K & pid=$!
     sleep 5
     memory "$pid" "waiting $*"
@@ -62,7 +74,7 @@ waiting() {
 }
 
 captures() {
-    echo "== 4. 100 captures, about two minutes. Nothing shows."
+    echo "== 100 captures, about two minutes. Nothing shows."
     rm -f taken.txt
     others "before"
     ./mac_check starts 2>&1
@@ -71,23 +83,26 @@ captures() {
 }
 
 typing() {
-    echo "== 5. Text. Drag a large selection, press T, click inside it. Then type:"
-    echo "   a few words; Option+E and then E; Cmd+V; Ctrl+Cmd+Space and pick two emoji."
-    echo "   If you use Chinese or Japanese, switch to it and type some, too."
-    echo "   Then Escape once, and Enter."
+    echo "== Text. Read this first. When you press Return here, the screen goes dark: that is Shot."
+    echo "   1. Drag a large selection with the mouse."
+    echo "   2. Press T, then click inside the selection. Now you can type."
+    echo "   3. Type a few words. Then press Option+E, let go, and press E: that gives é."
+    echo "   4. Press Cmd+V: 'pasted: zażółć 日本' and a thumb appear."
+    echo "   5. Press Ctrl+Cmd+Space, pick two emoji, close that window."
+    echo "   6. Press Escape once to finish the text, then Enter. The picture opens."
     printf 'pasted: zażółć 日本 👍🏽' | pbcopy
-    wait_for "Ready"
-    SHOT_STATS=1 ./shot gui -p "$work/text.png" 2>&1 | grep -i footprint
-    [ -s "$work/text.png" ] && open "$work/text.png"
+    wait_for "To start"
+    SHOT_STATS=1 ./shot gui -p "$work/text.png" 2>&1 | grep -E 'footprint|shot:|trap|mac:'
+    if [ ! -s "$work/text.png" ]; then echo "FAIL no picture from the text step"; return; fi
+    open "$work/text.png"
     ask "Was the accent an é, and did the pasted words appear?"
     ask "Did the emoji window open, and do the emoji look like Apple's, not blurred?"
-    ask "If you tried Chinese or Japanese: did the list of words show, next to the text?"
 }
 
 displays() {
     local count
     count=$(system_profiler SPDisplaysDataType 2> /dev/null | grep -c Resolution)
-    echo "== 6. Displays: $count"
+    echo "== Displays: $count"
     if [ "$count" -lt 2 ]; then echo "SKIPPED needs a second display"; return; fi
     echo "   A selector opens on all of them. Select on one, then on the other, draw there, Enter."
     wait_for "Ready"
@@ -98,9 +113,10 @@ displays() {
 
 pins() {
     local pinned
-    echo "== 7. A pin. Drag a small selection and press Enter. It stays on the screen."
+    echo "== A pin. When you press Return here, the screen goes dark again. Drag a small"
+    echo "   selection and press Enter. The picture stays on the screen, on top."
     if pgrep -f "shot pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
-    wait_for "Ready"
+    wait_for "To start"
     ./shot gui --pin
     pinned=$(pgrep -f "shot pins" | head -1)
     if [ -z "$pinned" ]; then echo "FAIL no pin"; return; fi
@@ -113,18 +129,21 @@ pins() {
 }
 
 installed() {
-    echo "== 8. Install this build, and its icon."
+    echo "== Install this build, and its icon."
     ./install.sh ${1+"$@"} || { echo "FAIL not installed"; return; }
-    wait_for "Press the hotkey, allow Shot in System Settings, press it again until the selector
-   opens, Escape"
-    ask "Did the selector open?"
-    case " $* " in *" --no-tray "*) ;; *)
-        ask "Is there an icon in the menu bar, and does Take Screenshot in its menu work?"
-        ask "Do Edit Settings and Open Screenshots Folder open the right things?"
-        ask "Choose Use Changed Settings, then press the hotkey. Does it still work?";;
-    esac
+    echo "   Press the hotkey and allow Shot in System Settings. Then press the hotkey again:"
+    echo "   the screen goes dark. Drag a selection, wait 3 seconds, then press Escape."
+    wait_for "When that is done"
+    ask "Did the screen stay dark until you pressed Escape?"
     number=$(launchctl print "gui/$(id -u)/shot.hotkey" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p')
     if [ -n "$number" ]; then memory "$number" "Shot.app"; else echo "FAIL Shot.app does not run"; fi
+}
+
+menu() {
+    case " $* " in *" --no-tray "*) return;; esac
+    ask "Is there an icon in the menu bar, and does Take Screenshot in its menu work?"
+    ask "Do Edit Settings and Open Screenshots Folder open the right things?"
+    ask "Choose Use Changed Settings, then press the hotkey. Does it still work?"
 }
 
 {
@@ -133,16 +152,7 @@ installed() {
     trap '[ -n "$pid" ] && kill "$pid" 2> /dev/null' EXIT
     trap 'exit 130' INT TERM PIPE
     echo "Shot $(shasum shot | cut -c1-8), macOS $(sw_vers -productVersion)"
-    colours
-    clipboard
-    echo "== 3. What waiting costs, with the icon and without."
-    waiting
-    waiting --no-tray
-    captures
-    typing
-    displays
-    pins
-    installed ${1+"$@"}
+    for step in $steps; do "$step" ${1+"$@"}; done
     echo "== Done"
 } 2>&1 | tee check.txt
 grep -E '^(FAIL|SKIPPED|ANSWER)' check.txt | grep -v ' yes$'

@@ -3,6 +3,7 @@
 /// Every line is `mac_check MODE STEP NOW PEAK`, in KiB. `NOW` is what Activity Monitor shows.
 /// Nothing is written to disk, no picture leaves the program. How the pixels are checked:
 /// `colours.blood`.
+/// How the text view is asked: `asking.blood`.
 namespace mac_check
 
 const USAGE: str = """
@@ -221,7 +222,7 @@ priv fn starts(run: Run) needs {
 }
 
 priv fn choose(run: Run, rest: [str]) needs {
-    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs, mac.Start,
+    mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs, mac.Start, Asks,
     std.sys.Stdio, std.sys.Clock,
 } fails { mac.Error } {
     assert run.mode.len() > 0u64
@@ -269,7 +270,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     provide { std.Unsafe } {
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Keys, mac.Layers, mac.Inputs,
-            mac.Start,
+            mac.Start, Asks,
         } {
             choose(run, args[1u64..args.len()]) catch {
                 e => std.sys.Stdio.eprintln("mac_check ${run.mode}: ${word_of(e)}")

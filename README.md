@@ -52,7 +52,7 @@ Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts 
 | Waiting for the hotkey, before and after four captures | 3.7 and 4.4 |
 | Selecting | 13 to 14 |
 | With two long lines | 18 |
-| Waiting with the menu bar icon | about 3 more, from a test program |
+| Waiting with the menu bar icon | 8.2 to 9; more than twice as much |
 | With text | 20, before the last saving |
 | Two small pins, and after a menu, a copy and a save | 9 to 15, and 17.8 |
 | Stock Flameshot 13.3.0, waiting | 199, and 267 after 3.5 days |

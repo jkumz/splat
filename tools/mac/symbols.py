@@ -25,7 +25,7 @@ HEADERS = [
     for framework, version, names in [
         ("AppKit", "C", "NSApplication NSWindow NSView NSScreen NSStatusBar NSStatusItem NSButton "
          "NSStatusBarButton NSEvent NSPanel NSPasteboard NSCursor NSMenu NSMenuItem "
-         "NSImage NSTextInputContext NSTextInputClient"),
+         "NSResponder NSImage NSTextInputContext NSTextInputClient"),
         ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding NSObject "
          "NSDictionary NSUserDefaults NSAttributedString"),
         ("QuartzCore", "A", "CALayer CATransaction"),

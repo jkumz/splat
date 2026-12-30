@@ -90,6 +90,8 @@ pub fn Front.run(mut f: Front) -> select.Verdict
             verdict = select.Verdict.Cancel
         }
     }
+    // The window may be asked until it is gone.
+    f.scribe.stop()
     f.wall.close()
     while !f.inner.settle()? { let _ = mac.System.alarm(ALIVE_SECONDS) }
     assert verdict != select.Verdict.Open
