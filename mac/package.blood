@@ -38,7 +38,7 @@ Package {
             "setDisableActions:", "setEdgeAntialiasingMask:", "setFrame:", "setHidden:",
             "setOpacity:", "timestamp", "type",
             "clock_gettime_nsec_np",
-            "pipe", "write", "read", "close", "poll", "memset", "memcpy", "mainScreen", "frame",
+            "pipe", "write", "read", "close", "poll", "memset", "calloc", "_Block_copy", "_Block_release", "memcpy", "mainScreen", "frame",
             "_NSGetExecutablePath", "_NSGetEnviron", "_NSGetArgv", "setenv", "unsetenv",
             "execv", "posix_spawn", "waitpid",
             "socket", "socketpair", "bind", "connect", "listen", "accept", "setsockopt", "fcntl",

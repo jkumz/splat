@@ -4,10 +4,10 @@
 /// is five words, so we lay it out ourselves. The layout is part of Apple's ABI.
 namespace mac
 
-/// Words 0 and 1 describe the block, words 2 to 6 are the block: class, flags, function,
-/// description, and the pipe that belongs to us.
-const BLOCK_WORDS: u64 = 7u64
-const BLOCK_AT: u64 = 2u64
+/// The class, flags, function, description, and the pipe that belongs to us.
+const BLOCK_WORDS: u64 = 5u64
+/// The description: a word that is kept free, and the size of the block.
+const DESCRIPTION_WORDS: u64 = 2u64
 const BLOCK_SIZE: u64 = 40u64
 const POLLIN: i32 = 1i32
 const ANSWER_SIZE: u64 = 16u64
@@ -18,10 +18,15 @@ pub shareable extern service Blocks {
     fn answer_call() -> std.ffi.CFn<fn(std.ffi.Ptr<u64>, u64, u64) -> ()>
     fn keep(o: u64) -> u64 = "objc_retain"
     fn drop(o: u64) = "objc_release"
+    fn copy(@ptr block: [u64]) -> u64 = "_Block_copy"
+    fn let_go(block: u64) = "_Block_release"
+    fn zeroes(count: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc"
+    fn write(to: u64, @ptr from: [u64], size: std.ffi.CSize) -> u64 = "memcpy"
     @objc("code") fn code(error: Object) -> i64
 }
 
-/// A question to the system. `words` must stay where they are until the answer is there.
+/// A question to the system. `words` are copied when the system takes them. Their description is
+/// not: every copy points at the one that we made.
 pub struct Question {
     priv words: Vec<u64>
     priv near: i32
@@ -45,28 +50,37 @@ pub fn on_answer(block: std.ffi.Ptr<u64>, thing: u64, error: u64) {
     }
 }
 
+/// Says what the block is. This memory is never given back: the system still reads it when it
+/// lets go of its last copy, on a thread of its own and long after the answer.
+priv fn describe() -> u64 needs { Blocks } fails { Error } {
+    let size = DESCRIPTION_WORDS * 8u64
+    let at = Blocks.zeroes(std.ffi.CSize.from_u64(1u64), std.ffi.CSize.from_u64(size))
+    if at == 0u64 { fail Error.Memory }
+    let words: [u64; 2] = [0u64, BLOCK_SIZE]
+    assert BLOCK_SIZE == BLOCK_WORDS * 8u64
+    let _ = Blocks.write(at, words, std.ffi.CSize.from_u64(size))
+    at
+}
+
 pub fn Question.new() -> Question needs { System, Blocks } fails { Error } {
     let both: [i32; 2] = [-1i32; 2]
     if System.pipe(mut both) != 0i32 { fail Error.Memory }
     assert both[0u64] >= 0i32
     assert both[1u64] > both[0u64]
     let words = std.Vec.filled<u64>(BLOCK_WORDS, 0u64)
-    // `memset` of nothing gives the address back.
-    let at = System.fill(mut words, 0i32, std.ffi.CSize.from_u64(0u64))
-    words[1u64] = BLOCK_SIZE
-    words[2u64] = symbol_anywhere(c"_NSConcreteStackBlock")?
-    words[3u64] = 0u64
-    words[4u64] = Blocks.answer_call().raw()
-    words[5u64] = at
-    words[6u64] = both[1u64].to_u64()
+    words[0u64] = symbol_anywhere(c"_NSConcreteStackBlock")?
+    words[1u64] = 0u64
+    words[2u64] = Blocks.answer_call().raw()
+    words[3u64] = describe()?
+    words[4u64] = both[1u64].to_u64()
     Question { words: move words, near: both[0u64], far: both[1u64] }
 }
 
 /// What to pass where the system wants a block.
 pub fn Question.block(q: Question) -> [u64] from { q } {
     assert q.words.len() == BLOCK_WORDS
-    assert q.words[5u64] != 0u64
-    q.words[BLOCK_AT..BLOCK_WORDS]
+    assert q.words[3u64] != 0u64
+    q.words.view_of()
 }
 
 /// Waits for the answer. The object is ours to release.
@@ -85,4 +99,23 @@ pub fn Question.wait(mut q: Question, wait_ms: i32) -> Object needs { System } f
     q.near = -1i32
     if words[0u64] == 0u64 { fail Error.Refused(words[1u64]) }
     Object { raw: words[0u64] }
+}
+
+/// Lets a copy of a question's block go after the question itself is gone and its memory used for
+/// something else, as the system may do. Ends the program if the copy still needs that memory.
+pub fn outlive() needs { System, Blocks } fails { Error } {
+    let copy: u64 = 0u64
+    {
+        let question = Question.new()?
+        copy = Blocks.copy(question.block())
+        let _ = System.close(question.near)
+        let _ = System.close(question.far)
+    }
+    assert copy != 0u64
+    let others = std.Vec.with_capacity<Vec<u64>>(64u64)
+    for words in 1u64..65u64 {
+        others.push(std.Vec.filled<u64>(words % 8u64 + 1u64, 0xFFFF_FFFF_FFFF_FFFFu64))
+    }
+    Blocks.let_go(copy)
+    assert others.len() == 64u64
 }

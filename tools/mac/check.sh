@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu practice pin_practice files panels panel settings unsaved.
+# menu practice pin_practice files panels panel settings unsaved crashes.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -239,15 +239,37 @@ unsaved() {
     chmod 755 "$work/shut"
 }
 
-# A pin copies itself 100 times and closes. Its memory has to come to rest.
+# macOS lets go of what we gave it whenever it likes, even after we are done with it.
+crashes() {
+    local i said failed=0
+    echo "== What macOS keeps for longer than we do, then 100 captures. Nothing shows, about a minute."
+    if [ -x ./mac_check_before ]; then
+        ./mac_check_before blocks > "$work/said" 2>&1
+        if grep -q "crash: SIG" "$work/said"; then echo "PASS the program before the fix crashes: $(grep -m1 "crash: SIG" "$work/said")"
+        else echo "FAIL the program before the fix does not crash: $(tail -1 "$work/said")"; fi
+    fi
+    ./mac_check blocks > "$work/said" 2>&1
+    if grep -q "100 were let go" "$work/said"; then echo "PASS no crash after the fix"
+    else echo "FAIL $(head -3 "$work/said" | tr '\n' ' ')"; fi
+    for ((i = 0; i < 100; i++)); do
+        rm -f "$work/loop.ppm"
+        # Freed memory is overwritten at once, so that nobody can use it unnoticed.
+        MallocScribble=1 MallocPreScribble=1 ./splat screen --region 640x400+20+100 \
+            -p "$work/loop.ppm" > /dev/null 2> "$work/said"
+        [ -s "$work/loop.ppm" ] || { failed=$((failed + 1)); head -2 "$work/said"; }
+    done
+    if [ $failed = 0 ]; then echo "PASS 100 captures"; else echo "FAIL $failed of 100 captures"; fi
+}
+
+# A pin copies itself 600 times and closes. Its memory has to come to rest.
 pin_practice() {
-    local pinned now last="" middle="" i=0
-    echo "== A pin without hands: 100 copies, one or two minutes. A small picture shows."
+    local pinned now last="" before="" i=0
+    echo "== A pin without hands: 600 copies, two or three minutes. A small picture shows."
     if pgrep -f "splat pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
     SPLAT_PRACTICE=1 ./splat screen --pin
     pinned=$(pgrep -f "splat pins" | head -1)
     if [ -z "$pinned" ]; then echo "FAIL no pin"; return; fi
-    while [ $i -lt 100 ] && kill -0 "$pinned" 2> /dev/null; do
+    while [ $i -lt 150 ] && kill -0 "$pinned" 2> /dev/null; do
         now=$(./mac_check of "$pinned" 2>&1 | awk '$4 > 0 { print $4 }')
         [ -n "$now" ] && last=$now && printf '%s ' "$now"
         i=$((i + 1)); echo "$now" >> "$work/pin"
@@ -255,9 +277,12 @@ pin_practice() {
     done
     echo "KiB, every 2 seconds"
     kill "$pinned" 2> /dev/null && echo "FAIL the pin did not end"
-    middle=$(sed -n "$((i / 2 + 1))p" "$work/pin")
-    if [ $((last - ${middle:-0})) -lt 300 ]; then echo "PASS the second half added $((last - ${middle:-0})) KiB"
-    else echo "FAIL the second half added $((last - ${middle:-0})) KiB"; fi
+    # macOS takes about 1 MB more at some moment, sooner or later. What counts is that it stops: the
+    # last third of the copies may not go above the highest point before it.
+    before=$(grep . "$work/pin" | head -n "$((i * 2 / 3))" | sort -n | tail -1)
+    last=$(grep . "$work/pin" | tail -n "$((i / 3))" | sort -n | tail -1)
+    if [ $((${last:-99999} - ${before:-0})) -lt 300 ]; then echo "PASS level: at most $before KiB, and $last in the last third"
+    else echo "FAIL still growing: at most $before KiB, and $last in the last third"; fi
 }
 
 displays() {

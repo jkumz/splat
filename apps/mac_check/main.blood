@@ -9,7 +9,7 @@ namespace mac_check
 const USAGE: str = """
     mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | hotkey-app | app | tray | panel
         | permission | picture | picture-old | cover | cover-old | hold | colours | starts | take
-        | windows
+        | windows | blocks
     STEP=n in front of the command sets how long each step stays (default 5).
     """
 const NAMES_MAX: u64 = 16u64
@@ -245,6 +245,11 @@ priv fn choose(run: Run, rest: [str]) needs {
         "hold" => hold(run, 10u64)?,
         "colours" => colours(run.seconds)?,
         "windows" => list_high()?,
+        "blocks" => {
+            // Several times, because the first memory may lie anywhere.
+            for _ in 0u64..100u64 { mac.outlive()? }
+            std.sys.Stdio.eprintln("blocks: 100 were let go")
+        }
         "starts" => starts(run)?,
         // A line for each capture, so that the script can count them.
         "take" => mac.become_shell("./splat screen -r > /dev/null && echo taken >> taken.txt"),

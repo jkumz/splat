@@ -1,5 +1,5 @@
 /// The program uses itself: `SPLAT_PRACTICE=1` makes the selector select, open the text tool and
-/// type, and makes a pin copy itself 100 times. Keys take the same way as real ones, from macOS's
+/// type, and makes a pin copy itself 600 times. Keys take the same way as real ones, from macOS's
 /// queue on. So a person need not do the same steps for every new build.
 namespace shot_mac
 
@@ -7,7 +7,7 @@ const OPTION: u64 = 0x8_0000u64
 /// Between two steps, and while the emoji window is looked for.
 const STEP_BREAK_MS: u64 = 300u64
 const PALETTE_MS: u64 = 4_000u64
-const COPIES: u64 = 100u64
+const COPIES: u64 = 600u64
 
 /// A key with what macOS says that it types.
 @derive(Copy)
