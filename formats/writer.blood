@@ -1,0 +1,93 @@
+/// One way to write a picture, whatever the kind of file.
+namespace formats
+
+pub const QUALITY: u64 = 75u64
+const SUFFIXES_MAX: u64 = 7u64
+
+@derive(Copy, Eq)
+pub enum Kind { Png, Jpeg, Bmp, Ppm, Tiff }
+
+/// The usual suffix comes first for each kind.
+const SUFFIXES: [str; 7] = ["png", "jpg", "jpeg", "bmp", "ppm", "tiff", "tif"]
+const KINDS: [Kind; 7] = [
+    Kind.Png, Kind.Jpeg, Kind.Jpeg, Kind.Bmp, Kind.Ppm, Kind.Tiff, Kind.Tiff,
+]
+
+/// The kind that a suffix without its dot names, in small or capital letters.
+pub fn kind_of(suffix: str) -> Option<Kind> {
+    assert SUFFIXES.len == SUFFIXES_MAX
+    for i in 0u64..SUFFIXES_MAX {
+        let known = SUFFIXES[i]
+        if known.len() != suffix.len() { continue }
+        let same = true
+        for k in 0u64..known.len() {
+            let c = suffix.byte(k)
+            let small = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+            if small != known.byte(k) { same = false }
+        }
+        if same { return .Some(KINDS[i]) }
+    }
+    .None
+}
+
+pub fn Kind.suffix(k: Kind) -> str {
+    assert KINDS.len == SUFFIXES_MAX
+    for i in 0u64..SUFFIXES_MAX { if KINDS[i] == k { return SUFFIXES[i] } }
+    assert false
+}
+
+/// What to write, and how well. The quality only matters for JPEG.
+@derive(Copy, Eq)
+pub struct Format { pub kind: Kind, pub quality: u64 }
+
+pub const PNG: Format = Format { kind: Kind.Png, quality: 75u64 }
+
+/// Exactly one of the first three lists holds one encoder; the others stay empty and cost nothing.
+pub struct Writer {
+    priv pngs: Vec<png.Encoder>
+    priv jpegs: Vec<Jpeg>
+    priv plains: Vec<Plain>
+    priv profile: Vec<u8>
+}
+
+/// Takes all memory. Only the encoder that is needed is made.
+pub fn Writer.new(width_max: u64, format: Format, move profile: Option<Vec<u8>>) -> Writer {
+    assert width_max > 0u64
+    assert format.quality <= 100u64
+    let none: Vec<u8> = []
+    let w = Writer { pngs: [], jpegs: [], plains: [], profile: profile.unwrap_or(move none) }
+    match format.kind {
+        .Png => w.pngs.push(png.Encoder.new(width_max)),
+        .Jpeg => w.jpegs.push(Jpeg.new(width_max, format.quality)),
+        _ => w.plains.push(Plain.new(width_max, format.kind)),
+    }
+    assert w.pngs.len() + w.jpegs.len() + w.plains.len() == 1u64
+    w
+}
+
+pub fn Writer.begin(mut w: Writer, width: u64, height: u64)
+    needs { png.Sink } fails { png.Error } {
+    assert w.profile.len() <= png.PROFILE_SIZE_MAX
+    let profile = w.profile.view_of()
+    for i in 0u64..w.jpegs.len() { w.jpegs[i].begin(width, height, profile)? }
+    for i in 0u64..w.plains.len() { w.plains[i].begin(width, height, profile)? }
+    for i in 0u64..w.pngs.len() {
+        w.pngs[i].begin(width, height, png.Colour.Rgb)?
+        if profile.len > 0u64 { w.pngs[i].profile(profile)? }
+    }
+}
+
+/// Adds the next row: red, green, blue and a byte that does not count, for each pixel.
+pub fn Writer.row(mut w: Writer, rgba: [u8]) needs { png.Sink } fails { png.Error } {
+    assert rgba.len % 4u64 == 0u64
+    for i in 0u64..w.pngs.len() { w.pngs[i].row(rgba)? }
+    for i in 0u64..w.jpegs.len() { w.jpegs[i].row(rgba)? }
+    for i in 0u64..w.plains.len() { w.plains[i].row(rgba)? }
+}
+
+pub fn Writer.finish(mut w: Writer) needs { png.Sink } fails { png.Error } {
+    assert w.profile.len() <= png.PROFILE_SIZE_MAX
+    for i in 0u64..w.pngs.len() { w.pngs[i].finish()? }
+    for i in 0u64..w.jpegs.len() { w.jpegs[i].finish()? }
+    for i in 0u64..w.plains.len() { w.plains[i].finish(w.profile.view_of())? }
+}

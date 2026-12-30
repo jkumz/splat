@@ -12,6 +12,7 @@ Package {
         Dep { name: "outline", caps: [] },
         Dep { name: "overlay", caps: [] },
         Dep { name: "pin", caps: [] },
+        Dep { name: "formats", caps: [] },
         Dep { name: "png", caps: [] },
         Dep { name: "raster", caps: [] },
         Dep { name: "select", caps: [], allow_ffi: true },

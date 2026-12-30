@@ -97,22 +97,23 @@ priv fn pack_note(note: Note, file: i32, o: Options) -> bool
     let failed = false
     if note.left == 1u64 {
         let now = std.time.local(std.sys.Clock.wall())?
-        let target = files.create(o.folder, std.sys.Env.var("HOME") ?? "", now)?
+        let target = files.create(o.folder, std.sys.Env.var("HOME") ?? "", now, o.style)?
         provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-            encode_tiles(look, file, profile) catch { _ => { failed = true } }
+            encode_tiles(look, file, target.format, move profile) catch { _ => { failed = true } }
         }
         return target.finish(failed)?.len() > 0u64
     }
     let bundle = mac.Bundle.new()?
     defer { bundle.drop() }
     provide { Clip(bundle) } {
-        encode_tiles(look, file, profile) catch { _ => { failed = true } }
+        encode_tiles(look, file, formats.PNG, move profile) catch { _ => { failed = true } }
     }
     !failed && bundle.offer()?
 }
 
-priv fn encode_tiles(look: pin.Look, file: i32, profile: Option<Vec<u8>>)
+priv fn encode_tiles(look: pin.Look, file: i32, format: formats.Format,
+    move profile: Option<Vec<u8>>)
     needs { png.Sink, mac.System, mac.Memory } fails { png.Error, store.Error } {
     assert file >= 0i32
-    provide { mac.SharedDisk(file) } { pin.write_png(look, profile)? }
+    provide { mac.SharedDisk(file) } { pin.write_picture(look, format, move profile)? }
 }

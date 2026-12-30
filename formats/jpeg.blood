@@ -1,0 +1,494 @@
+/// Baseline JPEG in one pass and fixed memory, byte for byte what libjpeg writes.
+///
+/// Rows go in one at a time. Up to quality 90 colour has half the resolution, as in Qt and so in
+/// stock Flameshot; above it, full. Why the same bytes: then a test needs no tolerance.
+namespace formats
+
+pub const JPEG_SIDE_MAX: u64 = 65_500u64
+/// Above this quality colour keeps its full resolution.
+const HALF_QUALITY_MAX: u64 = 90u64
+const JPEG_OUT: u64 = 32_768u64
+/// A block takes at most 208 bytes, and twice that if every one has to be escaped.
+const BLOCK_OUT_MAX: u64 = 416u64
+const PROFILE_CHUNK: u64 = 65_519u64
+const PROFILE_NAME: [u8] = "ICC_PROFILE\0"
+/// Quantising by multiplying instead of dividing.
+const STEP_SHIFT: u32 = 24u32
+const COEFFICIENT_MAX: i64 = 8_192i64
+
+/// The four Huffman tables one after another: brightness, then colour, each DC then AC.
+const TABLES: u64 = 4u64
+
+pub struct Jpeg {
+    /// One row of blocks for each part. Colour lines may be half as long.
+    priv luma: Vec<u8>
+    priv blue: Vec<u8>
+    priv red: Vec<u8>
+    /// Sums of the first line of a pair, when colour has half the resolution.
+    priv blue_sums: Vec<u16>
+    priv red_sums: Vec<u16>
+    priv out: Vec<u8>
+    priv out_size: u64
+    /// Bits that do not fill a byte yet, the newest lowest.
+    priv bits: u64
+    priv bit_count: u64
+    /// Code and its length in the low 5 bits, for each symbol of each table.
+    priv codes: Vec<u32>
+    priv steps: [[u8; 64]; 2]
+    priv scales: [[u64; 64]; 2]
+    /// The first coefficient of the last block of each part.
+    priv last: [i64; 3]
+    priv half: bool
+    priv width: u64
+    /// Width with whole blocks.
+    priv padded: u64
+    priv height: u64
+    priv rows: u64
+}
+
+/// Takes all memory, for rows of up to `width_max` pixels.
+pub fn Jpeg.new(width_max: u64, quality: u64) -> Jpeg {
+    assert width_max > 0u64 && width_max <= png.WIDTH_MAX
+    assert quality <= 100u64
+    let padded = (width_max + 15u64) / 16u64 * 16u64
+    let half = quality <= HALF_QUALITY_MAX
+    let colour = if half { padded / 2u64 } else { padded }
+    let sums = if half { colour } else { 0u64 }
+    let j = Jpeg {
+        luma: std.Vec.filled<u8>(padded * (if half { 16u64 } else { 8u64 }), 0u8),
+        blue: std.Vec.filled<u8>(colour * 8u64, 0u8), red: std.Vec.filled<u8>(colour * 8u64, 0u8),
+        blue_sums: std.Vec.filled<u16>(sums, 0u16), red_sums: std.Vec.filled<u16>(sums, 0u16),
+        out: std.Vec.filled<u8>(JPEG_OUT, 0u8), out_size: 0u64, bits: 0u64, bit_count: 0u64,
+        codes: std.Vec.filled<u32>(TABLES * 256u64, 0u32), steps: [[0u8; 64]; 2],
+        scales: [[0u64; 64]; 2], last: [0i64; 3], half: half, width: 0u64, padded: 0u64,
+        height: 0u64, rows: 0u64,
+    }
+    j.set_steps(0u64, LUMA_STEPS, quality)
+    j.set_steps(1u64, CHROMA_STEPS, quality)
+    j.set_codes(0u64, DC_LUMA_COUNTS, DC_SYMBOLS)
+    j.set_codes(1u64, AC_LUMA_COUNTS, AC_LUMA_SYMBOLS)
+    j.set_codes(2u64, DC_CHROMA_COUNTS, DC_SYMBOLS)
+    j.set_codes(3u64, AC_CHROMA_COUNTS, AC_CHROMA_SYMBOLS)
+    j
+}
+
+/// Bytes held, for the memory check.
+pub fn Jpeg.memory_bytes(j: Jpeg) -> u64 {
+    let planes = j.luma.len() + j.blue.len() + j.red.len()
+    planes + 2u64 * (j.blue_sums.len() + j.red_sums.len()) + j.out.len() + 4u64 * j.codes.len()
+}
+
+priv fn Jpeg.set_steps(mut j: Jpeg, table: u64, base: [u8], quality: u64) {
+    assert base.len == 64u64
+    let q = std.num.max(quality, 1u64)
+    assert q <= 100u64
+    let scale = if q < 50u64 { 5_000u64 / q } else { 200u64 - 2u64 * q }
+    for i in 0u64..64u64 {
+        let step = (base[i].to_u64() * scale + 50u64) / 100u64
+        step = std.num.max(std.num.min(step, 255u64), 1u64)
+        j.steps[table][i] = step.to_u8()
+        j.scales[table][i] = (1u64 << STEP_SHIFT) / (8u64 * step) + 1u64
+    }
+}
+
+/// Codes are not stored in a file: they follow from how many there are of each length.
+priv fn Jpeg.set_codes(mut j: Jpeg, table: u64, counts: [u8], symbols: [u8]) {
+    assert counts.len == 16u64
+    assert table < TABLES
+    let code: u32 = 0u32
+    let at: u64 = 0u64
+    for i in 0u64..16u64 {
+        for _ in 0u8..counts[i] {
+            let length = i.to_u32() + 1u32
+            assert code < 1u32 << length
+            j.codes[table * 256u64 + symbols[at].to_u64()] = code << 5u32 | length
+            code += 1u32
+            at += 1u64
+        }
+        code <<= 1u32
+    }
+    assert at == symbols.len
+}
+
+/// Starts a picture. An empty profile is none.
+pub fn Jpeg.begin(mut j: Jpeg, width: u64, height: u64, profile: [u8])
+    needs { png.Sink } fails { png.Error } {
+    let blocks = if j.half { 16u64 } else { 8u64 }
+    let padded = (width + blocks - 1u64) / blocks * blocks
+    if width == 0u64 || padded * blocks > j.luma.len() { fail png.Error.Shape }
+    if height == 0u64 || height > JPEG_SIDE_MAX { fail png.Error.Shape }
+    if profile.len > png.PROFILE_SIZE_MAX { fail png.Error.Shape }
+    j.width = width
+    j.padded = padded
+    j.height = height
+    j.rows = 0u64
+    j.out_size = 0u64
+    j.bits = 0u64
+    j.bit_count = 0u64
+    j.last = [0i64; 3]
+    j.add(b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    j.write_out()?
+    write_profile(profile)?
+    for table in 0u64..2u64 {
+        j.add([0xFFu8, 0xDBu8, 0u8, 67u8, table.to_u8()])
+        for i in 0u64..64u64 { j.add([j.steps[table][ZIGZAG[i].to_u64()]]) }
+    }
+    j.add([
+        0xFFu8, 0xC0u8, 0u8, 17u8, 8u8, (height >> 8u64).to_u8(), (height & 255u64).to_u8(),
+        (width >> 8u64).to_u8(), (width & 255u64).to_u8(), 3u8, 1u8,
+        if j.half { 0x22u8 } else { 0x11u8 }, 0u8, 2u8, 0x11u8, 1u8, 3u8, 0x11u8, 1u8,
+    ])
+    j.add_codes(0x00u8, DC_LUMA_COUNTS, DC_SYMBOLS)
+    j.add_codes(0x10u8, AC_LUMA_COUNTS, AC_LUMA_SYMBOLS)
+    j.add_codes(0x01u8, DC_CHROMA_COUNTS, DC_SYMBOLS)
+    j.add_codes(0x11u8, AC_CHROMA_COUNTS, AC_CHROMA_SYMBOLS)
+    j.add(b"\xFF\xDA\x00\x0C\x03\x01\x00\x02\x11\x03\x11\x00\x3F\x00")
+    assert j.out_size < JPEG_OUT
+}
+
+priv fn write_profile(profile: [u8]) needs { png.Sink } fails { png.Error } {
+    assert PROFILE_NAME.len == 12u64
+    let count = (profile.len + PROFILE_CHUNK - 1u64) / PROFILE_CHUNK
+    assert count <= 255u64
+    for i in 0u64..count {
+        let from = i * PROFILE_CHUNK
+        let to = std.num.min(from + PROFILE_CHUNK, profile.len)
+        let size = to - from + 16u64
+        let head: [u8; 18] = [0u8; 18]
+        head[0u64] = 0xFFu8
+        head[1u64] = 0xE2u8
+        head[2u64] = (size >> 8u64).to_u8()
+        head[3u64] = (size & 255u64).to_u8()
+        for k in 0u64..12u64 { head[4u64 + k] = PROFILE_NAME[k] }
+        head[16u64] = (i + 1u64).to_u8()
+        head[17u64] = count.to_u8()
+        png.Sink.write(head)?
+        png.Sink.write(profile[from..to])?
+    }
+}
+
+/// Bytes of the head, which need no escapes. The caller knows that there is room.
+priv fn Jpeg.add(mut j: Jpeg, bytes: [u8]) {
+    assert bytes.len > 0u64
+    assert j.out_size + bytes.len <= JPEG_OUT
+    for i in 0u64..bytes.len { j.out[j.out_size + i] = bytes[i] }
+    j.out_size += bytes.len
+}
+
+priv fn Jpeg.add_codes(mut j: Jpeg, name: u8, counts: [u8], symbols: [u8]) {
+    assert counts.len == 16u64
+    assert symbols.len < 200u64
+    j.add([0xFFu8, 0xC4u8, 0u8, (19u64 + symbols.len).to_u8(), name])
+    j.add(counts)
+    j.add(symbols)
+}
+
+priv fn Jpeg.write_out(mut j: Jpeg) needs { png.Sink } fails { png.Error } {
+    assert j.out_size <= JPEG_OUT
+    assert j.out.len() == JPEG_OUT
+    if j.out_size == 0u64 { return }
+    png.Sink.write(j.out[0u64..j.out_size])?
+    j.out_size = 0u64
+}
+
+/// Adds the next row, as `width` pixels of red, green, blue and one more byte.
+pub fn Jpeg.row(mut j: Jpeg, rgba: [u8]) needs { png.Sink } fails { png.Error } {
+    if j.rows == j.height || rgba.len != j.width * 4u64 { fail png.Error.Shape }
+    j.take(rgba)
+    j.rows += 1u64
+    let group = if j.half { 16u64 } else { 8u64 }
+    if j.rows % group == 0u64 { j.write_blocks(group)? }
+    assert j.rows <= j.height
+}
+
+/// Turns a row into brightness and two colours.
+priv fn Jpeg.take(mut j: Jpeg, rgba: [u8]) {
+    let line = j.rows % (if j.half { 16u64 } else { 8u64 })
+    let luma_at = line * j.padded
+    let colour_at = line * j.padded
+    assert luma_at + j.padded <= j.luma.len()
+    if j.half && line % 2u64 == 0u64 { j.clear_sums() }
+    for x in 0u64..j.padded {
+        let at = std.num.min(x, j.width - 1u64) * 4u64
+        let r = rgba[at].to_i64()
+        let g = rgba[at + 1u64].to_i64()
+        let b = rgba[at + 2u64].to_i64()
+        j.luma[luma_at + x] =
+            ((19_595i64 * r + 38_470i64 * g + 7_471i64 * b + 32_768i64) >> 16i64).to_u8()
+        // One less than a half, so that the brightest colour stays below 256.
+        let blue = (32_768i64 * b - 11_059i64 * r - 21_709i64 * g + 8_421_375i64) >> 16i64
+        let red = (32_768i64 * r - 27_439i64 * g - 5_329i64 * b + 8_421_375i64) >> 16i64
+        if j.half {
+            j.blue_sums[x / 2u64] += blue.to_u16()
+            j.red_sums[x / 2u64] += red.to_u16()
+        } else {
+            j.blue[colour_at + x] = blue.to_u8()
+            j.red[colour_at + x] = red.to_u8()
+        }
+    }
+    if j.half && line % 2u64 == 1u64 { j.halve(line / 2u64) }
+}
+
+priv fn Jpeg.clear_sums(mut j: Jpeg) {
+    let count = j.padded / 2u64
+    assert count <= j.blue_sums.len()
+    assert j.half
+    for i in 0u64..count {
+        j.blue_sums[i] = 0u16
+        j.red_sums[i] = 0u16
+    }
+}
+
+/// The mean of four pixels, rounded down and up by turns.
+priv fn Jpeg.halve(mut j: Jpeg, line: u64) {
+    assert line < 8u64
+    let count = j.padded / 2u64
+    let at = line * count
+    assert at + count <= j.blue.len()
+    for i in 0u64..count {
+        let more = 1u16 + (i % 2u64).to_u16()
+        j.blue[at + i] = ((j.blue_sums[i] + more) >> 2u16).to_u8()
+        j.red[at + i] = ((j.red_sums[i] + more) >> 2u16).to_u8()
+    }
+}
+
+/// Ends the picture. Fails if rows are missing.
+pub fn Jpeg.finish(mut j: Jpeg) needs { png.Sink } fails { png.Error } {
+    if j.rows != j.height || j.height == 0u64 { fail png.Error.Shape }
+    let group = if j.half { 16u64 } else { 8u64 }
+    let line = j.rows % group
+    if line > 0u64 {
+        j.repeat_last(line)
+        j.write_blocks(line)?
+    }
+    if j.bit_count > 0u64 { j.put(0x7Fu64 >> (j.bit_count - 1u64), 8u64 - j.bit_count) }
+    j.add(b"\xFF\xD9")
+    j.write_out()?
+    assert j.bit_count == 0u64
+    j.height = 0u64
+    j.rows = 0u64
+}
+
+/// Fills a row of blocks below the picture's last line with that line.
+priv fn Jpeg.repeat_last(mut j: Jpeg, line: u64) {
+    assert line > 0u64
+    let group = if j.half { 16u64 } else { 8u64 }
+    assert line < group
+    for y in line..group { copy_line(mut j.luma, j.padded, line - 1u64, y) }
+    let width = if j.half { j.padded / 2u64 } else { j.padded }
+    let done = line
+    if j.half {
+        // The second line of the pair is the same one again.
+        if line % 2u64 == 1u64 {
+            for i in 0u64..width {
+                j.blue_sums[i] *= 2u16
+                j.red_sums[i] *= 2u16
+            }
+            j.halve(line / 2u64)
+        }
+        done = (line + 1u64) / 2u64
+    }
+    for y in done..8u64 {
+        copy_line(mut j.blue, width, done - 1u64, y)
+        copy_line(mut j.red, width, done - 1u64, y)
+    }
+}
+
+priv fn copy_line(mut plane: Vec<u8>, width: u64, from: u64, to: u64) {
+    assert from < to
+    assert (to + 1u64) * width <= plane.len()
+    for x in 0u64..width { plane[to * width + x] = plane[from * width + x] }
+}
+
+/// Writes one row of blocks, of which `lines` lines are the picture's own.
+priv fn Jpeg.write_blocks(mut j: Jpeg, lines: u64) needs { png.Sink } fails { png.Error } {
+    assert lines > 0u64
+    let size = if j.half { 16u64 } else { 8u64 }
+    assert j.padded % size == 0u64
+    // Blocks wholly outside of the picture only repeat the one before.
+    let across = (j.width + 7u64) / 8u64
+    for column in 0u64..j.padded / size {
+        if j.out_size + 6u64 * BLOCK_OUT_MAX > JPEG_OUT { j.write_out()? }
+        if j.half {
+            for i in 0u64..4u64 {
+                let x = 2u64 * column + i % 2u64
+                if x >= across || i >= 2u64 && lines <= 8u64 {
+                    j.put_empty()
+                    continue
+                }
+                let from = i / 2u64 * 8u64 * j.padded + x * 8u64
+                let block = load(j.luma, from, j.padded)
+                j.put_block(mut block, 0u64)
+            }
+        } else {
+            let block = load(j.luma, column * 8u64, j.padded)
+            j.put_block(mut block, 0u64)
+        }
+        let stride = j.padded / size * 8u64
+        let blue = load(j.blue, column * 8u64, stride)
+        j.put_block(mut blue, 1u64)
+        let red = load(j.red, column * 8u64, stride)
+        j.put_block(mut red, 2u64)
+    }
+}
+
+/// A block around zero.
+priv fn load(plane: Vec<u8>, from: u64, stride: u64) -> [i64; 64] {
+    let block: [i64; 64] = [0i64; 64]
+    assert stride >= 8u64
+    assert from + 7u64 * stride + 8u64 <= plane.len()
+    for y in 0u64..8u64 {
+        for x in 0u64..8u64 {
+            block[y * 8u64 + x] = plane[from + y * stride + x].to_i64() - 128i64
+        }
+    }
+    block
+}
+
+/// Brightness like the block before: no difference, and nothing after it.
+priv fn Jpeg.put_empty(mut j: Jpeg) {
+    assert j.half
+    j.put_symbol(0u64, 0u64)
+    j.put_symbol(1u64, 0u64)
+    assert j.bit_count < 8u64
+}
+
+priv fn Jpeg.put_symbol(mut j: Jpeg, table: u64, symbol: u64) {
+    assert table < TABLES
+    let c = j.codes[table * 256u64 + symbol]
+    assert (c & 31u32) > 0u32
+    j.put((c >> 5u32).to_u64(), (c & 31u32).to_u64())
+}
+
+/// Appends bits, highest first. 255 is escaped with a zero byte after it.
+@inline
+priv fn Jpeg.put(mut j: Jpeg, value: u64, count: u64) {
+    assert j.bit_count < 8u64
+    assert count <= 32u64
+    j.bits = j.bits << count | value
+    j.bit_count += count
+    while j.bit_count >= 8u64 {
+        j.bit_count -= 8u64
+        let byte = ((j.bits >> j.bit_count) & 255u64).to_u8()
+        j.out[j.out_size] = byte
+        j.out_size += 1u64
+        if byte == 255u8 {
+            j.out[j.out_size] = 0u8
+            j.out_size += 1u64
+        }
+    }
+    j.bits &= (1u64 << j.bit_count) - 1u64
+}
+
+/// The length of a number in bits.
+@inline
+priv fn length_of(value: i64) -> u64 {
+    let rest = value.abs()
+    assert rest <= COEFFICIENT_MAX
+    let count: u64 = 0u64
+    while rest > 0i64 {
+        rest >>= 1i64
+        count += 1u64
+    }
+    count
+}
+
+/// The low bits of a number, where one below zero counts from one less.
+priv fn Jpeg.put_number(mut j: Jpeg, value: i64, size: u64) {
+    assert size <= 14u64
+    if size == 0u64 { return }
+    let top = (1i64 << size.to_i64()) - 1i64
+    let word = if value < 0i64 { value + top } else { value }
+    assert word >= 0i64 && word <= top
+    j.put(word.to_u64(), size)
+}
+
+/// Transforms a block, drops what the quality allows and writes the rest.
+priv fn Jpeg.put_block(mut j: Jpeg, mut block: [i64; 64], part: u64) {
+    assert part < 3u64
+    transform(mut block)
+    let table = std.num.min(part, 1u64)
+    let codes = table * 2u64
+    let first = j.quantised(block[0u64], table, 0u64)
+    let size = length_of(first - j.last[part])
+    j.put_symbol(codes, size)
+    j.put_number(first - j.last[part], size)
+    j.last[part] = first
+    let zeros: u64 = 0u64
+    for i in 1u64..64u64 {
+        let place = ZIGZAG[i].to_u64()
+        let value = j.quantised(block[place], table, place)
+        if value == 0i64 {
+            zeros += 1u64
+            continue
+        }
+        while zeros > 15u64 {
+            j.put_symbol(codes + 1u64, 0xF0u64)
+            zeros -= 16u64
+        }
+        let bits = length_of(value)
+        j.put_symbol(codes + 1u64, zeros << 4u64 | bits)
+        j.put_number(value, bits)
+        zeros = 0u64
+    }
+    if zeros > 0u64 { j.put_symbol(codes + 1u64, 0u64) }
+    assert j.out_size <= JPEG_OUT
+}
+
+/// Divides by eight times the step and rounds, halves away from zero.
+@inline
+priv fn Jpeg.quantised(j: Jpeg, value: i64, table: u64, place: u64) -> i64 {
+    let size = value.abs()
+    assert size <= COEFFICIENT_MAX
+    let more = 4u64 * j.steps[table][place].to_u64()
+    let count = (((size.to_u64() + more) * j.scales[table][place]) >> 24u64).to_i64()
+    if value < 0i64 { -count } else { count }
+}
+
+/// The cosine transform of Loeffler, Ligtenberg and Moschytz in whole numbers, as in libjpeg's
+/// `jfdctint.c`. The result is eight times too large, which `quantised` takes back.
+priv fn transform(mut b: [i64; 64]) {
+    assert b[0u64].abs() <= 128i64
+    for y in 0u64..8u64 { transform_line(mut b, y * 8u64, 1u64, true) }
+    for x in 0u64..8u64 { transform_line(mut b, x, 8u64, false) }
+    assert b[0u64].abs() <= COEFFICIENT_MAX
+}
+
+/// Shifts right, rounding to the nearest.
+@inline
+priv fn down(value: i64, by: i64) -> i64 { (value + (1i64 << (by - 1i64))) >> by }
+
+@inline
+priv fn transform_line(mut b: [i64; 64], at: u64, step: u64, is_row: bool) {
+    let v: [i64; 8] = [0i64; 8]
+    assert at + 7u64 * step < 64u64
+    for i in 0u64..8u64 { v[i] = b[at + i * step] }
+    let a0 = v[0u64] + v[7u64]
+    let a1 = v[1u64] + v[6u64]
+    let a2 = v[2u64] + v[5u64]
+    let a3 = v[3u64] + v[4u64]
+    let t4 = v[3u64] - v[4u64]
+    let t5 = v[2u64] - v[5u64]
+    let t6 = v[1u64] - v[6u64]
+    let t7 = v[0u64] - v[7u64]
+    let sum = a0 + a3 + a1 + a2
+    let difference = a0 + a3 - a1 - a2
+    let by = if is_row { 11i64 } else { 15i64 }
+    b[at] = if is_row { sum * 4i64 } else { down(sum, 2i64) }
+    b[at + 4u64 * step] = if is_row { difference * 4i64 } else { down(difference, 2i64) }
+    let c = a1 - a2
+    let d = a0 - a3
+    let e = (c + d) * 4_433i64
+    b[at + 2u64 * step] = down(e + d * 6_270i64, by)
+    b[at + 6u64 * step] = down(e - c * 15_137i64, by)
+    let z5 = (t4 + t6 + t5 + t7) * 9_633i64
+    let z1 = (t4 + t7) * -7_373i64
+    let z2 = (t5 + t6) * -20_995i64
+    let z3 = (t4 + t6) * -16_069i64 + z5
+    let z4 = (t5 + t7) * -3_196i64 + z5
+    b[at + 7u64 * step] = down(t4 * 2_446i64 + z1 + z3, by)
+    b[at + 5u64 * step] = down(t5 * 16_819i64 + z2 + z4, by)
+    b[at + 3u64 * step] = down(t6 * 25_172i64 + z2 + z3, by)
+    b[at + step] = down(t7 * 12_299i64 + z1 + z4, by)
+    assert step == 1u64 || step == 8u64
+}

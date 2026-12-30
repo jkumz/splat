@@ -21,7 +21,7 @@ layer Edited(s: select.Selector, left: u64, top: u64): Rows needs { core.Origina
     }
 }
 
-/// PNG bytes on their way to the clipboard.
+/// A file's bytes on their way to the clipboard.
 layer Clip(to: mac.Bundle): png.Sink needs { mac.Pasteboard } {
     fn write(bytes: [u8]) fails { png.Error } { to.add(bytes) }
 }
@@ -44,19 +44,18 @@ pub fn wish_of(o: Options, save: bool, copy: bool) -> Wish {
     w
 }
 
-priv fn encode(size: Size, profile: Option<Vec<u8>>) needs { png.Sink, Rows }
-    fails { png.Error } {
+priv fn encode(size: Size, profile: Option<Vec<u8>>, format: formats.Format)
+    needs { png.Sink, Rows } fails { png.Error } {
     let bytes = size.width * 4u64
     assert bytes > 0u64
-    let encoder = png.Encoder.new(size.width)
+    let writer = formats.Writer.new(size.width, format, profile.clone())
     let row = std.Vec.filled<u8>(bytes, 0u8)
-    encoder.begin(size.width, size.height, png.Colour.Rgb)?
-    if profile is .Some(p) { encoder.profile(p.view_of())? }
+    writer.begin(size.width, size.height)?
     for y in 0u64..size.height {
         Rows.read_row(y, mut row.slice_mut(0u64, bytes))
-        encoder.row(row.view_of())?
+        writer.row(row.view_of())?
     }
-    encoder.finish()?
+    writer.finish()?
     assert row.len() == bytes
 }
 
@@ -64,10 +63,10 @@ priv fn save(size: Size, profile: Option<Vec<u8>>, o: Options) -> str
     needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
     let now = std.time.local(std.sys.Clock.wall())?
     let into = if o.path.len() > 0u64 { o.path } else { o.folder }
-    let target = files.create(into, std.sys.Env.var("HOME") ?? "", now)?
+    let target = files.create(into, std.sys.Env.var("HOME") ?? "", now, o.style)?
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-        encode(size, profile) catch { _ => { failed = true } }
+        encode(size, profile, target.format) catch { _ => { failed = true } }
     }
     let path = target.finish(failed)?
     assert path.len() > 0u64
@@ -80,7 +79,9 @@ priv fn copy(size: Size, profile: Option<Vec<u8>>) -> bool
     let bundle = mac.Bundle.new() catch { _ => return false }
     defer { bundle.drop() }
     let good = true
-    provide { Clip(bundle) } { encode(size, profile) catch { _ => { good = false } } }
+    provide { Clip(bundle) } {
+        encode(size, profile, formats.PNG) catch { _ => { good = false } }
+    }
     good && (bundle.offer() catch { _ => false })
 }
 
@@ -90,7 +91,7 @@ pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, o: Options) -> st
         std.sys.Clock }
     fails { Failure, png.Error, files.Error, std.sys.IoError } {
     assert size.height > 0u64
-    if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile)? } }
+    if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile, formats.PNG)? } }
     let copied = !w.copy || copy(size, profile)
     // The drawing must not be lost, whatever is wrong with the clipboard.
     let path = if w.save || !copied { save(size, profile, o)? } else { "" }

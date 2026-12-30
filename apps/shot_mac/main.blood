@@ -5,6 +5,7 @@ Settings, Privacy & Security, Screen & System Audio Recording, then run it again
 started from a terminal, the terminal needs the permission."
 /// Stock Flameshot's: Command, Shift and X.
 const DEFAULT_CHORD: mac.Chord = mac.Chord { key: 7u32, modifiers: 0x0300u32 }
+const BAD_SUFFIX: str = "the path must end in .png, .jpg, .bmp, .ppm or .tiff"
 const EXIT_CANCELLED: u8 = 2u8
 /// Every part has its own limit. This one ends the program if the system hangs elsewhere.
 const ALARM_SECONDS: u32 = 60u32
@@ -299,7 +300,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
                 std.os.Errno { code } => return stop("no temporary file, error ${code}"),
                 Failure.Several => return stop("-r takes one display, use screen"),
                 Failure.Missing { count } => return stop("there are ${count} displays, from 0 on"),
-                files.Error.Suffix => return stop("only PNG is written, end the path in .png"),
+                files.Error.Suffix => return stop(BAD_SUFFIX),
                 files.Error.Open(code) => return stop("cannot make the file, error ${code}"),
                 files.Error.Taken => return stop("too many files with this name exist"),
                 files.Error.Write => return stop("the picture could not be written"),

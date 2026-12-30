@@ -4,6 +4,7 @@ Package {
     entry: "settings_check.main"
     deps: [
         Dep { name: "files", caps: [], allow_ffi: true },
+        Dep { name: "formats", caps: [] },
         Dep { name: "settings", caps: [], allow_ffi: true },
     ]
     ffi: Ffi {}

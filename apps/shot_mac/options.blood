@@ -14,7 +14,7 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
                    taken by their place on a US keyboard. Goes before the settings
   --no-tray        no icon in the menu bar, which saves memory
-  settings         open the settings file, the same as Flameshot's
+  settings         open the settings file. Flameshot's own counts too, but goes after it
   folder           open the folder where pictures are saved
   login            start like that at every login, or no more with --off. Only from
                    inside Splat.app, which install.sh makes
@@ -25,7 +25,8 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   -c, --clipboard  copy the picture
   --pin            keep the picture on the screen, on top (gui, screen)
   -g, --print-geometry  print the selection as WxH+X+Y (gui)
-  -p, --path PATH  folder or .png file (default: ~/Pictures, or your home folder)
+  -p, --path PATH  folder, or a file that ends in .png, .jpg, .bmp, .ppm or .tiff
+                   (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output (one display only)
   -d, --delay MS   wait this many milliseconds first
   -h, --help       show this text
@@ -55,6 +56,8 @@ pub struct Options {
     pub show_folder: bool
     /// Where pictures go that have no path, or empty.
     pub folder: str
+    /// How files are called, and their kind.
+    pub style: files.Style
     pub font: str
     pub smooth: bool
     pub colour: Option<raster.Colour>
@@ -118,6 +121,7 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     assert !o.stay
     let s = settings.read()
     o.folder = s.folder.clone()
+    o.style = s.style
     o.font = s.font.clone()
     o.smooth = s.smooth
     o.colour = s.colour
@@ -128,7 +132,8 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
         login: Login.None, key_text: "", hotkey: .None, stay: false, no_tray: false,
-        edit: false, show_folder: false, folder: "", font: "", smooth: true, colour: .None,
+        edit: false, show_folder: false, folder: "", style: files.usual_style(),
+        font: "", smooth: true, colour: .None,
         sizes: [0u32; 12], gui: false, pins: false,
         pack: false, pin: false, full: false, copy: false,
         geometry: false, number: .None, path: "", raw: false, delay_ms: 0u64, help: false,

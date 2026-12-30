@@ -58,7 +58,9 @@ pub fn copy_edited(s: select.Selector) -> bool
     defer { std.sync.Shared.release_mutex(move writer) }
     let good = true
     provide { store.Disk.File(fd) } {
-        provide { PagedSink(writer) } { encode_edited(s) catch { _ => { good = false } } }
+        provide { PagedSink(writer) } {
+            encode_edited(s, formats.PNG) catch { _ => { good = false } }
+        }
     }
     good && finish_copy(writer, fd)
 }
@@ -73,7 +75,9 @@ pub fn copy_picture(plan: Plan, picture: std.os.BorrowedFd) -> bool
     defer { std.sync.Shared.release_mutex(move writer) }
     let good = true
     provide { store.Disk.File(fd) } {
-        provide { PagedSink(writer) } { encode(plan, picture) catch { _ => { good = false } } }
+        provide { PagedSink(writer) } {
+            encode(plan, picture, formats.PNG) catch { _ => { good = false } }
+        }
     }
     good && finish_copy(writer, fd)
 }

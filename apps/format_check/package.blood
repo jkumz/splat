@@ -1,0 +1,7 @@
+/// Test program: raw RGBA file in, a picture file of any kind out, with timing and allocations.
+Package {
+    name: "format_check"
+    entry: "format_check.main"
+    deps: [Dep { name: "formats", caps: [] }, Dep { name: "png", caps: [] }]
+    ffi: Ffi {}
+}

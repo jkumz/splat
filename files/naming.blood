@@ -1,0 +1,120 @@
+/// How new files are called, and what kind of file they are.
+namespace files
+
+pub const PATTERN: str = "%F_%H-%M"
+/// A file's name has at most 255 bytes, and `_123.jpeg` still has to fit.
+const NAME_MAX: u64 = 200u64
+/// Longer patterns are cut.
+const PATTERN_MAX: u64 = 1_024u64
+const PERCENT: u8 = 37u8
+const SLASH: u8 = 47u8
+const COLON: u8 = 58u8
+
+pub struct Style {
+    /// With the signs of `strftime`, or empty for the usual name.
+    pub pattern: str
+    pub format: formats.Format
+}
+
+pub fn usual_style() -> Style { Style { pattern: "", format: formats.PNG } }
+
+priv fn two(value: u64) -> str {
+    assert value < 100u64
+    let text = if value < 10u64 { "0${value}" } else { "${value}" }
+    assert text.len() == 2u64
+    text
+}
+
+/// Counted from 1.
+priv fn day_of_year(d: std.time.Date) -> u64 {
+    assert d.day >= 1u8
+    let first = std.time.Date { year: d.year, month: 1u8, day: 1u8 }
+    let days = std.time.days_from_civil(d) - std.time.days_from_civil(first)
+    assert days >= 0i64 && days < 366i64
+    days.to_u64() + 1u64
+}
+
+/// 1 for Monday to 7 for Sunday.
+priv fn day_of_week(d: std.time.Date) -> u64 {
+    // The first day of 1970 was a Thursday.
+    let days = std.time.days_from_civil(d) + 3i64
+    let day = ((days % 7i64 + 7i64) % 7i64).to_u64() + 1u64
+    assert day >= 1u64
+    assert day <= 7u64
+    day
+}
+
+/// The week by ISO 8601: a week belongs to the year that its Thursday is in.
+priv fn week_of(d: std.time.Date) -> u64 {
+    let thursday = std.time.add_days(d, 4i64 - day_of_week(d).to_i64())
+    let week = (day_of_year(thursday) - 1u64) / 7u64 + 1u64
+    assert week >= 1u64
+    assert week <= 53u64
+    week
+}
+
+/// What one sign stands for. Those that nobody knows stay as they are.
+priv fn meaning(sign: str, now: std.time.DateTime) -> str {
+    assert sign.len() == 2u64
+    assert sign.byte(0u64) == PERCENT
+    let hour = now.time.hour.to_u64()
+    match sign {
+        "%C" => two((now.date.year / 100i32 % 100i32).to_u64()),
+        "%D" => std.time.format_civil(now, "%m/%d/%y"),
+        "%I" => two((hour + 11u64) % 12u64 + 1u64),
+        "%R" => std.time.format_civil(now, "%H:%M"),
+        "%V" => two(week_of(now.date)),
+        "%j" => {
+            let day = day_of_year(now.date)
+            if day < 100u64 { "0${two(day)}" } else { "${day}" }
+        }
+        "%p" => if hour < 12u64 { "AM" } else { "PM" },
+        "%u" => "${day_of_week(now.date)}",
+        _ => std.time.format_civil(now, sign),
+    }
+}
+
+/// The name without its suffix. A slash becomes a fraction bar and a colon becomes "-", as in
+/// stock Flameshot, because a name must not have them.
+pub fn name_of(pattern: str, now: std.time.DateTime) -> str {
+    let wide = ""
+    let i: u64 = 0u64
+    let end = std.num.min(pattern.len(), PATTERN_MAX)
+    while i < end {
+        let c = pattern.byte(i)
+        // A sign that is cut off says nothing, and the next letter may have several bytes.
+        if c == PERCENT && i + 1u64 == pattern.len() { break }
+        if c == PERCENT && pattern.byte(i + 1u64) < 128u8 {
+            wide.push(meaning(pattern[i..i + 2u64], now))
+            i += 2u64
+            continue
+        }
+        let next = after_letter(pattern, i)
+        wide.push(pattern[i..next])
+        i = next
+    }
+    let name = ""
+    i = 0u64
+    while i < wide.len() {
+        let next = after_letter(wide, i)
+        let c = wide.byte(i)
+        let letter = if c == SLASH { "\u{2044}" } else if c == COLON { "-" }
+            else if c < 32u8 { "" } else { wide[i..next] }
+        if name.len() + letter.len() > NAME_MAX { break }
+        name.push(letter)
+        i = next
+    }
+    assert name.len() <= NAME_MAX
+    if name.len() > 0u64 { return name }
+    assert PATTERN.len() > 0u64
+    std.time.format_civil(now, PATTERN)
+}
+
+/// Where the letter that starts at `i` ends.
+priv fn after_letter(text: str, i: u64) -> u64 {
+    assert i < text.len()
+    let next = i + 1u64
+    while next < text.len() && text.byte(next) & 0xC0u8 == 0x80u8 { next += 1u64 }
+    assert next - i <= 4u64
+    next
+}

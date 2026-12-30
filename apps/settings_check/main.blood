@@ -1,14 +1,21 @@
 /// `settings_check` prints the settings, one in each line. `settings_check new` makes the file if
-/// there is none and prints its path.
+/// there is none and prints its path. `settings_check name PATTERN SECONDS` prints the file name for
+/// a time in UTC.
 namespace settings_check
 
 pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
-    fails { std.sys.IoError, files.Error } {
+    fails { std.sys.IoError, std.Malformed, std.Overflow, files.Error } {
     let args = std.os.args()
     if args.len() > 0u64 && args[0u64] == "new" {
         provide { std.Unsafe } {
             provide { files.Folders } { std.sys.Stdio.write_out("${settings.prepare()?}\n")? }
         }
+        return
+    }
+    if args.len() == 3u64 && args[0u64] == "name" {
+        let seconds = std.text.parse_u64(args[2u64])?.to_i64()
+        let now = std.time.utc(std.time.Timestamp { ns: seconds * 1_000_000_000i64 })
+        std.sys.Stdio.write_out("${files.name_of(args[1u64], now)}\n")?
         return
     }
     let s = settings.read()
@@ -20,6 +27,10 @@ pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     )?
     std.sys.Stdio.write_out(
         "smooth=${s.smooth}\ncolour=${colour}\nsizes=${sizes}\nhotkey=${s.hotkey}\n",
+    )?
+    let format = s.style.format
+    std.sys.Stdio.write_out(
+        "pattern=${s.style.pattern}\nformat=${format.kind.suffix()} ${format.quality}\n",
     )?
     let pictures = files.usual_folder(s.folder, std.sys.Env.var("HOME") ?? "")
     std.sys.Stdio.write_out("pictures=${pictures}\n")?

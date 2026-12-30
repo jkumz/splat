@@ -205,11 +205,11 @@ priv fn read_pack(m: host.Mail, parcel: host.Parcel) -> Option<PackNote>
     } })
 }
 
-priv fn encode_pinned(look: pin.Look, file: i32)
+priv fn encode_pinned(look: pin.Look, file: i32, format: formats.Format)
     needs { png.Sink, std.os.Libc, std.os.FdAtSys } fails { png.Error, store.Error } {
     assert file >= 0i32
     assert look.is_exact()
-    provide { store.Disk.File(file) } { pin.write_png(look, .None)? }
+    provide { store.Disk.File(file) } { pin.write_picture(look, format, .None)? }
 }
 
 priv fn copy_pinned(look: pin.Look, from: i32) -> bool
@@ -223,7 +223,7 @@ priv fn copy_pinned(look: pin.Look, from: i32) -> bool
     assert fd != from
     provide { store.Disk.File(fd) } {
         provide { PagedSink(writer) } {
-            encode_pinned(look, from) catch { _ => { good = false } }
+            encode_pinned(look, from, formats.PNG) catch { _ => { good = false } }
         }
     }
     good && finish_copy(writer, fd)
@@ -237,7 +237,7 @@ priv fn save_pinned(look: pin.Look, from: i32, o: Options) -> str
     let failed = false
     assert from >= 0i32
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-        encode_pinned(look, from) catch { _ => { failed = true } }
+        encode_pinned(look, from, target.format) catch { _ => { failed = true } }
     }
     let path = target.finish(failed)?
     assert path.len() > 0u64

@@ -1,18 +1,17 @@
-/// Writes a pinned picture as a PNG: as it is turned, but in its own size. That is what stock does.
+/// Writes a pinned picture: as it is turned, but in its own size. That is what stock does.
 namespace pin
 
 /// `Disk` is the picture's file. `profile` describes its colours, where the system knows them.
-pub fn write_png(look: Look, profile: Option<Vec<u8>>)
+pub fn write_picture(look: Look, format: formats.Format, move profile: Option<Vec<u8>>)
     needs { png.Sink, store.Disk } fails { png.Error, store.Error } {
     assert look.is_exact()
     let width = look.shown.width
     let stride = width * 4u64
     let painter = Painter.new()
-    let encoder = png.Encoder.new(width)
+    let writer = formats.Writer.new(width, format, move profile)
     let rows = std.Vec.filled<u8>(stride * BLOCK_ROWS, 0u8)
     let line = std.Vec.filled<u8>(stride, 0u8)
-    encoder.begin(width, look.shown.height, png.Colour.Rgb)?
-    if profile is .Some(p) { encoder.profile(p.view_of())? }
+    writer.begin(width, look.shown.height)?
     for band in 0u64..(look.shown.height + BLOCK_ROWS - 1u64) / BLOCK_ROWS {
         let top = band * BLOCK_ROWS
         let count = std.num.min(BLOCK_ROWS, look.shown.height - top)
@@ -26,8 +25,8 @@ pub fn write_png(look: Look, profile: Option<Vec<u8>>)
         }
         for y in 0u64..count {
             core.turn(rows[y * stride..(y + 1u64) * stride], mut line.slice_mut(0u64, stride))
-            encoder.row(line.view_of())?
+            writer.row(line.view_of())?
         }
     }
-    encoder.finish()?
+    writer.finish()?
 }

@@ -60,3 +60,28 @@ for i, m in enumerate(monitors):
 raw = run("full", "-r").stdout
 assert raw == open(full, "rb").read()
 print("ok raw equals the file")
+
+# A suffix or the settings choose the kind of file. The clipboard and standard output stay PNG.
+for suffix, kind in {"jpg": "JPEG", "JPEG": "JPEG", "bmp": "BMP", "ppm": "PPM", "tiff": "TIFF"}.items():
+    out = run("full", "-p", f"{work}/kind.{suffix}").stdout.decode().strip()
+    assert out == f"{work}/kind.{suffix}", out
+    got = Image.open(out)
+    assert got.format == kind and got.size == whole.size, (suffix, got.format)
+    if kind != "JPEG":
+        assert got.convert("RGB").tobytes() == whole.tobytes(), suffix
+run("full", "-p", f"{work}/kind.webp", code=1)
+assert run("full", "-p", f"{work}/kind").stdout.decode().strip() == f"{work}/kind.png"
+folder = f"{work}/home/shots"
+for path in (folder, f"{work}/home/.config/splat"):
+    os.makedirs(path, exist_ok=True)
+for f in os.listdir(folder):
+    os.remove(f"{folder}/{f}")
+with open(f"{work}/home/.config/splat/splat.ini", "w") as f:
+    f.write(f"[General]\nsavePath={folder}\nfilenamePattern=my shot%%\nsaveAsFileExtension=jpg\n")
+env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"} | {"HOME": f"{work}/home"}
+env.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
+said = [run("full", env=env).stdout.decode().strip() for _ in range(2)]
+assert said == [f"{folder}/my shot%.jpg", f"{folder}/my shot%_1.jpg"], said
+assert Image.open(said[1]).format == "JPEG"
+assert run("full", "-r", env=env).stdout == raw
+print("ok kinds of files")

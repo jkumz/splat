@@ -5,6 +5,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | Folder | What it is |
 | --- | --- |
 | `png` | PNG encoder |
+| `formats` | JPEG, BMP, PPM and TIFF encoders, and one writer for every kind |
 | `raster` | Shapes, freehand strokes and pixelate |
 | `store` | Records in fixed memory, spilling to a file |
 | `core` | Annotations, undo, redo and the edited picture |
@@ -18,6 +19,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | `bus` | D-Bus client: login, calls, replies and signals |
 | `pin` | Shows any part of a picture in a file, turned and scaled |
 | `ini` | Reads settings files as Qt does |
+| `settings` | What the two settings files mean |
 | `mac` | macOS: capture, windows, input, clipboard, hotkey, pins, through Apple's own frameworks |
 | `select` | The selector without window system code: X11 and macOS share it |
 | `files` | Names saved pictures, and writes the file for starting at login on macOS |
@@ -32,7 +34,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 
 - If something else has the Print key, free it there or use `--hotkey Ctrl+Print`.
 - i3bar only shows icons of an older kind. The hotkey works without a tray, and `snixembed` can translate.
-- From `~/.config/flameshot/flameshot.ini` it reads `savePath`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize` and `antialiasingPinZoom`. It never writes the file. The background program reads it when it starts, each capture reads it anew.
+- Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize` and `antialiasingPinZoom`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
 - In the text tool, Ctrl+V pastes.
 - The Pin button, or `--pin`, keeps a picture on the screen. Drag it, zoom with the wheel, turn it with R and L, set its opacity with 1 to 9 and 0, close it with Esc. Right click opens a menu that also copies and saves; the line around the picture then turns green, or red if it failed.
 
@@ -40,7 +42,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 For Apple silicon, macOS 15 or later. It was run on one Mac, an M3 Pro with macOS 26.
 
 - `splat` stays in the background and waits for Cmd+Shift+X, or for the key after `--hotkey`. `tools/mac/install.sh [--no-tray] [KEY]` makes `~/Applications/Splat.app` and starts it now and at every login, `uninstall.sh` takes all of it away. Stock Flameshot takes the same key, so quit it first or choose another.
-- The waiting program has an icon in the menu bar; `--no-tray` or `disabledTrayIcon=true` leaves it out and saves some memory. Its menu opens the settings file, which is stock Flameshot's own (`~/.config/flameshot/flameshot.ini`).
+- The waiting program has an icon in the menu bar; `--no-tray` or `disabledTrayIcon=true` leaves it out and saves some memory. Its menu opens Splat's own settings file and makes it if there is none.
 - macOS asks at the first capture whether Splat may see the screen. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
 - In the selector, Cmd does what Ctrl does on Linux. Accents, Chinese, Japanese and Korean input, and the emoji palette (Ctrl+Cmd+Space) work in the text tool. For pins see `splat --help`.
 - One selection cannot span several displays: it stays on the one where it began.
@@ -60,7 +62,7 @@ Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts 
 `tools/mac/build.sh shot_mac OUT` builds it on Linux; `tools/mac/check.sh` installs it and goes through every check on a Mac with somebody at the keyboard.
 
 ## Building and testing
-Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `xxhash`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.
+Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `format_oracle.py` needs Pillow, `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `xxhash`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.
 
 `hundred_test.py` measures memory over 100 captures, `pins_memory.py` over 1,000 pins. `handover_model.py` and `pin_model.py` need no display: they walk through every order of events when a picture is handed over. `pins_test.py` takes the name of the window manager that runs and was run with openbox, xfwm4, i3, awesome, bspwm, mutter and KWin.
 

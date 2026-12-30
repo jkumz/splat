@@ -2,6 +2,7 @@ namespace shot
 
 const EXIT_FAILED: u8 = 1u8
 const EXIT_USAGE: u8 = 1u8
+const BAD_SUFFIX: str = "the path must end in .png, .jpg, .bmp, .ppm or .tiff"
 const EXIT_CANCELLED: u8 = 2u8
 /// Another selector is open on this display.
 const EXIT_OPEN: u8 = 3u8
@@ -105,21 +106,21 @@ pub fn read_row(file: std.os.BorrowedFd, plan: Plan, y: i64, mut from: [u8], mut
 }
 
 /// Compresses the captured area.
-pub fn encode(plan: Plan, picture: std.os.BorrowedFd)
+pub fn encode(plan: Plan, picture: std.os.BorrowedFd, format: formats.Format)
     needs { png.Sink, host.Sys, std.os.Libc } fails { png.Error, std.os.Errno } {
     let width = (plan.area.right - plan.area.left).to_u64()
     let size = width * 4u64
     assert width > 0u64
     assert size % 4u64 == 0u64
-    let encoder = png.Encoder.new(width)
+    let writer = formats.Writer.new(width, format, .None)
     let from = std.Vec.filled<u8>(size, 0u8)
     let to = std.Vec.filled<u8>(size, 0u8)
-    encoder.begin(width, (plan.area.bottom - plan.area.top).to_u64(), png.Colour.Rgb)?
+    writer.begin(width, (plan.area.bottom - plan.area.top).to_u64())?
     for y in plan.area.top..plan.area.bottom {
         read_row(picture, plan, y, mut from.slice_mut(0u64, size), mut to.slice_mut(0u64, size))?
-        encoder.row(to[0u64..size])?
+        writer.row(to[0u64..size])?
     }
-    encoder.finish()?
+    writer.finish()?
 }
 
 /// Copies the area into a new memory file, which is closed again on failure.
@@ -153,19 +154,21 @@ pub fn take(mut c: x11.Connection, o: Options) -> (Plan, std.os.Fd)
     (plan, move first)
 }
 
-priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32)
+priv fn write_picture(plan: Plan, picture: std.os.BorrowedFd, target: i32,
+    format: formats.Format)
     needs { host.Sys, std.os.Libc } fails { png.Error, std.os.Errno } {
     assert !plan.area.is_empty()
     assert target >= 0i32
-    provide { png.Sink.File(target) } { encode(plan, picture)? }
+    provide { png.Sink.File(target) } { encode(plan, picture, format)? }
 }
 
 pub fn new_target(o: Options) -> files.Target
     needs { std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
     let now = std.time.local(std.sys.Clock.wall())?
-    let target = files.create(if o.path.len() > 0u64 { o.path } else { o.folder }, home, now)?
-    assert target.path.ends_with(".png")
+    let into = if o.path.len() > 0u64 { o.path } else { o.folder }
+    let target = files.create(into, home, now, o.style)?
+    assert target.path.len() > 0u64
     assert target.file.borrow().raw_fd() >= 0i32
     target
 }
@@ -176,27 +179,28 @@ priv fn save(plan: Plan, picture: std.os.BorrowedFd, o: Options) -> str
     fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
-    try { write_picture(plan, picture, target.file.borrow().raw_fd())? } catch {
+    try { write_picture(plan, picture, target.file.borrow().raw_fd(), target.format)? } catch {
         _ => { failed = true }
     }
     target.finish(failed)?
 }
 
 /// Compresses the selected part of the edited picture.
-pub fn encode_edited(s: select.Selector) needs { png.Sink, core.Original } fails { png.Error } {
+pub fn encode_edited(s: select.Selector, format: formats.Format)
+    needs { png.Sink, core.Original } fails { png.Error } {
     let area = s.result()
     let width = (area.right - area.left).to_u64()
     assert width > 0u64
-    let encoder = png.Encoder.new(width)
+    let writer = formats.Writer.new(width, format, .None)
     let row = std.Vec.filled<u8>(width * 4u64, 0u8)
-    encoder.begin(width, (area.bottom - area.top).to_u64(), png.Colour.Rgb)?
+    writer.begin(width, (area.bottom - area.top).to_u64())?
     for y in area.top.to_u64()..area.bottom.to_u64() {
         s.editor.canvas.read_span(
             area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
         )
-        encoder.row(row.view_of())?
+        writer.row(row.view_of())?
     }
-    encoder.finish()?
+    writer.finish()?
     assert row.len() == width * 4u64
 }
 
@@ -207,7 +211,7 @@ priv fn save_edited(s: select.Selector, o: Options) -> str
     let target = new_target(o)?
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-        encode_edited(s) catch { _ => { failed = true } }
+        encode_edited(s, target.format) catch { _ => { failed = true } }
     }
     let path = target.finish(failed)?
     assert !failed
@@ -305,7 +309,7 @@ priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
     needs { core.Original, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, x11.Kernel,
         std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
     fails { Failure, files.Error, png.Error, std.sys.IoError } {
-    if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s)? } }
+    if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s, formats.PNG)? } }
     let copying = verdict == select.Verdict.Copy || o.copy
     let pinning = verdict == select.Verdict.Pin || o.pin
     let other = o.raw || o.geometry || copying || pinning
@@ -369,7 +373,7 @@ priv fn shoot(o: Options) -> str
     defer { try { std.os.close(move picture)? } catch { _ => () } }
     assert !plan.area.is_empty()
     x11.keep_alive(WRITE_SECONDS)
-    if o.raw { write_picture(plan, picture.borrow(), 1i32)? }
+    if o.raw { write_picture(plan, picture.borrow(), 1i32, formats.PNG)? }
     let saving = o.path.len() > 0u64 || !o.raw && !o.copy && !o.pin
     let path = if saving { save(plan, picture.borrow(), o)? } else { "" }
     assert saving == (path.len() > 0u64)
@@ -425,7 +429,7 @@ priv fn attempt(o: Options) -> (u8, str)
             return failed("the X11 server refused request ${request} with error ${code}"),
         x11.Error.Format { depth } =>
             return failed("this screen format is not supported, depth ${depth}"),
-        files.Error.Suffix => return failed("only PNG is written, so the path must end in .png"),
+        files.Error.Suffix => return failed(BAD_SUFFIX),
         files.Error.Open(code) =>
             return failed("cannot create the file: ${reason(code)}"),
         files.Error.Write => return failed("the picture could not be written"),

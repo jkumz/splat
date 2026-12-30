@@ -6,7 +6,7 @@ const TAKEN_MAX: u64 = 10_000u64
 /// `Write` means that the file could not be filled. It is gone again.
 pub enum Error { Suffix, Open(i32), Taken, Write }
 
-pub struct Target { pub file: std.os.Fd, pub path: str }
+pub struct Target { pub file: std.os.Fd, pub path: str, pub format: formats.Format }
 
 pub fn is_folder(path: str) -> bool needs { std.os.Libc } {
     assert path.len() > 0u64
@@ -27,36 +27,56 @@ pub fn usual_folder(wanted: str, home: str) -> str needs { std.os.Libc } {
     if is_folder(folder) { folder } else { home.clone() }
 }
 
-/// The path without `.png`: the user's, or a folder plus the date and time as stock names it.
-priv fn stem(wanted: str, home: str, now: std.time.DateTime) -> str
+/// Where a path's last part starts, and where its suffix does, dot included.
+priv fn parts_of(path: str) -> (u64, u64) {
+    let name_at: u64 = 0u64
+    let dot_at = path.len()
+    for i in 0u64..path.len() {
+        if path.byte(i) == 47u8 {
+            name_at = i + 1u64
+            dot_at = path.len()
+        }
+        // One at the start only hides the file.
+        if path.byte(i) == 46u8 && i > name_at { dot_at = i }
+    }
+    assert name_at <= dot_at
+    assert dot_at <= path.len()
+    (name_at, dot_at)
+}
+
+/// The path without its suffix, and the suffix. A folder gets a name after the user's pattern.
+priv fn stem(wanted: str, home: str, now: std.time.DateTime, style: Style) -> (str, str)
     needs { std.os.Libc } fails { Error } {
     let folder = usual_folder(wanted, home)
     assert folder.len() > 0u64
-    if is_folder(folder) {
-        let clock = "${now.time}"
-        assert clock.len() >= 5u64
-        return "${folder}/${now.date}_${clock[0u64..2u64]}-${clock[3u64..5u64]}"
-    }
-    if folder.ends_with(".png") { return folder[0u64..folder.len() - 4u64].clone() }
-    // A name with another suffix would promise a format that this program does not write.
-    let name_at: u64 = 0u64
-    let dot_at: u64 = 0u64
-    for i in 0u64..folder.len() {
-        if folder.byte(i) == 47u8 { name_at = i + 1u64 }
-        if folder.byte(i) == 46u8 { dot_at = i }
-    }
-    if dot_at > name_at { fail Error.Suffix }
-    folder
+    let usual = style.format.kind.suffix()
+    if is_folder(folder) { return ("${folder}/${name_of(style.pattern, now)}", usual) }
+    let (_, dot_at) = parts_of(folder)
+    if dot_at == folder.len() { return (folder, usual) }
+    // Another suffix would promise a format that this program does not write.
+    let suffix = folder[dot_at + 1u64..folder.len()].clone()
+    if formats.kind_of(suffix) is .None { fail Error.Suffix }
+    assert suffix.len() > 0u64
+    (folder[0u64..dot_at].clone(), suffix)
+}
+
+/// What a path's suffix asks for, or the user's usual one.
+priv fn format_for(suffix: str, style: Style) -> formats.Format {
+    assert suffix.len() > 0u64
+    let .Some(kind) = formats.kind_of(suffix) else { return style.format }
+    assert style.format.quality <= 100u64
+    formats.Format { kind: kind, quality: style.format.quality }
 }
 
 /// Creates the file. An existing file is never touched: the name gets `_1`, `_2` and so on.
-pub fn create(wanted: str, home: str, now: std.time.DateTime) -> Target
+pub fn create(wanted: str, home: str, now: std.time.DateTime, style: Style) -> Target
     needs { std.os.Libc } fails { Error } {
-    let base = stem(wanted, home, now)?
+    let (base, suffix) = stem(wanted, home, now, style)?
     assert base.len() > 0u64
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL
     for attempt in 0u64..TAKEN_MAX {
-        let path = if attempt == 0u64 { "${base}.png" } else { "${base}_${attempt}.png" }
+        let path = if attempt == 0u64 { "${base}.${suffix}" }
+            else { "${base}_${attempt}.${suffix}" }
         assert path.len() > base.len()
         let file = std.os.open_bytes(path, flags, 420u32) catch {
             std.os.Errno { code } => {
@@ -64,7 +84,7 @@ pub fn create(wanted: str, home: str, now: std.time.DateTime) -> Target
                 fail Error.Open(code)
             }
         }
-        return Target { file: move file, path: path }
+        return Target { file: move file, path: path, format: format_for(suffix, style) }
     }
     fail Error.Taken
 }

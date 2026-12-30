@@ -1,0 +1,6 @@
+/// Every kind of picture file that is written: PNG through `png`, JPEG, BMP, PPM and TIFF here.
+Package {
+    name: "formats"
+    caps: []
+    deps: [Dep { name: "png", caps: [] }]
+}

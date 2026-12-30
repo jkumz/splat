@@ -1,19 +1,23 @@
 """What the settings file means: python3 settings_test.py SETTINGS_CHECK"""
+import datetime
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
 
 USUAL = {"folder": "", "font": "", "notices": "true", "tray": "true", "smooth": "true", "colour": "none",
-         "sizes": "0 " * 12, "hotkey": ""}
+         "sizes": "0 " * 12, "hotkey": "",
+         "pattern": "", "format": "png 75"}
 
 with tempfile.TemporaryDirectory(prefix="a b") as base:
     home = pathlib.Path(base, "home ü")
     (home / "Pictures").mkdir(parents=True)
     kept = home / "kept here"
     kept.mkdir()
-    file = home / ".config/flameshot/flameshot.ini"
+    stock = home / ".config/flameshot/flameshot.ini"
+    file = home / ".config/splat/splat.ini"
 
     def run(*args, cwd=None, **env):
         return subprocess.run([sys.argv[1], *args], capture_output=True, text=True, check=True, cwd=cwd,
@@ -33,9 +37,9 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means(text)
     # Every line that is only commented out works once the sign is gone.
     options = [line[1:] for line in text.splitlines() if line.startswith(";") and "=" in line and line[1] != " "]
-    assert len(options) == 8, options
+    assert len(options) == 11, options
     means("\n".join(line[1:] if line[1:] in options else line for line in text.splitlines()), tray="false",
-          font="Helvetica Neue", smooth="false", colour="255 0 0", hotkey="Ctrl+Shift+X",
+          font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", colour="255 0 0", hotkey="Ctrl+Shift+X",
           sizes="3 3 3 3 0 3 0 8 0 0 3 3 ")
     file.write_text("mine")
     assert run("new").strip() == path and file.read_text() == "mine", "a file that exists stays as it is"
@@ -44,6 +48,23 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means("[General]\nsavePath=relative\nTAKE_SCREENSHOT=F1\n")
     means("[Shortcuts]\nTAKE_SCREENSHOT=Meta+Shift+X\ndisabledTrayIcon=true\n", hotkey="Meta+Shift+X")
     means("[shortcuts]\nTAKE_SCREENSHOT=Meta+Shift+X\n")
+    means("[General]\nsaveAsFileExtension=.JPEG\njpegQuality=101\n", format="jpg 75")
+    means("[General]\nsaveAsFileExtension=webp\njpegQuality=100\n", format="png 100")
+    means("[General]\njpegQuality=0\nfilenamePattern=a b %d\n", format="png 0", pattern="a b %d")
+    # Stock's file counts where our own says nothing or nonsense, and is never touched.
+    stock.parent.mkdir()
+    theirs = "[General]\ndisabledTrayIcon=true\ndrawColor=#00ff00\ndrawThickness=7\nfilenamePattern=%H\n"
+    stock.write_text(theirs)
+    sevens = "7 7 7 7 0 7 0 0 0 0 7 7 "
+    means("", tray="false", colour="0 255 0", sizes=sevens, pattern="%H")
+    means("[General]\ndisabledTrayIcon=false\ndrawColor=red\ndrawThickness=2\n", colour="0 255 0",
+          sizes=sevens.replace("7", "2"), pattern="%H")
+    file.unlink()
+    assert "tray=false" in run()
+    run("new")
+    assert stock.read_text() == theirs
+    stock.unlink()
+    file.unlink()
     other = pathlib.Path(base, "x")
     (other / "flameshot").mkdir(parents=True)
     (other / "flameshot/flameshot.ini").write_text("disabledTrayIcon=true")
@@ -51,4 +72,29 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     # Each size goes to its own tools and to no others.
     for key, places in {"Rectangle": [4], "Marker": [6], "CircleCounter": [8], "Pixelate": [9]}.items():
         means(f"draw{key}Size=5", sizes="".join("5 " if i in places else "0 " for i in range(12)))
+
+def name(pattern, seconds):
+    return subprocess.run([sys.argv[1], "name", pattern, str(seconds)], capture_output=True, text=True, check=True).stdout[:-1]
+
+
+# Names of files, against Python's strftime.
+signs = "%Y %y %C %m %b %B %d %e %j %a %A %u %V %H %I %p %M %S %F %T %R %D %% x ü".split()
+rng = random.Random(4)
+moments = [0, 951782400, 951868799, 1230768000, 1609459199, 1293839999, 4102444799]
+moments += [rng.randrange(4102444800) for _ in range(150)]
+for moment in moments:
+    pattern = " ".join(rng.sample(signs, 9))
+    when = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc)
+    want = when.strftime(pattern).replace("/", "\u2044").replace(":", "-")
+    assert name(pattern, moment) == want, (pattern, moment, want, name(pattern, moment))
+for sign in signs:
+    for moment in moments[:7]:
+        when = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc)
+        assert name(sign, moment) == when.strftime(sign).replace("/", "\u2044").replace(":", "-"), (sign, moment)
+assert name("", 0) == "1970-01-01_00-00"
+assert name("%", 0) == "1970-01-01_00-00", "a sign that is cut off, and nothing else"
+assert name("shot%", 0) == "shot" and name("%Q%ü", 0) == "%Q%ü" and name("a\nb", 0) == "ab"
+assert name("../%Y", 0) == "..\u20441970"
+long = name("ü" * 3000, 0)
+assert long == "ü" * 100, len(long)
 print("ok")

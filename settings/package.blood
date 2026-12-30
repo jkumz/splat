@@ -1,9 +1,10 @@
-/// Stock Flameshot's settings file, as far as it means something here.
+/// The settings, from stock Flameshot's file and from Splat's own.
 Package {
     name: "settings"
     caps: []
     deps: [
         Dep { name: "files", caps: [], allow_ffi: true },
+        Dep { name: "formats", caps: [] },
         Dep { name: "ini", caps: [] },
         Dep { name: "raster", caps: [] },
     ]

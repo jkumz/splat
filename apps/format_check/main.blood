@@ -1,0 +1,37 @@
+namespace format_check
+
+/// Arguments: input file, width, height, output file, suffix, quality, and maybe a file with a
+/// colour profile.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, png.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    assert args.len() == 6u64 || args.len() == 7u64
+    let width = std.text.parse_u64(args[1u64])?
+    let height = std.text.parse_u64(args[2u64])?
+    let .Some(kind) = formats.kind_of(args[4u64]) else { fail std.Malformed { at: 4u64 } }
+    let format = formats.Format { kind: kind, quality: std.text.parse_u64(args[5u64])? }
+    let pixels = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
+    let profile: Option<Vec<u8>> = .None
+    if args.len() == 7u64 {
+        let read = std.sys.Fs.read_regular_bounded(args[6u64], 1u64 << 30u64)?
+        let copy: Vec<u8> = std.Vec.filled<u8>(read.len(), 0u8)
+        for i in 0u64..read.len() { copy[i] = read.view_of()[i] }
+        profile = .Some(move copy)
+    }
+    let writer = formats.Writer.new(png.WIDTH_MAX, format, move profile)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let out = std.os.open_bytes(args[3u64], flags, 384u32)?
+    defer { try { std.os.close(move out)? } catch { _ => () } }
+    let allocations = std.perf.heap_allocs()
+    let started = std.perf.now_ns()
+    provide { png.Sink.File(out.borrow().raw_fd()) } {
+        writer.begin(width, height)?
+        // Rows that are missing in the file are refused by the writer.
+        for y in 0u64..pixels.len() / (width * 4u64) {
+            writer.row(pixels.view_of()[y * width * 4u64..(y + 1u64) * width * 4u64])?
+        }
+        writer.finish()?
+    }
+    let elapsed = (std.perf.now_ns() - started) / 1000u64
+    std.sys.Stdio.eprintln("us=${elapsed} allocations=${std.perf.heap_allocs() - allocations}")
+}

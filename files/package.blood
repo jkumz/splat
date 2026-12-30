@@ -2,5 +2,6 @@
 Package {
     name: "files"
     caps: []
+    deps: [Dep { name: "formats", caps: [] }]
     ffi: Ffi { symbols: ["mkdir"] }
 }
