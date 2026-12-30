@@ -16,6 +16,9 @@ pub enum Failure {
     Permission, Several, Outside, Missing { count: u64 }, Cancelled
     /// Where the picture was saved instead.
     NotCopied { path: str }
+    Elsewhere { wanted: str, path: str, why: str }
+    /// Not saved anywhere. It may be on the clipboard.
+    Unsaved { wanted: str, copied: bool, why: str }
 }
 
 /// Takes the displays one after another, each into its own file.
@@ -300,6 +303,49 @@ fn stop(text: str) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
+/// Takes the picture, and says what went wrong if it could not.
+priv fn outcome_of(o: Options) -> u8
+    needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
+        mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
+        mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    assert !o.stay
+    assert !o.pins
+    run(o) catch {
+        Failure.Permission => return stop(PERMISSION),
+        Failure.Cancelled => return EXIT_CANCELLED,
+        Failure.NotCopied { path } =>
+            return tell("The picture could not be copied. It was saved instead: ${path}"),
+        Failure.Elsewhere { wanted, path, why } => return tell(
+            "The picture could not be saved to ${wanted}: ${why}. It is here: ${path}",
+        ),
+        Failure.Unsaved { wanted, copied, why } => {
+            let where = if copied { "on the clipboard instead" } else { "lost" }
+            return tell("The picture could not be saved to ${wanted}: ${why}. It is ${where}.")
+        }
+        store.Error.NoSpace => return tell("the disk is full"),
+        store.Error.Disk | store.Error.Corrupt => return tell("the disk failed"),
+        std.os.Errno { code } => return tell("no temporary file, error ${code}"),
+        Failure.Several => return tell("-r takes one display, use screen"),
+        Failure.Outside => return tell("the region lies outside the display"),
+        Failure.Missing { count } => return tell("there are ${count} displays, from 0 on"),
+        files.Error.Suffix => return tell(BAD_SUFFIX),
+        files.Error.Open(code) => return tell(reason_of(files.Error.Open(code))),
+        files.Error.Taken => return tell("too many files with this name exist"),
+        files.Error.Write => return tell("the picture could not be written"),
+        png.Error.Sink | png.Error.Shape =>
+            return tell("the picture could not be written"),
+        std.sys.IoError { .. } => return tell("the clock could not be read"),
+        mac.Error.Refused(code) => return tell("macOS refused, code ${code}"),
+        mac.Error.NoFramework | mac.Error.NoSymbol | mac.Error.Memory =>
+            return tell("this macOS lacks something that is needed"),
+        mac.Error.NoAnswer => return tell("macOS did not answer"),
+        mac.Error.NoDisplay => return tell("no such display"),
+        mac.Error.BadPicture => return tell("macOS gave an unexpected picture"),
+    }
+    0u8
+}
+
 pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random,
     std.sys.Stdio } {
     let o = parse(std.os.args()) catch {
@@ -334,31 +380,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
                 show_pins(o.smooth) catch { _ => { good = false } }
                 return if good { 0u8 } else { 1u8 }
             }
-            run(o) catch {
-                Failure.Permission => return stop(PERMISSION),
-                Failure.Cancelled => return EXIT_CANCELLED,
-                Failure.NotCopied { path } =>
-                    return stop("not copied. The picture was saved: ${path}"),
-                store.Error.NoSpace => return stop("the disk is full"),
-                store.Error.Disk | store.Error.Corrupt => return stop("the disk failed"),
-                std.os.Errno { code } => return stop("no temporary file, error ${code}"),
-                Failure.Several => return stop("-r takes one display, use screen"),
-                Failure.Outside => return stop("the region lies outside the display"),
-                Failure.Missing { count } => return stop("there are ${count} displays, from 0 on"),
-                files.Error.Suffix => return stop(BAD_SUFFIX),
-                files.Error.Open(code) => return stop("cannot make the file, error ${code}"),
-                files.Error.Taken => return stop("too many files with this name exist"),
-                files.Error.Write => return stop("the picture could not be written"),
-                png.Error.Sink | png.Error.Shape =>
-                    return stop("the picture could not be written"),
-                std.sys.IoError { .. } => return stop("the clock could not be read"),
-                mac.Error.Refused(code) => return stop("macOS refused, code ${code}"),
-                mac.Error.NoFramework | mac.Error.NoSymbol | mac.Error.Memory =>
-                    return stop("this macOS lacks something that is needed"),
-                mac.Error.NoAnswer => return stop("macOS did not answer"),
-                mac.Error.NoDisplay => return stop("no such display"),
-                mac.Error.BadPicture => return stop("macOS gave an unexpected picture"),
-            }
+            return outcome_of(o)
         }
     }
     0u8

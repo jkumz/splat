@@ -48,6 +48,8 @@ pub fn Trace.add(mut t: Trace, phase: Phase, from_ns: u64, to_ns: u64) {
 /// A key arrived. `pressed_ns` is when the system saw it, `took_ns` what reading it cost.
 pub fn Trace.key(mut t: Trace, pressed_ns: u64, took_ns: u64, now_ns: u64) {
     assert took_ns <= now_ns
+    // Practice has keys that nobody pressed.
+    if pressed_ns == 0u64 { return }
     t.add(Phase.Waiting, pressed_ns, now_ns - took_ns)
     t.add(Phase.Reading, now_ns - took_ns, now_ns)
     if t.key_ns == 0u64 { t.key_ns = pressed_ns }

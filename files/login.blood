@@ -31,8 +31,9 @@ priv fn escaped(text: str) -> str {
 
 /// What the file says: keep this program running with these words in the user's own session. The
 /// system ends it when the user allows it to see the screen, and it must come back then. If the
-/// hotkey is taken, the next try is 30 seconds later. Pins stay when the program ends.
-pub fn login_text(words: [str]) -> str {
+/// hotkey is taken, the next try is 30 seconds later. What it says goes to `log`. Pins stay when
+/// the program ends.
+pub fn login_text(words: [str], log: str) -> str {
     assert words.len > 0u64
     assert words.len <= 8u64
     let list = ""
@@ -55,6 +56,8 @@ ${list}  </array>
   <string>Aqua</string>
   <key>AbandonProcessGroup</key>
   <true/>
+  <key>StandardErrorPath</key>
+  <string>${escaped(log)}</string>
   <key>ProcessType</key>
   <string>Interactive</string>
 </dict>
@@ -91,7 +94,7 @@ pub fn start_at_login(home: str, words: [str]) -> str
         std.os.Errno { code } => fail Error.Open(code)
     }
     let good = true
-    let text = std.bytes.of_str(login_text(words))
+    let text = std.bytes.of_str(login_text(words, "${home}/Library/Logs/Splat.log"))
     std.os.write_raw_all(file.borrow().raw_fd(), text.view_of()) catch { _ => { good = false } }
     try { std.os.close(move file)? } catch { _ => { good = false } }
     if good { let _ = std.os.Libc.rename(new, path) catch { _ => { good = false; 0i32 } } }

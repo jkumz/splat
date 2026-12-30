@@ -23,7 +23,7 @@ pub fn is_practice_of(what: str) -> bool needs { std.sys.Env } {
 /// because macOS cannot show its panel.
 pub fn ask_for_path(app: mac.App, o: Options) -> str
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Menus, mac.Stage, mac.Panels,
-        std.os.Libc, std.sys.Env, std.sys.Clock }
+        std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock }
     fails { Failure, mac.Error, std.sys.IoError } {
     let now = std.time.local(std.sys.Clock.wall())?
     let usual: u64 = 0u64
@@ -42,7 +42,10 @@ pub fn ask_for_path(app: mac.App, o: Options) -> str
     match answer {
         .Chosen { path } => path,
         .Cancelled => fail Failure.Cancelled,
-        .Broken => "",
+        .Broken => {
+            log("macOS could not show the save panel, so the usual folder is taken")
+            ""
+        }
     }
 }
 

@@ -90,6 +90,40 @@ priv fn copy(size: Size, profile: Option<Vec<u8>>) -> bool
     good && (bundle.offer() catch { _ => false })
 }
 
+/// macOS may ask first whether Splat may write there, and the user may be slow to answer.
+const SAVE_SECONDS: u32 = 600u32
+
+/// Saves a drawing. If that fails, it goes to the usual folder, to home or to the clipboard, so
+/// that it is not lost, and the failure says where it is and why.
+priv fn save_safely(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
+    needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
+        std.sys.Clock } fails { Failure, files.Error, std.sys.IoError } {
+    let o = goal.options.clone()
+    if !o.gui { return save(size, profile, goal)? }
+    let _ = mac.System.alarm(SAVE_SECONDS)
+    let wanted = if goal.to.len() > 0u64 { goal.to.clone() } else if o.path.len() > 0u64 { o.path }
+        else { o.folder }
+    let why = ""
+    let path = save(size, profile, goal) catch {
+        files.Error.Suffix => { why = reason_of(files.Error.Suffix); "" }
+        files.Error.Open(code) => { why = reason_of(files.Error.Open(code)); "" }
+        files.Error.Taken => { why = reason_of(files.Error.Taken); "" }
+        files.Error.Write => { why = reason_of(files.Error.Write); "" }
+        std.sys.IoError { .. } => { why = "the clock could not be read"; "" }
+    }
+    if path.len() > 0u64 { return path }
+    assert why.len() > 0u64
+    if wanted.len() == 0u64 { wanted = "the usual folder" }
+    for folder in ["", std.sys.Env.var("HOME") ?? "."] {
+        let other = goal.options.clone()
+        other.path = ""
+        other.folder = folder.clone()
+        let saved = save(size, profile, Goal { options: other, to: "" }) catch { _ => continue }
+        fail Failure.Elsewhere { wanted: wanted, path: saved, why: why }
+    }
+    fail Failure.Unsaved { wanted: wanted, copied: copy(size, profile), why: why }
+}
+
 /// Does everything that was wished for. Gives the path, if there is a file.
 pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, goal: Goal) -> str
     needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
@@ -99,7 +133,7 @@ pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, goal: Goal) -> st
     if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile, formats.PNG)? } }
     let copied = !w.copy || copy(size, profile)
     // The drawing must not be lost, whatever is wrong with the clipboard.
-    let path = if w.save || !copied { save(size, profile, goal)? } else { "" }
+    let path = if w.save || !copied { save_safely(size, profile, goal)? } else { "" }
     if !copied { fail Failure.NotCopied { path: path } }
     assert w.save == (path.len() > 0u64)
     path

@@ -65,22 +65,33 @@ pub fn hear_packing(move line: mac.Line, mut letter: mac.Letter) -> bool
 /// The program that copies or saves one picture. Says if it worked.
 pub fn pack(o: Options) -> bool
     needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local, mac.Start, mac.Memory,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock } {
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     assert o.pack
     let _ = mac.System.alarm(PACK_SECONDS)
     let line = mac.line_from(mac.FIRST_GUEST, STEP_MS) catch { _ => return false }
     let letter = mac.Letter.new(NOTE_SIZE)
     let (heard, file) = letter.receive(line, NOTE_SIZE)
     let good = false
+    let why = ""
     if heard && file is .Some(fd) {
         if read_note(letter.bytes[0u64..NOTE_SIZE], PACK_WORD) is .Some(note) {
-            good = pack_note(note, fd, o) catch { _ => false }
+            good = pack_note(note, fd, o) catch {
+                files.Error.Suffix => { why = reason_of(files.Error.Suffix); false }
+                files.Error.Open(code) => { why = reason_of(files.Error.Open(code)); false }
+                files.Error.Taken => { why = reason_of(files.Error.Taken); false }
+                files.Error.Write => { why = reason_of(files.Error.Write); false }
+                _ => { why = "macOS or the clock gave no answer"; false }
+            }
         }
     }
     letter.bytes[0u64] = if good { PACK_YES } else { PACK_NO }
     let told = letter.send(line, 1u64, .None)
     line.close()
     assert good || letter.bytes[0u64] == PACK_NO
+    if why.len() > 0u64 {
+        let folder = if o.folder.len() == 0u64 { "the usual folder" } else { o.folder.clone() }
+        let _ = tell("A pin could not be copied, or saved to ${folder}: ${why}.")
+    }
     good && told
 }
 

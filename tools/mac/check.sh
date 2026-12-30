@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu practice pin_practice files panels panel settings.
+# menu practice pin_practice files panels panel settings unsaved.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -203,6 +203,26 @@ settings() {
     else echo "FAIL the settings window, not in the file:$missing"; cat "$file"; fi
 }
 
+# A folder that takes nothing: the picture must turn up elsewhere, with a reason and an alert.
+unsaved() {
+    local home=$work/home pid said
+    echo "== A folder that cannot be written. An alert shows for 3 seconds. Hands off."
+    mkdir -p "$home/Pictures" "$home/Library/Logs" "$home/.config/splat" "$work/shut"
+    chmod 555 "$work/shut"
+    printf '[General]\nsavePath=%s\n' "$work/shut" > "$home/.config/splat/splat.ini"
+    XDG_CONFIG_HOME="$home/.config" HOME="$home" ./splat gui -s --region 300x200+40+120 2> "$work/said"
+    said=$(cat "$work/said")
+    if [[ $said == *"does not allow"*"It is here: $home/Pictures/"* ]] && ls "$home/Pictures/"*.png > /dev/null 2>&1 &&
+        grep -q "does not allow" "$home/Library/Logs/Splat.log"; then echo "PASS a failed save keeps the picture"
+    else echo "FAIL a failed save: $said"; fi
+    XPC_SERVICE_NAME=splat.hotkey XDG_CONFIG_HOME="$home/.config" HOME="$home" \
+        ./splat gui -s --region 300x200+40+120 2> "$work/said" & pid=$!
+    sleep 5
+    case "$(ps -p $pid -o comm=)" in *osascript*) echo "PASS the alert";; *) echo "FAIL no alert: $(cat "$work/said")";; esac
+    kill $pid 2> /dev/null
+    chmod 755 "$work/shut"
+}
+
 # A pin copies itself 100 times and closes. Its memory has to come to rest.
 pin_practice() {
     local pinned now last="" middle="" i=0
@@ -278,6 +298,8 @@ menu() {
     trap 'exit 130' INT TERM PIPE
     echo "Splat $(shasum splat | cut -c1-8), macOS $(sw_vers -productVersion)"
     for step in $steps; do "$step" ${1+"$@"}; done
+    log="$HOME/Library/Logs/Splat.log"
+    if [ -s "$log" ]; then echo "== The last lines of $log"; tail -15 "$log"; fi
     echo "== Done"
 } 2>&1 | tee check.txt
 grep -E '^(FAIL|SKIPPED|ANSWER)' check.txt | grep -v ' yes$'

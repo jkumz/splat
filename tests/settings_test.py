@@ -3,6 +3,7 @@ import datetime
 import os
 import pathlib
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,20 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means("[General]\nsaveAsFileExtension=.JPEG\njpegQuality=101\n", format="jpg 75")
     means("[General]\nsaveAsFileExtension=webp\njpegQuality=100\n", format="png 100")
     means("[General]\njpegQuality=0\nfilenamePattern=a b %d\n", format="png 0", pattern="a b %d")
+    # A folder that this user may not even look into stays the user's choice, and is no file's name.
+    if os.getuid() == 0:
+        with tempfile.TemporaryDirectory() as open_base:
+            os.chmod(open_base, 0o755)
+            shut = pathlib.Path(open_base, "shut")
+            shut.mkdir(mode=0o700)
+            program = shutil.copy(sys.argv[1], open_base)
+            pathlib.Path(open_base, "splat").mkdir()
+            own = pathlib.Path(open_base, "splat/splat.ini")
+            own.write_text(f"savePath={shut}\n")
+            for path in (own, own.parent, program): os.chmod(path, 0o755)
+            said = subprocess.run([program], capture_output=True, text=True, check=True, user=65534, group=65534,
+                                  env={"HOME": open_base, "XDG_CONFIG_HOME": open_base}).stdout
+            assert f"folder={shut}\n" in said and f"pictures={shut}\n" in said, said
     # Stock's file counts where our own says nothing or nonsense, and is never touched.
     stock.parent.mkdir()
     theirs = "[General]\ndisabledTrayIcon=true\ndrawColor=#00ff00\ndrawThickness=7\nfilenamePattern=%H\n"

@@ -1,0 +1,73 @@
+/// What went wrong, for a user who started no terminal and so sees no output of ours.
+namespace shot_mac
+
+/// macOS's own place for such files. Its Console shows them.
+const LOG_FILE: str = "Library/Logs/Splat.log"
+const LOG_SIZE_MAX: u64 = 65_536u64
+const TEXT_MAX: u64 = 4_096u64
+/// AppleScript that gets the text as a word of its own, so nothing in it can be a command.
+const ALERT: str = "exec /usr/bin/osascript -e 'on run a
+display alert \"Splat\" message (item 1 of a) as critical
+end run' "
+
+/// What a failed file means, in words.
+pub fn reason_of(e: files.Error) -> str {
+    assert BAD_SUFFIX.len() > 0u64
+    match e {
+        .Suffix => BAD_SUFFIX,
+        .Taken => "too many files with this name exist",
+        .Write => "the file could not be written completely",
+        .Open(code) => match code {
+            1i32 | 13i32 => "macOS does not allow it to write there (error ${code})",
+            2i32 => "the folder does not exist (error 2)",
+            28i32 => "the disk is full (error 28)",
+            30i32 => "the disk is read-only (error 30)",
+            _ => "the file could not be made (error ${code})",
+        },
+    }
+}
+
+/// Whether this copy was started by the hotkey or the menu, directly or by a pin.
+priv fn is_unseen() -> bool needs { std.sys.Env } {
+    assert files.LOGIN_NAME.len() > 0u64
+    std.sys.Env.var("XPC_SERVICE_NAME") == .Some(files.LOGIN_NAME)
+}
+
+/// Adds a line to the log. If that fails, nothing else is lost.
+pub fn log(text: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    assert text.len() > 0u64
+    assert text.len() < 2u64 * TEXT_MAX
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0u64 { return }
+    let path = "${home}/${LOG_FILE}"
+    let when = try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%F %T") } catch {
+        _ => "?"
+    }
+    // One that has grown too long begins anew.
+    let short = true
+    try { let _ = std.sys.Fs.read_regular_bounded(path, LOG_SIZE_MAX)? } catch {
+        _ => { short = false }
+    }
+    let mode = if short { std.os.O_APPEND } else { std.os.O_TRUNC }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | mode
+    let file = std.os.open_bytes(path, flags, 384u32) catch { _ => return }
+    let line = std.bytes.of_str("${when} ${text}\n")
+    std.os.write_raw_all(file.borrow().raw_fd(), line.view_of()) catch { _ => () }
+    try { std.os.close(move file)? } catch { _ => () }
+}
+
+/// Says what went wrong: in the log, and on the screen or in the terminal. With an alert on the
+/// screen the program ends here.
+pub fn tell(text: str) -> u8
+    needs { mac.System, mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Stdio } {
+    assert text.len() > 0u64
+    assert text.len() < TEXT_MAX
+    log(text)
+    if is_unseen() && !is_practice() {
+        // The alert stays until the user closes it.
+        let _ = mac.System.alarm(0u32)
+        mac.become_shell("${ALERT}${mac.quoted(text)}")
+    }
+    stop(text)
+}

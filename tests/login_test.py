@@ -12,7 +12,8 @@ with tempfile.TemporaryDirectory() as home:
         assert [str(p) for p in folder.iterdir()] == [path], list(folder.iterdir())
         got = plistlib.loads(pathlib.Path(path).read_bytes())
         assert got == {"Label": "splat.hotkey", "ProgramArguments": words, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 30, "AbandonProcessGroup": True,
-                       "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive"}, got
+                       "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive",
+                       "StandardErrorPath": f"{home}/Library/Logs/Splat.log"}, got
     for _ in range(2):
         subprocess.run([check, home], check=True)
         assert not list(folder.iterdir())

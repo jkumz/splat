@@ -192,13 +192,20 @@ priv fn ask_settings(app: mac.App) -> Next
         let (changes, wrong) = changes_in(f, all.view_of())?
         if wrong.len() == 0u64 {
             let good = true
-            settings.save(changes.view_of()) catch { _ => { good = false } }
+            let why = ""
+            settings.save(changes.view_of()) catch {
+                files.Error.Suffix => { why = "?"; good = false }
+                files.Error.Open(code) => { why = reason_of(files.Error.Open(code)); good = false }
+                files.Error.Taken => { why = reason_of(files.Error.Taken); good = false }
+                files.Error.Write => { why = reason_of(files.Error.Write); good = false }
+            }
             if good {
                 f.close()
                 return if needs_restart(changes.view_of()) { Next.Restart } else { Next.Nothing }
             }
-            wrong = "The settings file cannot be written: ${settings.path()}"
+            wrong = "${settings.path()}: ${why}."
         }
+        log("The settings were not saved. ${wrong}")
         if practice { fail mac.Error.NoAnswer }
         f.complain(wrong)?
     }
@@ -230,6 +237,7 @@ pub fn show_settings() -> u8
         ask_settings(app)?
     } catch {
         _ => {
+            log("the settings window failed, so the file is opened instead")
             if is_practice() { return stop("the settings window failed") }
             Next.File
         }
