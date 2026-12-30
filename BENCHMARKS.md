@@ -1,5 +1,14 @@
 # Benchmarks
 
+[**Read this as a web page**](https://jkumz.github.io/splat/benchmarks/), or below.
+
+<a href="https://jkumz.github.io/splat/benchmarks/">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/report-dark.png">
+  <img alt="The start of the report, with a summary of the results. The same numbers are in the table below." src="docs/benchmarks/report-light.png">
+</picture>
+</a>
+
 **Splat starts a screenshot in about 95 ms and peaks at a quarter of Flameshot's memory.**
 
 A benchmark of two screenshot programs on Linux X11, with and without memory pressure. Splat closed more slowly in one of four conditions, and swap activity showed no clear difference.
