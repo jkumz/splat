@@ -1,11 +1,12 @@
 #!/bin/bash
-# release.sh MAC_PROGRAM LINUX_PROGRAM OUT: packs a release from two built programs.
+# release.sh MAC_PROGRAM MAC_SETUP LINUX_PROGRAM OUT: packs a release from the built programs.
+# MAC_SETUP is `apps/setup_mac`, for the disk image; see tools/mac/dmg.sh for what that needs.
 # Then it writes the new version and checksums into flake.nix and Formula/splat.rb.
 # The version is the one in the VERSION file. Upload everything in OUT to the release `v<version>`.
 set -euo pipefail
-mac=$(realpath "$1") linux=$(realpath "$2")
-mkdir -p "$3"
-out=$(realpath "$3")
+mac=$(realpath "$1") setup=$(realpath "$2") linux=$(realpath "$3")
+mkdir -p "$4"
+out=$(realpath "$4")
 cd "$(dirname "$0")/.."
 version=$(cat VERSION)
 work=$(mktemp -d)
@@ -21,7 +22,8 @@ pack() { # NAME PROGRAM [FILE...]
 }
 pack splat-macos-arm64 "$mac" tools/mac/install.sh tools/mac/uninstall.sh
 pack splat-linux-x86_64 "$linux"
-(cd "$out" && sha256sum splat-*.tar.gz > SHA256SUMS)
+tools/mac/dmg.sh "$mac" "$setup" "$out/splat-macos-arm64.dmg"
+(cd "$out" && sha256sum splat-*.tar.gz splat-*.dmg > SHA256SUMS)
 
 m=$(sha256sum "$out/splat-macos-arm64.tar.gz" | cut -d' ' -f1)
 l=$(sha256sum "$out/splat-linux-x86_64.tar.gz" | cut -d' ' -f1)

@@ -24,6 +24,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | `select` | The selector without window system code: X11 and macOS share it |
 | `files` | Names saved pictures, and writes the file for starting at login on macOS |
 | `apps/shot_mac` | The same program for macOS |
+| `apps/setup_mac` | `Install Splat.app` on the disk image. It runs `tools/mac/dmg/setup.sh`, which asks and then runs the same `install.sh` or `uninstall.sh` as every other way to install |
 | `apps/shot` | Screenshots from the command line, the selector (`splat gui`), and the program that stays in the background (`splat`) |
 | `apps/replay` | Replays an edit script and writes a PNG |
 | `apps/*_check`, `tests` | Test programs, and the independent checks that run them |
@@ -79,12 +80,13 @@ Typing text needs `libharfbuzz.so.0` 7 or later. Where the system has no library
 
 ## Releasing
 1. Write the new version into `VERSION`, and into `CFBundleShortVersionString` in `tools/mac/install.sh`.
-2. Build both programs. The names of the files count, because the Mac signature holds its own.
+2. Build the programs. The names of the files count, because a Mac signature holds its own.
 
 	```sh
 	blood build shot.main -o linux/splat
 	tools/mac/build.sh shot_mac mac/splat
+	tools/mac/build.sh setup_mac mac/setup
 	```
 
-3. Run `tools/release.sh mac/splat linux/splat dist`. It packs both, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`.
+3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`.
 4. Commit, tag the commit `v<version>`, push both, and upload everything in `dist` to a GitHub release with that tag.
