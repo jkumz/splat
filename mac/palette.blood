@@ -1,0 +1,65 @@
+/// The system's window with all emoji and signs. It belongs to another program.
+///
+/// macOS opens it only for the program in front, and we are not: the selector must not take that
+/// place from the program that is being captured. `isActive` says yes all the same. So we step in
+/// front when the palette is asked for, and give the place back when the selector ends.
+/// Seen on macOS 26.7 with a test program; `[NSApp activate]` was not enough there.
+namespace mac
+
+@target(os: "macos")
+pub shareable extern service Stage {
+    @objc("sharedWorkspace") fn workspace(c: Object) -> Object
+    @objc("frontmostApplication") fn in_front(workspace: Object) -> Option<Object>
+    @objc("processIdentifier") fn pid(program: Object) -> i32
+    @objc("activateIgnoringOtherApps:") fn step_up(app: Object, yes: bool)
+    @objc("activateWithOptions:") fn bring(program: Object, how: u64) -> bool
+    @objc("orderFrontCharacterPalette:") fn palette(app: Object, sender: u64)
+    @objc("windowNumber") fn number(window: Object) -> i64
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key_event(c: Object, kind: u64, move at: Point, flags: u64, seconds: f64, window: i64,
+        context: u64, typed: Object, plain: Object, again: bool, place: u16) -> Option<Object>
+}
+
+/// Who had the place in front, if we took it.
+pub struct Seat { priv owner: Option<Object> }
+
+pub fn Seat.new() -> Seat { Seat { owner: .None } }
+
+/// Opens the palette over our window.
+pub fn App.open_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
+    fails { Error } {
+    assert a.app.raw != 0u64
+    let workspace = Stage.workspace(class(c"NSWorkspace")?)
+    if Stage.in_front(workspace) is .Some(program) {
+        if seat.owner is .None && Stage.pid(program) != System.getpid() {
+            seat.owner = .Some(Kit.keep(program))
+        }
+    }
+    Stage.step_up(a.app, true)
+    Stage.palette(a.app, 0u64)
+}
+
+pub fn Seat.give_back(mut seat: Seat) needs { Kit, Stage } {
+    let .Some(program) = seat.owner else { return }
+    assert program.raw != 0u64
+    // It may have ended in the meantime. Then macOS chooses.
+    let _ = Stage.bring(program, 0u64)
+    Kit.drop(program)
+    seat.owner = .None
+}
+
+/// Puts a key press into our own queue, as if the user had pressed it. For `SHOT_PRACTICE`.
+pub fn App.press_key(
+    a: App, w: Wall, place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr,
+) needs { Shots, Kit, Panes, Stage } fails { Error } {
+    assert place < 128u16
+    let texts = class(c"NSString")?
+    let made = Stage.key_event(
+        class(c"NSEvent")?, KEY_DOWN, move Point { x: 0.0, y: 0.0 }, flags, 0.0,
+        Stage.number(w.front()), 0u64, Kit.text(texts, typed), Kit.text(texts, plain), false,
+        place,
+    )
+    let .Some(e) = made else { fail Error.Memory }
+    assert a.app.raw != e.raw
+    Panes.post(a.app, e, false)
+}

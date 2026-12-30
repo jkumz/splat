@@ -5,6 +5,10 @@ Package {
     deps: [Dep { name: "mac", caps: [], allow_ffi: true }]
     ffi: Ffi {
         symbols: [
+            "@indirect",
+            "objectAtIndex:",
+            "objectForKey:",
+            "integerValue",
             "insertText:replacementRange:",
             "setMarkedText:selectedRange:replacementRange:",
             "unmarkText",

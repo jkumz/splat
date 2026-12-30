@@ -101,7 +101,11 @@ pub fn show_pins(smooth: bool)
     board.door = mac.open_door(DOOR, DOOR_LOCK) catch { _ => .None }
     if board.door is .Some(d) { board.watch = .Some(mac.watch(d.number())?) }
     board.welcome(move first)
-    while board.pins.len() > 0u64 || board.guest is .Some(_) { board.turn()? }
+    let practised = if is_practice() { 0u64 } else { COPIES + 1u64 }
+    while board.pins.len() > 0u64 || board.guest is .Some(_) {
+        board.turn()?
+        board.practise(mut practised)
+    }
     if board.door is .Some(d) { d.close() }
 }
 
@@ -119,7 +123,7 @@ priv fn Board.wait_ms(b: Board) -> u64 {
 }
 
 /// Copies or saves the picture as it is turned.
-priv fn Board.pack(mut b: Board, i: u64, save: bool)
+fn Board.pack(mut b: Board, i: u64, save: bool)
     needs { mac.System, mac.Shots, mac.Layers, mac.Local, mac.Start, std.os.Libc,
         std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
@@ -336,7 +340,7 @@ priv fn Board.touched(mut b: Board, i: u64, touch: mac.Touch)
 }
 
 /// The place under the pointer stays where it is.
-priv fn Board.zoom(mut b: Board, i: u64, steps: i64, at: mac.Point)
+fn Board.zoom(mut b: Board, i: u64, steps: i64, at: mac.Point)
     needs { mac.Kit, mac.Layers, mac.Panes } {
     let p = b.pins[i]
     assert steps.abs() <= 5i64
@@ -394,7 +398,7 @@ priv fn act_of(place: u16, letter: u32, control: bool) -> Option<Act> {
 }
 
 /// Does what a key or an entry of the menu stands for.
-priv fn Board.act(mut b: Board, i: u64, act: Act)
+fn Board.act(mut b: Board, i: u64, act: Act)
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
         std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()

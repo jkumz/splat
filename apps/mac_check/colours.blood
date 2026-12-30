@@ -48,13 +48,47 @@ priv fn paint(s: mac.Surface) needs { mac.System, mac.Shots, mac.Start } fails {
 
 priv fn apart(a: u8, b: u8) -> u64 { if a > b { (a - b).to_u64() } else { (b - a).to_u64() } }
 
-/// How many pixels have other numbers, and by how much at most.
-priv fn compare(s: mac.Surface) -> (u64, u64) needs { mac.System, mac.Shots }
+/// Pixels with other numbers: how many, by how much at most, and the area that holds them.
+@derive(Copy)
+priv struct Found {
+    count: u64
+    most: u64
+    left: u64
+    top: u64
+    right: u64
+    bottom: u64
+}
+
+/// macOS shows a small light at the top edge while the screen is recorded. Capturing turns it on,
+/// and it stands above every window, so it is in the next capture. It is no more than this large.
+const LIGHT_SIDE: u64 = 40u64
+const LIGHT_BOTTOM: u64 = 80u64
+
+priv fn Found.is_light(d: Found) -> bool {
+    assert d.count > 0u64
+    assert d.right > d.left && d.bottom > d.top
+    d.right - d.left <= LIGHT_SIDE && d.bottom - d.top <= LIGHT_SIDE && d.bottom <= LIGHT_BOTTOM
+}
+
+priv fn Found.add(mut d: Found, x: u64, y: u64, far: u64) {
+    assert far > 0u64
+    if d.count == 0u64 {
+        d.left = x
+        d.top = y
+    }
+    d.count += 1u64
+    d.most = std.num.max(d.most, far)
+    d.left = std.num.min(d.left, x)
+    d.right = std.num.max(d.right, x + 1u64)
+    d.bottom = std.num.max(d.bottom, y + 1u64)
+    assert d.top <= y
+}
+
+priv fn compare(s: mac.Surface) -> Found needs { mac.System, mac.Shots }
     fails { mac.Error } {
     let from = s.lock()?
     let row = std.Vec.filled<u8>(s.width * 4u64, 0u8)
-    let count = 0u64
-    let most = 0u64
+    let d = Found { count: 0u64, most: 0u64, left: 0u64, top: 0u64, right: 0u64, bottom: 0u64 }
     for y in 0u64..s.height {
         s.row(from, y, mut row.slice_mut(0u64, s.width * 4u64))
         for x in 0u64..s.width {
@@ -66,14 +100,25 @@ priv fn compare(s: mac.Surface) -> (u64, u64) needs { mac.System, mac.Shots }
                     apart(red, row[x * 4u64 + 2u64]),
                 ),
             )
-            if far > 0u64 { count += 1u64 }
-            most = std.num.max(most, far)
+            if far > 0u64 { d.add(x, y, far) }
         }
     }
     s.unlock()?
-    assert count <= s.width * s.height
-    assert most <= 255u64
-    (count, most)
+    assert d.count <= s.width * s.height
+    assert d.most <= 255u64
+    d
+}
+
+priv fn say_colours(d: Found, all: u64) needs { std.sys.Stdio } {
+    assert d.count <= all
+    if d.count == 0u64 {
+        std.sys.Stdio.eprintln("PASS known colours: all ${all} pixels")
+        return
+    }
+    let word = if d.is_light() { "PASS but for the recording light" } else { "FAIL" }
+    let place = "${d.right - d.left}x${d.bottom - d.top} at ${d.left},${d.top}"
+    std.sys.Stdio.eprintln(
+        "${word}, known colours: ${d.count} of ${all} pixels differ, by ${d.most}, in ${place}")
 }
 
 /// Shows the known colours, checks them, and leaves them there for other programs to capture.
@@ -85,8 +130,7 @@ fn colours(seconds: u32) needs {
     let app = mac.App.start()?
     let known = mac.capture(number, 1i64)?
     paint(known)?
-    let (wrong, _) = compare(known)?
-    assert wrong == 0u64
+    assert compare(known)?.count == 0u64
     let cover = app.freeze(number, known)?
     cover.appear()
     cover.take_keys()
@@ -94,10 +138,8 @@ fn colours(seconds: u32) needs {
     ask_all(app, cover.window)?
     let seen = mac.capture(number, 1i64)?
     assert seen.width == known.width && seen.height == known.height
-    let (count, most) = compare(seen)?
-    let word = if count == 0u64 { "PASS" } else { "FAIL" }
-    std.sys.Stdio.eprintln(
-        "${word} known colours: ${count} of ${seen.width * seen.height} pixels differ, by ${most}")
+    say_colours(compare(seen)?, seen.width * seen.height)
+    list_high()?
     app.run_for(seconds.to_f64())?
     cover.close()
     app.run_for(0.2)?

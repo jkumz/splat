@@ -57,8 +57,10 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as folder:
             two[at] = tuple(pixel)
         apart = [i for i in range(len(one)) if one[i] != two[i]]
         most = max(abs(u - v) for p, q in zip(one, two) for u, v in zip(p, q))
-        want = "%d of %d pixels differ, by %d at most, first %d,%d" % (
-            len(apart), len(one), most, apart[0] % width, apart[0] // width)
+        across, down = [i % width for i in apart], [i // width for i in apart]
+        want = "%d of %d pixels differ, by %d, in %dx%d at %d,%d" % (
+            len(apart), len(one), most, max(across) - min(across) + 1, max(down) - min(down) + 1,
+            min(across), min(down))
         assert same(folder, bitmap(rng, one, width, height), bitmap(rng, two, width, height)) == (1, want), seed
         whole = bitmap(rng, one, width, height)
         assert same(folder, whole, whole[:-1])[0] == 1, (seed, "a cut file")

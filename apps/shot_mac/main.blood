@@ -78,7 +78,7 @@ priv fn try_capture(all: mac.Displays, i: u64) -> Option<mac.Surface>
 /// Lets the user select and draw on any display. Gives what to print.
 priv fn draw(o: Options) -> str
     needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
-        mac.Layout, mac.Inputs, mac.Pasteboard, mac.Local, mac.Start,
+        mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -160,7 +160,7 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 
 priv fn run(o: Options)
     needs { mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
-        mac.Layout, mac.Inputs, mac.Pasteboard, mac.Local, mac.Start,
+        mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
         typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
@@ -270,7 +270,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
     provide { std.Unsafe } {
         provide {
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
-        mac.Layout, mac.Inputs, mac.Pasteboard, mac.Local, mac.Start,
+        mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
             mac.Keys, mac.Panes, mac.Menus, files.Folders, std.os.FdAtSys, typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }

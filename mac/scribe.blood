@@ -103,7 +103,6 @@ pub shareable extern service Inputs {
     @objc("handleEvent:") fn handle(context: Object, e: Object) -> bool
     @objc("discardMarkedText") fn discard(context: Object)
     @objc("invalidateCharacterCoordinates") fn moved(context: Object)
-    @objc("orderFrontCharacterPalette:") fn palette(app: Object, sender: u64)
     @objc("standardUserDefaults") fn defaults(c: Object) -> Object
     @objc("registerDefaults:") fn register(d: Object, values: Object)
     @objc("dictionaryWithObject:forKey:")
@@ -364,6 +363,7 @@ pub struct Scribe {
     /// Changes of the draft that were already told.
     priv told: u64
     priv place: [f64; 4]
+    pub seat: Seat
 }
 
 /// What input methods do to the text. The letters are Apple's codes for the types.
@@ -449,6 +449,7 @@ pub fn Scribe.new() -> Scribe needs { System } {
     let s = Scribe {
         block: std.Vec.filled<u64>(SCRIBE_WORDS, 0u64), at: 0u64, context: .None,
         window: Object { raw: 0u64 }, told: 0u64, place: [0.0; 4],
+        seat: Seat.new(),
     }
     s.at = System.fill(mut s.block, 0i32, std.ffi.CSize.from_u64(0u64))
     assert s.at != 0u64
@@ -588,10 +589,4 @@ pub fn Scribe.stand(mut s: Scribe, move at: Rect) needs { Inputs } {
     let _ = Inputs.save_place(s.at + PLACE_AT * 8u64, place, bytes(4u64))
     Inputs.moved(context)
     assert s.at != 0u64
-}
-
-/// Opens the system's window with all emoji and signs.
-pub fn App.open_palette(a: App) needs { Kit, Inputs } {
-    assert a.app.raw != 0u64
-    Inputs.palette(a.app, 0u64)
 }

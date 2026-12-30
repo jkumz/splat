@@ -4,7 +4,7 @@
 # About ten minutes. The first four go by themselves: colours, the clipboard, what waiting costs,
 # 100 captures. The rest needs somebody at the keyboard. It replaces what is on the clipboard.
 # Steps for --only: colours clipboard waiting captures typing displays pins installed
-# menu.
+# menu practice pin_practice.
 # Everything is written to check.txt, which holds no pictures. The words go on to install.sh.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -42,8 +42,12 @@ colours() {
     screencapture -x -m "$work/apple.png"
     wait "$pid"; pid=""
     if pixels "$work/ours.png" "$work/ours.bmp" && pixels "$work/apple.png" "$work/apple.bmp"; then
-        if ./same_check "$work/ours.bmp" "$work/apple.bmp" 2>&1; then
-            echo "PASS same pixels as Apple's screencapture"
+        said=$(./same_check "$work/ours.bmp" "$work/apple.bmp" 2>&1); echo "$said"
+        # macOS's light for "the screen is recorded" stands above everything and fades.
+        if [[ $said =~ in\ ([0-9]+)x([0-9]+)\ at\ [0-9]+,([0-9]+)$ ]] && ((BASH_REMATCH[1] <= 40 &&
+            BASH_REMATCH[2] <= 40 && BASH_REMATCH[3] <= 40)); then
+            echo "PASS same pixels as Apple's screencapture but for the recording light"
+        elif [[ $said == *": same" ]]; then echo "PASS same pixels as Apple's screencapture"
         else echo "FAIL other pixels than Apple's screencapture"; fi
     else echo "FAIL no pictures to compare"; fi
     sips -g profile -g pixelWidth -g pixelHeight "$work/ours.png" "$work/apple.png" | grep -v '^/'
@@ -97,6 +101,50 @@ typing() {
     open "$work/text.png"
     ask "Was the accent an é, and did the pasted words appear?"
     ask "Did the emoji window open, and do the emoji look like Apple's, not blurred?"
+}
+
+# The selector types by itself: a letter, an accent, the clipboard, and the emoji window.
+practice() {
+    local seen="" words="pasted: zażółć 日本 👍🏽"
+    echo "== Text without hands. The screen goes dark for about 15 seconds. Hands off."
+    printf '%s' "$words" | LC_ALL=en_GB.UTF-8 pbcopy
+    rm -f text.png
+    SHOT_PRACTICE=1 ./shot gui -p "$PWD/text.png" > /dev/null 2> "$work/said" & pid=$!
+    for _ in $(seq 60); do
+        kill -0 "$pid" 2> /dev/null || break
+        # One above the selector: the emoji window.
+        ./mac_check windows 2>&1 | grep -q 'layer 1001 ' && seen=yes
+        sleep 0.3
+    done
+    kill "$pid" 2> /dev/null && echo "FAIL the selector did not end"
+    wait "$pid" 2> /dev/null; pid=""
+    cat "$work/said"
+    if grep -qF "typed: aé$words" "$work/said"; then echo "PASS a letter, an accent and Cmd+V"
+    else echo "FAIL other text than a, é and the clipboard's"; fi
+    if [ -n "$seen" ]; then echo "PASS the emoji window opened in front"
+    else echo "FAIL no emoji window"; fi
+    if [ -s text.png ]; then echo "PASS the picture was saved"; else echo "FAIL no picture"; fi
+}
+
+# A pin copies itself 100 times and closes. Its memory has to come to rest.
+pin_practice() {
+    local pinned now last="" middle="" i=0
+    echo "== A pin without hands: 100 copies, one or two minutes. A small picture shows."
+    if pgrep -f "shot pins" > /dev/null; then echo "SKIPPED close the open pins first"; return; fi
+    SHOT_PRACTICE=1 ./shot screen --pin
+    pinned=$(pgrep -f "shot pins" | head -1)
+    if [ -z "$pinned" ]; then echo "FAIL no pin"; return; fi
+    while [ $i -lt 100 ] && kill -0 "$pinned" 2> /dev/null; do
+        now=$(./mac_check of "$pinned" 2>&1 | awk '$4 > 0 { print $4 }')
+        [ -n "$now" ] && last=$now && printf '%s ' "$now"
+        i=$((i + 1)); echo "$now" >> "$work/pin"
+        sleep 2
+    done
+    echo "KiB, every 2 seconds"
+    kill "$pinned" 2> /dev/null && echo "FAIL the pin did not end"
+    middle=$(sed -n "$((i / 2 + 1))p" "$work/pin")
+    if [ $((last - ${middle:-0})) -lt 300 ]; then echo "PASS the second half added $((last - ${middle:-0})) KiB"
+    else echo "FAIL the second half added $((last - ${middle:-0})) KiB"; fi
 }
 
 displays() {
@@ -158,3 +206,4 @@ menu() {
 grep -E '^(FAIL|SKIPPED|ANSWER)' check.txt | grep -v ' yes$'
 echo "(Lines above this one repeat what failed, was skipped or was wrong.)"
 echo "Paste everything above, or send the file $(pwd)/check.txt"
+! grep -q "^FAIL" check.txt

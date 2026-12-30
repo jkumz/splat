@@ -72,13 +72,14 @@ priv fn Bitmap.at(b: Bitmap, x: u64, y: u64) -> u64 {
     b.from + row * b.stride + x * b.step
 }
 
-/// How many pixels differ, by how much at most, and the first of them.
-priv fn compare(p: [u8], a: Bitmap, q: [u8], b: Bitmap) -> (u64, u64, u64, u64) {
+/// Pixels that differ: how many, by how much at most, and the area that holds them.
+@derive(Copy)
+priv struct Found { count: u64, most: u64, left: u64, top: u64, right: u64, bottom: u64 }
+
+priv fn compare(p: [u8], a: Bitmap, q: [u8], b: Bitmap) -> Found {
     assert a.width == b.width
     assert a.height == b.height
-    let count = 0u64
-    let most = 0u64
-    let first = (0u64, 0u64)
+    let d = Found { count: 0u64, most: 0u64, left: a.width, top: 0u64, right: 0u64, bottom: 0u64 }
     for y in 0u64..a.height {
         for x in 0u64..a.width {
             let (i, k) = (a.at(x, y), b.at(x, y))
@@ -88,12 +89,15 @@ priv fn compare(p: [u8], a: Bitmap, q: [u8], b: Bitmap) -> (u64, u64, u64, u64) 
                 far = std.num.max(far, (if u > v { u - v } else { v - u }).to_u64())
             }
             if far == 0u64 { continue }
-            if count == 0u64 { first = (x, y) }
-            count += 1u64
-            most = std.num.max(most, far)
+            if d.count == 0u64 { d.top = y }
+            d.count += 1u64
+            d.most = std.num.max(d.most, far)
+            d.left = std.num.min(d.left, x)
+            d.right = std.num.max(d.right, x + 1u64)
+            d.bottom = y + 1u64
         }
     }
-    (count, most, first.0, first.1)
+    d
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -113,11 +117,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if a.width != b.width || a.height != b.height {
         return refuse("${a.width}x${a.height} is not ${b.width}x${b.height}")
     }
-    let (count, most, x, y) = compare(p.view_of(), a, q.view_of(), b)
-    assert count <= a.width * a.height
-    if count > 0u64 {
+    let d = compare(p.view_of(), a, q.view_of(), b)
+    assert d.count <= a.width * a.height
+    if d.count > 0u64 {
+        let place = "${d.right - d.left}x${d.bottom - d.top} at ${d.left},${d.top}"
         return refuse(
-            "${count} of ${a.width * a.height} pixels differ, by ${most} at most, first ${x},${y}")
+            "${d.count} of ${a.width * a.height} pixels differ, by ${d.most}, in ${place}")
     }
     std.sys.Stdio.eprintln("same_check: same")
     0u8

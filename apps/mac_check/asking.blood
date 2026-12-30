@@ -26,6 +26,11 @@ priv shareable extern service Asks {
     @objc("length") fn length(text: mac.Object) -> u64
     @objc("firstRectForCharacterRange:actualRange:")
     fn place(view: mac.Object, move at: mac.Range, real: u64) -> mac.Rect
+    @indirect fn windows(f: u64, which: u32, beside: u32) -> Option<mac.Object>
+    @indirect fn frame(f: u64, about: mac.Object, @ptr mut to: [f64]) -> bool
+    @objc("objectAtIndex:") fn item(list: mac.Object, at: u64) -> mac.Object
+    @objc("objectForKey:") fn value(about: mac.Object, name: mac.Object) -> Option<mac.Object>
+    @objc("integerValue") fn whole(number: mac.Object) -> i64
     @objc("acceptsFirstResponder") fn wants(view: mac.Object) -> bool
 }
 
@@ -62,7 +67,7 @@ priv fn ask_idle(view: mac.Object) -> Option<str> needs { Asks, mac.Kit } {
 }
 
 /// The same while "ab" is typed with the caret at its end.
-priv fn ask_busy(view: mac.Object, s: mac.Scribe) -> Option<str>
+priv fn ask_busy(view: mac.Object, s: mac.Scribe, round: u64) -> Option<str>
     needs { Asks, mac.Kit, mac.Inputs } {
     assert s.is_on()
     let .Some(texts) = mac.Kit.class(c"NSString") else { return .Some("no NSString") }
@@ -84,8 +89,9 @@ priv fn ask_busy(view: mac.Object, s: mac.Scribe) -> Option<str>
     Asks.insert(view, mac.Kit.text(texts, c"日"), range(NONE_THERE, 0u64))
     if Asks.has_marked(view) { return .Some("still marked") }
     Asks.command(view, 0u64)
+    // One command in each round. They are counted on, unlike those that came without a text.
     let d = s.draft()
-    if d.size != 6u64 || d.caret != 6u64 || d.commands != 1u64 { return .Some("the text itself") }
+    if d.size != 6u64 || d.caret != 6u64 || d.commands != round { return .Some("the text itself") }
     .None
 }
 
@@ -100,7 +106,7 @@ priv fn ask_all(app: mac.App, window: mac.Object) needs {
         s.start(window, [97u8, 98u8], 2u64)?
         if !s.is_on() { return complain("start", i, "macOS gave no input context") }
         app.run_for(0.3)?
-        if ask_busy(view, s) is .Some(wrong) { return complain("typing", i, wrong) }
+        if ask_busy(view, s, i) is .Some(wrong) { return complain("typing", i, wrong) }
         s.stop()
         app.run_for(0.3)?
     }
@@ -112,4 +118,30 @@ priv fn complain(when: str, round: u64, wrong: str) needs { std.sys.Stdio } {
     assert wrong.len() > 0u64
     assert round <= ROUNDS
     std.sys.Stdio.eprintln("FAIL the text view, ${when}, round ${round}: ${wrong}")
+}
+
+/// Prints the layer and the place of every window that stands as high as the selector or higher:
+/// the emoji window, or the light that macOS shows while the screen is recorded.
+fn list_high() needs { Asks, mac.System, mac.Shots, mac.Kit, std.sys.Stdio } fails { mac.Error } {
+    let graphics = mac.open_framework("CoreGraphics")?
+    let texts = mac.class(c"NSString")?
+    let frame_of = mac.symbol(graphics, c"CGRectMakeWithDictionaryRepresentation")?
+    // Those on the screen, from front to back.
+    let found = Asks.windows(mac.symbol(graphics, c"CGWindowListCopyWindowInfo")?, 1u32, 0u32)
+    let .Some(list) = found else { fail mac.Error.NoAnswer }
+    let count = std.num.min(Asks.count(list), 1_000u64)
+    for i in 0u64..count {
+        let about = Asks.item(list, i)
+        let layer = Asks.value(about, mac.Kit.text(texts, c"kCGWindowLayer"))
+        let level = if layer is .Some(l) { Asks.whole(l) } else { 0i64 }
+        if level < 1_000i64 { continue }
+        let at: [f64; 4] = [0.0; 4]
+        if Asks.value(about, mac.Kit.text(texts, c"kCGWindowBounds")) is .Some(bounds) {
+            let _ = Asks.frame(frame_of, bounds, mut at)
+        }
+        let size = "${at[2u64]}x${at[3u64]}"
+        std.sys.Stdio.eprintln("window layer ${level} at ${at[0u64]},${at[1u64]} size ${size}")
+    }
+    mac.Kit.drop(list)
+    assert count <= 1_000u64
 }

@@ -69,7 +69,7 @@ pub fn Input.new() -> Input { Input { rest: 0.0, composer: Composer.new(), held:
 /// The next event, or nothing after `wait_ms`. While a text is typed the input method sees keys
 /// first.
 pub fn App.next(a: App, w: Wall, mut i: Input, mut s: Scribe, wait_ms: u64) -> Option<Event>
-    needs { System, Shots, Kit, Hands, Panes, Layout, Inputs } fails { Error } {
+    needs { System, Shots, Kit, Hands, Panes, Layout, Inputs, Stage } fails { Error } {
     assert wait_ms <= 60_000u64
     let pool = Kit.push()
     defer Kit.pop(pool)
@@ -87,13 +87,13 @@ pub fn App.next(a: App, w: Wall, mut i: Input, mut s: Scribe, wait_ms: u64) -> O
 
 /// A key while a text is typed.
 priv fn App.write(a: App, mut i: Input, mut s: Scribe, e: Object) -> Event
-    needs { System, Kit, Hands, Layout, Inputs } fails { Error } {
+    needs { System, Shots, Kit, Hands, Layout, Inputs, Stage } fails { Error } {
     let flags = Hands.flags(e)
     assert s.is_on()
     let command = (flags & COMMAND_HELD) != 0u64
     let control = (flags & CONTROL_HELD) != 0u64
     if command && control && Hands.key(e) == SPACE_BAR {
-        a.open_palette()
+        a.open_palette(mut s.seat)?
         return Event.Done
     }
     // Command never belongs to an input method. Control does while it is composing.

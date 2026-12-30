@@ -9,6 +9,7 @@ namespace mac_check
 const USAGE: str = """
     mac_check idle | of PID | load NAME... | hotkey | hotkey-plain | hotkey-app | app | tray | panel
         | permission | picture | picture-old | cover | cover-old | hold | colours | starts | take
+        | windows
     STEP=n in front of the command sets how long each step stays (default 5).
     """
 const NAMES_MAX: u64 = 16u64
@@ -243,6 +244,7 @@ priv fn choose(run: Run, rest: [str]) needs {
         "picture-old" | "cover-old" => picture_old(run)?,
         "hold" => hold(run, 10u64)?,
         "colours" => colours(run.seconds)?,
+        "windows" => list_high()?,
         "starts" => starts(run)?,
         // A line for each capture, so that the script can count them.
         "take" => mac.become_shell("./shot screen -r > /dev/null && echo taken >> taken.txt"),
