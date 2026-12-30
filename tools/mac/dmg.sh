@@ -2,7 +2,7 @@
 # dmg.sh PROGRAM SETUP OUT: makes the disk image for macOS on Linux.
 #
 # It holds one app, `Install Splat.app`: SETUP is its program (`apps/setup_mac`), which runs
-# `dmg/setup.sh`. PROGRAM is splat itself and is not changed. Needs xorriso, and rcodesign from
+# `dmg/setup.sh`. PROGRAM is splat itself and is not changed. Needs xorriso, hfsprogs, and rcodesign from
 # `cargo install apple-codesign` (or $RCODESIGN) for the ad hoc signature: without a valid one,
 # macOS calls a downloaded app damaged and does not offer Open Anyway.
 set -euo pipefail
@@ -47,8 +47,9 @@ PLIST
 "${RCODESIGN:-rcodesign}" sign "$app" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 python3 tools/mac/signed.py "$app/Contents/MacOS/setup"
 
-# A plain image, which macOS opens like a compressed one. The same input gives the same bytes.
-# Without -r or -J macOS shows the names as short capitals and the app is no app.
+# The same input gives the same bytes.
 find "$work/disk" -exec touch -h -d @0 {} +
-rm -f "$out"
-SOURCE_DATE_EPOCH=0 xorrisofs -quiet -r -J -V Splat -o "$out" "$work/disk"
+SOURCE_DATE_EPOCH=0 xorrisofs -quiet -r -V Splat -hfsplus -o "$work/hybrid" "$work/disk"
+python3 tools/mac/volume.py "$work/hybrid" "$work/volume"
+fsck.hfsplus -fn "$work/volume" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+python3 tools/mac/udif.py "$work/volume" "$out"

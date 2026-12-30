@@ -88,5 +88,5 @@ Typing text needs `libharfbuzz.so.0` 7 or later. Where the system has no library
 	tools/mac/build.sh setup_mac mac/setup
 	```
 
-3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`.
+3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso, hfsprogs and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`.
 4. Commit, tag the commit `v<version>`, push both, and upload everything in `dist` to a GitHub release with that tag.
