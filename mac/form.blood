@@ -15,8 +15,8 @@ const TITLED: u64 = 1u64
 const CLOSABLE: u64 = 2u64
 const CLOSE_BUTTON: u64 = 0u64
 const FIELD_WIDTH: f64 = 300.0
-const WELL_WIDTH: f64 = 52.0
-const WELL_HEIGHT: f64 = 24.0
+const HEX_WIDTH: f64 = 90.0
+const SPOT_SIDE: f64 = 22.0
 const EDGE: f64 = 20.0
 /// Longer lists are cut. A menu of that length is already hard to use.
 const NAMES_MAX: u64 = 2_000u64
@@ -70,7 +70,9 @@ pub shareable extern service Forms {
     @objc("fittingSize") fn natural_size(view: Object) -> Point
     @objc("setContentSize:") fn set_size(window: Object, move size: Point)
     @objc("standardWindowButton:") fn own_button(window: Object, which: u64) -> Option<Object>
-    @objc("setEnabled:") fn enable(control: Object, yes: bool)
+    @objc("setDrawsBackground:") fn set_filled(field: Object, yes: bool)
+    @objc("setBackgroundColor:") fn fill(field: Object, colour: Object)
+    @objc("setContinuous:") fn set_continuous(panel: Object, yes: bool)
     @objc("setAction:") fn set_action(button: Object, action: u64)
     @objc("setKeyEquivalent:") fn set_key(button: Object, key: Object)
     @objc("center") fn centre(window: Object)
@@ -89,7 +91,11 @@ pub enum Field { Words, Folder, Switch, Colour, Choice(Vec<str>), Font }
 pub struct Item { pub label: str, pub field: Field, pub value: str }
 
 @derive(Copy, Eq)
-pub enum Pressed { Save, Cancel, File, Browse, Colours }
+pub enum Pressed { Save, Cancel, File, Browse, Colours, Dipped }
+
+/// The line of a colour: a spot that shows it, a field for its number, and a button.
+@derive(Copy)
+priv struct Dip { button: Object, field: Object, spot: Object }
 
 pub struct Form {
     priv window: Object
@@ -100,8 +106,10 @@ pub struct Form {
     priv file: Object
     /// Beside the folder. There is at most one.
     priv browse: Option<Object>
-    /// The same for the colour: its button, and the field that shows it.
-    priv dip: Option<(Object, Object)>
+    /// The same for the colour.
+    priv dip: Option<Dip>
+    /// The system's window for colours, once it was wanted.
+    priv panel: Option<Object>
 }
 
 /// Text for the system. One that cannot be shown is empty.
@@ -182,12 +190,9 @@ priv fn control_for(line: Item) -> Object needs { Shots, Kit, Panels, Forms } fa
         }
         .Switch => Forms.checkbox(class(c"NSButton")?, shown(line.label)?, 0u64, 0u64),
         .Colour => {
-            let well = Kit.lend(Kit.init(Kit.alloc(class(c"NSColorWell")?)))
-            hold_size(well, WELL_WIDTH, WELL_HEIGHT)
-            // A press on it would make the system's window for colours, which stays dead while ours
-            // asks. The button beside it does that.
-            Forms.enable(well, false)
-            well
+            let field = Forms.field(class(c"NSTextField")?, shown("")?)
+            hold_size(field, HEX_WIDTH, 0.0)
+            field
         }
         .Choice(names) => popup_of(names.view_of())?,
         .Font => font_popup()?,
@@ -202,7 +207,7 @@ pub fn App.open_form(a: App, title: str, lines: [Item]) -> Form
     let rows = Shots.no_items(class(c"NSMutableArray")?)
     let controls = std.Vec.with_capacity<Object>(lines.len)
     let browse: Option<Object> = .None
-    let dip: Option<(Object, Object)> = .None
+    let dip: Option<Dip> = .None
     let fields = class(c"NSTextField")?
     for line in lines {
         let control = control_for(line)?
@@ -215,9 +220,9 @@ pub fn App.open_form(a: App, title: str, lines: [Item]) -> Form
             browse = .Some(button)
             Panels.append(row, stacked([control, button], false)?)
         } else if line.field is .Colour {
-            let button = a.answer_button("Choose…")?
-            dip = .Some((button, control))
-            Panels.append(row, stacked([control, button], false)?)
+            let one = Dip { button: a.answer_button("Choose…")?, field: control, spot: spot()? }
+            dip = .Some(one)
+            Panels.append(row, stacked([one.spot, control, one.button], false)?)
         } else { Panels.append(row, control) }
         Panels.append(rows, row)
     }
@@ -236,7 +241,7 @@ pub fn App.open_form(a: App, title: str, lines: [Item]) -> Form
     let window = a.form_window(title, stacked([grid, problem, buttons], true)?)?
     let form = Form {
         window: window, controls: move controls, problem: problem, save: save, file: file,
-        browse: browse, dip: dip,
+        browse: browse, dip: dip, panel: .None,
     }
     for i in 0u64..lines.len { form.set(i, lines[i].field, lines[i].value)? }
     form
@@ -265,6 +270,35 @@ priv fn App.form_window(a: App, title: str, content: Object) -> Object
     window
 }
 
+/// A label without words, which only has a colour.
+priv fn spot() -> Object needs { Shots, Kit, Panels, Forms } fails { Error } {
+    let spot = Forms.label(class(c"NSTextField")?, shown("")?)
+    assert spot.raw != 0u64
+    Forms.set_filled(spot, true)
+    hold_size(spot, SPOT_SIDE, SPOT_SIDE)
+    spot
+}
+
+/// Says if a text is `#rrggbb`.
+pub fn is_colour(name: str) -> bool {
+    if name.len() != 7u64 || name.byte(0u64) != 35u8 { return false }
+    for i in 1u64..7u64 {
+        let c = name.byte(i)
+        let low = c | 32u8
+        if !(c >= 48u8 && c <= 57u8 || low >= 97u8 && low <= 102u8) { return false }
+    }
+    assert name.starts_with("#")
+    true
+}
+
+priv fn colour_object(name: str) -> Option<Object> needs { Shots, Forms } fails { Error } {
+    if !is_colour(name) { return .None }
+    assert name.len() == 7u64
+    .Some(Forms.mix(
+        class(c"NSColor")?, part_of(name, 1u64), part_of(name, 3u64), part_of(name, 5u64), 1.0,
+    ))
+}
+
 /// Two digits of `#rrggbb` as a part of 1.
 priv fn part_of(name: str, at: u64) -> f64 {
     assert name.len() == 7u64
@@ -281,18 +315,15 @@ priv fn part_of(name: str, at: u64) -> f64 {
 
 /// Puts a value into a line.
 pub fn Form.set(mut f: Form, index: u64, field: Field, value: str)
-    needs { Shots, Kit, Panels, Forms } fails { Error } {
+    needs { System, Shots, Kit, Panels, Forms } fails { Error } {
     assert index < f.controls.len()
     let control = f.controls[index]
     match field {
         .Words | .Folder => Forms.set_value(control, shown(value)?),
         .Switch => Forms.set_state(control, if value == "true" { 1i64 } else { 0i64 }),
         .Colour => {
-            assert value.len() == 7u64
-            Forms.set_colour(control, Forms.mix(
-                class(c"NSColor")?, part_of(value, 1u64), part_of(value, 3u64),
-                part_of(value, 5u64), 1.0,
-            ))
+            Forms.set_value(control, shown(value)?)
+            f.refresh()?
         }
         .Choice(_) | .Font => {
             let name = shown(value)?
@@ -313,14 +344,8 @@ pub fn Form.value(f: Form, index: u64, field: Field) -> str
     assert index < f.controls.len()
     let control = f.controls[index]
     match field {
-        .Words | .Folder => read_words(Forms.value(control)),
+        .Words | .Folder | .Colour => read_words(Forms.value(control)),
         .Switch => if Forms.state(control) == 1i64 { "true" } else { "false" },
-        .Colour => {
-            let space = Forms.usual_space(class(c"NSColorSpace")?)
-            // A pattern of a picture is a colour, too, but has no numbers.
-            let .Some(c) = Forms.in_space(Forms.colour(control), space) else { return "#ff0000" }
-            colour_name([Forms.red(c), Forms.green(c), Forms.blue(c)])
-        }
         .Choice(_) | .Font => {
             let .Some(name) = Forms.chosen_name(control) else { return "" }
             read_words(name)
@@ -365,6 +390,7 @@ pub fn App.ask_form(a: App, f: Form, mut seat: Seat, practice: bool) -> Pressed
     needs { System, Shots, Kit, Layers, Panes, Stage, Menus, Panels, Forms,
         std.sys.Clock } fails { Error } {
     assert f.window.raw != 0u64
+    f.refresh()?
     a.add_edit_menu()?
     a.come_forward(mut seat)?
     if practice {
@@ -388,24 +414,50 @@ pub fn App.ask_form(a: App, f: Form, mut seat: Seat, practice: bool) -> Pressed
     if answer == f.save.raw.to_i64() { return Pressed.Save }
     if answer == f.file.raw.to_i64() { return Pressed.File }
     if f.browse is .Some(button) && answer == button.raw.to_i64() { return Pressed.Browse }
-    if f.dip is .Some((button, _)) && answer == button.raw.to_i64() { return Pressed.Colours }
+    if f.dip is .Some(d) && answer == d.button.raw.to_i64() { return Pressed.Colours }
+    if f.panel is .Some(p) && answer == p.raw.to_i64() { return Pressed.Dipped }
     Pressed.Cancel
 }
 
-/// Opens the system's window for colours. What is chosen there goes to the field at once.
+/// Opens the system's window for colours. Each choice there ends our question with that window as
+/// the answer, like a button.
 ///
-/// Not before the user wants it: it costs 130 MB as soon as it exists.
-pub fn Form.open_colours(f: Form) needs { Shots, Kit, Layers, Menus, Forms } fails { Error } {
-    let .Some((_, well)) = f.dip else { return }
-    assert well.raw != f.window.raw
+/// Not before the user wants it: it costs up to 200 MB while it opens.
+pub fn Form.open_colours(mut f: Form, a: App) needs { System, Shots, Kit, Layers, Menus, Panels,
+    Forms } fails { Error } {
+    let .Some(dip) = f.dip else { return }
+    assert dip.button.raw != f.window.raw
     let panel = Forms.colour_panel(class(c"NSColorPanel")?)
     assert panel.raw != 0u64
     Forms.work_beside(panel, true)
-    // First, or the last field would take on the colour that the window had before.
-    Forms.set_colour(panel, Forms.colour(well))
-    Menus.set_target(panel, well)
-    Forms.set_action(panel, Layers.selector(c"takeColorFrom:"))
+    // Only the end of a pull counts, or the question would end for every step of it.
+    Forms.set_continuous(panel, false)
+    if colour_object(read_words(Forms.value(dip.field)))? is .Some(c) { Forms.set_colour(panel, c) }
+    Menus.set_target(panel, a.app)
+    Forms.set_action(panel, Layers.selector(c"stopModalWithCode:"))
     Kit.show(panel)
+    f.panel = .Some(panel)
+}
+
+/// Takes on what was chosen in the window for colours.
+pub fn Form.take_colour(mut f: Form) needs { System, Shots, Kit, Panels, Forms } fails { Error } {
+    let .Some(panel) = f.panel else { return }
+    let .Some(dip) = f.dip else { return }
+    assert panel.raw != dip.field.raw
+    let space = Forms.usual_space(class(c"NSColorSpace")?)
+    // A pattern of a picture is a colour, too, but has no numbers.
+    let .Some(c) = Forms.in_space(Forms.colour(panel), space) else { return }
+    let name = colour_name([Forms.red(c), Forms.green(c), Forms.blue(c)])
+    assert name.len() == 7u64
+    Forms.set_value(dip.field, shown(name)?)
+    f.refresh()?
+}
+
+/// Shows the colour whose number stands in the field.
+priv fn Form.refresh(f: Form) needs { System, Shots, Kit, Panels, Forms } fails { Error } {
+    let .Some(dip) = f.dip else { return }
+    assert dip.spot.raw != dip.field.raw
+    if colour_object(read_words(Forms.value(dip.field)))? is .Some(c) { Forms.fill(dip.spot, c) }
 }
 
 pub fn Form.close(f: Form) needs { Kit } {

@@ -47,7 +47,7 @@ Package {
             "posix_spawnattr_*", "posix_spawn_file_actions_*", "window", "mouseLocation",
             "setFrame:display:", "setBounds:", "setPosition:", "setValue:forKeyPath:",
             "numberWithDouble:", "setAlphaValue:", "postEvent:atStart:",
-            "setEnabled:", "tag", "setTag:", "setTarget:", "initWithTitle:action:keyEquivalent:",
+            "setDrawsBackground:", "setBackgroundColor:", "setContinuous:", "tag", "setTag:", "setTarget:", "initWithTitle:action:keyEquivalent:",
             "setKeyEquivalentModifierMask:", "separatorItem", "addItem:", "data1",
             "setMenu:", "setImage:", "setToolTip:",
             "imageWithSystemSymbolName:accessibilityDescription:",

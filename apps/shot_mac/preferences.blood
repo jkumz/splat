@@ -99,6 +99,10 @@ priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
             if value.contains("/") { Checked.Wrong("A file name cannot have a slash.") }
             else { Checked.Good(value.clone()) }
         }
+        "drawColor" => {
+            if mac.is_colour(value) { Checked.Good(value.clone()) }
+            else { Checked.Wrong("The colour must look like #ff0000.") }
+        }
         "jpegQuality" => number_in(value, 0u64, 100u64, "The JPEG quality"),
         "drawThickness" => number_in(value, 1u64, 50u64, "The line thickness"),
         "drawFontSize" => number_in(value, 1u64, 50u64, "The text size"),
@@ -147,7 +151,7 @@ enum Next { Nothing, Restart, File }
 
 /// Practice: a value for every kind of field, as if the user had set it.
 priv fn practise_form(mut f: mac.Form, all: [Setting])
-    needs { mac.Shots, mac.Kit, mac.Panels, mac.Forms } fails { mac.Error } {
+    needs { mac.System, mac.Shots, mac.Kit, mac.Panels, mac.Forms } fails { mac.Error } {
     let words: [(str, str); 6] = [
         ("filenamePattern", "ü %F"), ("saveAsFileExtension", "tiff"), ("drawColor", "#1280f0"),
         ("drawFontSize", "12"), ("fontFamily", "Helvetica"), ("saveLastRegion", "true"),
@@ -186,7 +190,11 @@ priv fn ask_settings(app: mac.App) -> Next
             continue
         }
         if pressed == mac.Pressed.Colours {
-            f.open_colours()?
+            f.open_colours(app)?
+            continue
+        }
+        if pressed == mac.Pressed.Dipped {
+            f.take_colour()?
             continue
         }
         if pressed != mac.Pressed.Save {
