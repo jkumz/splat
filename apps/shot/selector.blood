@@ -96,10 +96,9 @@ pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Optio
     link.load_keys(mut board, screen.keys_major())?
     let (x, y) = link.pointer()?
     let start = begin(o, scale_of(dpi), move monitors, overlay.Place { x: x, y: y })?
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
     let front = Front {
         link: move link, screen: screen, typist: Typist.new(move board),
-        inner: select.Selector.new(move start, plan.area, key.view_of()), paste: Paste.new(),
+        inner: select.Selector.new(move start, plan.area), paste: Paste.new(),
         strip: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
         held: true, covered: false, started_ns: std.perf.now_ns(),
         taken_first: 0u64, taken_later: 0u64,

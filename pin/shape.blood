@@ -4,7 +4,7 @@
 /// can be shown without reading the rest.
 namespace pin
 
-/// One tile fills one encrypted page: 64 x 64 pixels of blue, green, red and an unused byte.
+/// One tile fills one page: 64 x 64 pixels of blue, green, red and an unused byte.
 pub const TILE: u64 = 64u64
 pub const SIDE_MAX: u64 = 16_384u64
 pub const PIXELS_MAX: u64 = 67_108_864u64

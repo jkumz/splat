@@ -1,10 +1,10 @@
 """The clipboard owner against a compositor of ours that is strict about the rules, and that refuses, lies, stops
-or floods. Usage: way_clip_hostile_test.py SHOT SEEDS CRYPTO_PATH"""
+or floods. Usage: way_clip_hostile_test.py SHOT SEEDS PACKAGES"""
 import array, os, random, select, signal, socket, struct, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 shot, seeds = sys.argv[1], int(sys.argv[2])
 sys.path[:0] = [sys.argv[3]]
-import sealed
+import paged
 import way_hostile_test as base
 from way_hostile_test import message
 
@@ -103,9 +103,9 @@ class Session:
             door.close()
         self.thread = threading.Thread(target=serve, daemon=True)
         self.thread.start()
-        self.holder, connection = sealed.holder(shot, {"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": path, "PATH": os.environ["PATH"]})
+        self.holder, connection = paged.holder(shot, {"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": path, "PATH": os.environ["PATH"]})
         begun = time.time()
-        self.answer = sealed.offer(connection, DATA)
+        self.answer = paged.offer(connection, DATA)
         self.seconds = time.time() - begun
         connection.close()
 
@@ -193,7 +193,7 @@ def passed(cut, pause):
         while not os.path.exists(lock) or os.path.getsize(lock) < 38: assert time.time() < end; time.sleep(0.01)
         link = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         link.connect("\0" + open(lock).read(38)[1:])
-        assert sealed.offer(link, DATA) == b"Y"
+        assert paged.offer(link, DATA) == b"Y"
         desk = next(d for d in desks if d.owned)
         while "callback" in desk.objects.values(): time.sleep(0.001)
         with desk.lock: before = list(desk.objects.items())

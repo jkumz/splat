@@ -1,14 +1,14 @@
-/// Pinning a picture: the capture writes it into an encrypted file without a name, and the
-/// program that shows all pins (`splat pins`) takes it over. The first pin starts that program.
+/// Pinning a picture: the capture writes it into shared memory, and the program that shows all pins
+/// (`splat pins`) takes it over. It never touches the disk. The first pin starts that program.
 ///
-/// Message: "SPIN", version, left, top, width, height, display, display width (4 bytes each),
-/// key (32). The other side answers "R" when the picture is ready to be shown, and shows it when
+/// Message: "SPIN", version, left, top, width, height, display, display width (4 bytes
+/// each). The other side answers "R" when the picture is ready to be shown, and shows it when
 /// it hears "K". So the capture alone decides, and there is one window or none
 /// (`tests/pin_model_mac.py`).
 namespace shot_mac
 
-pub const NOTE_SIZE: u64 = 64u64
-const NOTE_VERSION: u32 = 1u32
+pub const NOTE_SIZE: u64 = 32u64
+const NOTE_VERSION: u32 = 2u32
 pub const READY: u8 = 82u8
 pub const KEEP: u8 = 75u8
 pub const PIN_WORD: str = "SPIN"
@@ -32,12 +32,12 @@ priv fn put32(mut to: [u8], at: u64, value: u64) {
     core.put(mut to, at, 4u64, value)
 }
 
-/// Seals the finished picture in tiles, as blue, green, red.
-pub fn seal(size: pin.Size, key: [u8]) needs { Rows, store.Disk } fails { store.Error } {
+/// Writes the finished picture in tiles, as blue, green, red.
+pub fn write_tiles(size: pin.Size) needs { Rows, store.Disk } fails { store.Error } {
     assert size.is_allowed()
     let bytes = size.width * 4u64
     let across = (size.width + pin.TILE - 1u64) / pin.TILE
-    let sealer = store.Sealer.new(key)
+    let pager = store.Pager.new()
     // One row of tiles. The picture is read row by row, and only once.
     let band = std.Vec.filled<u8>(across * store.PAGE_SIZE, 0u8)
     let row = std.Vec.filled<u8>(bytes, 0u8)
@@ -52,7 +52,7 @@ pub fn seal(size: pin.Size, key: [u8]) needs { Rows, store.Disk } fails { store.
         }
         if line + 1u64 < pin.TILE && y + 1u64 < size.height { continue }
         for i in 0u64..across {
-            sealer.write(
+            pager.write(
                 y / pin.TILE * across + i,
                 band[i * store.PAGE_SIZE..(i + 1u64) * store.PAGE_SIZE],
             )?
@@ -63,30 +63,26 @@ pub fn seal(size: pin.Size, key: [u8]) needs { Rows, store.Disk } fails { store.
 
 /// Pins the picture that `Rows` gives. Says if a window shows it now.
 pub fn pin_it(note: Note) -> bool
-    needs { Rows, mac.System, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env,
-        std.sys.Random } {
+    needs { Rows, mac.System, mac.Local, mac.Start, mac.Memory, std.sys.Random } {
     if !note.size.is_allowed() { return false }
-    let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
-    let file = store.open_scratch(folder) catch { _ => return false }
-    defer { try { std.os.close(move file)? } catch { _ => () } }
-    let key = std.sys.Random.bytes(store.KEY_SIZE) catch { _ => return false }
+    let fd = mac.shared_memory(note.size.stored()) catch { _ => return false }
+    defer { mac.close_file(fd) }
     let good = true
-    let fd = file.borrow().raw_fd()
-    provide { store.Disk.File(fd) } {
-        seal(note.size, key.view_of()) catch { _ => { good = false } }
+    provide { mac.SharedDisk(fd) } {
+        write_tiles(note.size) catch { _ => { good = false } }
     }
     if !good { return false }
     let letter = mac.Letter.new(NOTE_SIZE)
     let line = mac.knock(DOOR, STEP_MS) catch { _ => .None }
     if line is .Some(l) {
-        let kept = offer(mut letter, l, note, key.view_of(), fd)
+        let kept = offer(mut letter, l, note, fd)
         l.close()
         if kept { return true }
     }
-    start_pins(mut letter, note, key.view_of(), fd) catch { _ => false }
+    start_pins(mut letter, note, fd) catch { _ => false }
 }
 
-priv fn start_pins(mut letter: mac.Letter, note: Note, key: [u8], file: i32) -> bool
+priv fn start_pins(mut letter: mac.Letter, note: Note, file: i32) -> bool
     needs { mac.System, mac.Local, mac.Start } fails { mac.Error } {
     let starter = mac.Starter.new("pins")?
     let (ours, theirs) = mac.line_pair(STEP_MS)?
@@ -94,14 +90,14 @@ priv fn start_pins(mut letter: mac.Letter, note: Note, key: [u8], file: i32) -> 
     let started = starter.start_with(theirs)
     // Or the end of that program would not show as the end of the connection.
     theirs.close()
-    assert key.len == store.KEY_SIZE
-    started && offer(mut letter, ours, note, key, file)
+    assert file >= 0i32
+    started && offer(mut letter, ours, note, file)
 }
 
 /// `word` says what the message asks for.
-pub fn write_note(mut letter: mac.Letter, word: str, note: Note, key: [u8]) {
+pub fn write_note(mut letter: mac.Letter, word: str, note: Note) {
     assert word.len() == 4u64
-    assert key.len == store.KEY_SIZE
+    assert letter.bytes.len() == NOTE_SIZE
     let head = letter.bytes.slice_mut(0u64, NOTE_SIZE)
     let _ = std.slice.copy_bytes(mut head[0u64..4u64], std.bytes.of_str(word).view_of())
     put32(mut head, 4u64, NOTE_VERSION.to_u64())
@@ -111,17 +107,14 @@ pub fn write_note(mut letter: mac.Letter, word: str, note: Note, key: [u8]) {
     put32(mut head, 20u64, note.size.height)
     put32(mut head, 24u64, note.display.to_u64())
     put32(mut head, 28u64, note.display_width)
-    let _ = std.slice.copy_bytes(mut head[32u64..NOTE_SIZE], key)
 }
 
 /// One attempt with one program. After "keep" went out the picture is theirs.
-priv fn offer(mut letter: mac.Letter, to: mac.Line, note: Note, key: [u8], file: i32) -> bool
+priv fn offer(mut letter: mac.Letter, to: mac.Line, note: Note, file: i32) -> bool
     needs { mac.System, mac.Local, mac.Start } {
-    assert key.len == store.KEY_SIZE
     assert file >= 0i32
-    write_note(mut letter, PIN_WORD, note, key)
+    write_note(mut letter, PIN_WORD, note)
     let sent = letter.send(to, NOTE_SIZE, .Some(file))
-    letter.wipe()
     if !sent { return false }
     let (heard, extra) = letter.receive(to, 1u64)
     if extra is .Some(fd) { mac.close_file(fd) }

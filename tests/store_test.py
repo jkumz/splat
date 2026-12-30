@@ -1,4 +1,4 @@
-"""Runs the store test program on many seeds, a full disk, a damaged file and a searchable disk.
+"""Runs the store test program on many seeds, a full disk and a damaged file.
 
 Usage: python3 -I store_test.py STORE_CHECK WORKDIR   (needs root for the small disk image)
 """
@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 PROGRAM, WORK = sys.argv[1], Path(sys.argv[2])
-MARKER = b"PLAINTEXT-MARKER"
 WORK.mkdir(parents=True, exist_ok=True)
 failures = []
 
@@ -50,7 +49,4 @@ try:
     check("no file name left", not left, str(left))
 finally:
     subprocess.run(["umount", mount], check=True)
-data = image.read_bytes()
-used = sum(any(data[at:at + 4096]) for at in range(0, len(data), 4096)) * 4096
-check("no plaintext on the raw disk", MARKER not in data and used > 1 << 20, f"{used} bytes in use")
 sys.exit(bool(failures))

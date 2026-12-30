@@ -76,7 +76,7 @@ pub fn Pins.start_packing(mut p: Pins, i: u64, save: bool)
     assert p.pins[i].window != 0u32
     let good = true
     p.send_out(i, save) catch { std.os.Errno { .. } => { good = false } }
-    assert p.unlocked <= PINS_MAX
+    assert i < PINS_MAX
     if !good { p.show_news(i, News.Failed, now_ms())? }
 }
 
@@ -104,13 +104,8 @@ priv fn Pins.send_out(mut p: Pins, i: u64, save: bool)
     x11.put32(mut head, 12u64, look.turns.to_u32())
     x11.put32(mut head, 16u64, look.original.width.to_u32())
     x11.put32(mut head, 20u64, look.original.height.to_u32())
-    let copied = std.slice.copy_bytes(
-        mut head[24u64..PIN_PACKET], p.secrets[i * store.KEY_SIZE..(i + 1u64) * store.KEY_SIZE],
-    )
-    assert copied == store.KEY_SIZE
     // If this fails, the program ends without an answer, which is heard later.
     p.mail.send(ours, PIN_PACKET, p.pins[i].file) catch { _ => () }
-    wipe_key(mut p.mail)
 }
 
 /// Hears how it went, and later that the program is gone.
@@ -169,17 +164,15 @@ pub fn pack(o: Options) -> u8
     host.limit(FIRST_SOCKET, HOLDER_MS) catch { _ => return EXIT_FAILED }
     let mail = host.Mail.new()
     let parcel = mail.receive(FIRST_SOCKET, true) catch { _ => return EXIT_FAILED }
-    let key: [u8; 32] = [0u8; 32]
-    let .Some(note) = read_pack(mut mail, parcel, mut key) else { return EXIT_FAILED }
+    let .Some(note) = read_pack(mail, parcel) else { return EXIT_FAILED }
     let path = ""
     let good = true
     if note.save {
-        path = save_pinned(note.look, parcel.file, key, o) catch { _ => "" }
+        path = save_pinned(note.look, parcel.file, o) catch { _ => "" }
         good = path.len() > 0u64
     } else {
-        good = copy_pinned(note.look, parcel.file, key)
+        good = copy_pinned(note.look, parcel.file)
     }
-    std.mem.volatile_zero(mut key)
     mail.bytes[0u64] = if good { PINNED_YES } else { PINNED_NO }
     mail.send(FIRST_SOCKET, 1u64, -1i32) catch { _ => () }
     assert note.save || path.len() == 0u64
@@ -191,10 +184,10 @@ pub fn pack(o: Options) -> u8
     if good { 0u8 } else { EXIT_FAILED }
 }
 
-/// Checks a packet, about which everything may be wrong, and takes the key out of it.
-priv fn read_pack(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Option<PackNote>
+/// Checks a packet, about which everything may be wrong.
+priv fn read_pack(m: host.Mail, parcel: host.Parcel) -> Option<PackNote>
     needs { std.os.Libc } {
-    assert key.len == store.KEY_SIZE
+    assert parcel.size <= host.PACKET_MAX
     if parcel.size != PIN_PACKET || parcel.file < 0i32 { return .None }
     let head = m.bytes[0u64..PIN_PACKET]
     if !std.bytes.eq(head[0u64..4u64], b"SPCK") || x11.get32(head, 4u64) != PACK_VERSION {
@@ -205,9 +198,6 @@ priv fn read_pack(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Optio
     let size = pin.Size {
         width: x11.get32(head, 16u64).to_u64(), height: x11.get32(head, 20u64).to_u64(),
     }
-    let copied = std.slice.copy_bytes(mut key, head[24u64..PIN_PACKET])
-    assert copied == store.KEY_SIZE
-    wipe_key(mut m)
     if job > 1u32 || turns > 3u64 || !size.is_allowed() { return .None }
     if !clip.is_regular(parcel.file, size.stored()) { return .None }
     .Some(PackNote { save: job == 1u32, look: pin.Look {
@@ -215,40 +205,39 @@ priv fn read_pack(mut m: host.Mail, parcel: host.Parcel, mut key: [u8]) -> Optio
     } })
 }
 
-priv fn encode_pinned(look: pin.Look, file: i32, key: [u8])
+priv fn encode_pinned(look: pin.Look, file: i32)
     needs { png.Sink, std.os.Libc, std.os.FdAtSys } fails { png.Error, store.Error } {
     assert file >= 0i32
-    assert key.len == store.KEY_SIZE
-    provide { store.Disk.File(file) } { pin.write_png(look, key, .None)? }
+    assert look.is_exact()
+    provide { store.Disk.File(file) } { pin.write_png(look, .None)? }
 }
 
-priv fn copy_pinned(look: pin.Look, from: i32, secret: [u8]) -> bool
+priv fn copy_pinned(look: pin.Look, from: i32) -> bool
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
         host.Spawn, x11.Kernel } {
-    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let (file, writer) = begin_copy() catch { _ => return false }
     let fd = file.borrow().raw_fd()
     defer { try { std.os.close(move file)? } catch { _ => () } }
     defer { std.sync.Shared.release_mutex(move writer) }
     let good = true
     assert fd != from
     provide { store.Disk.File(fd) } {
-        provide { SealedSink(writer) } {
-            encode_pinned(look, from, secret) catch { _ => { good = false } }
+        provide { PagedSink(writer) } {
+            encode_pinned(look, from) catch { _ => { good = false } }
         }
     }
-    assert key.len() == store.KEY_SIZE
-    good && finish_copy(writer, fd, key.view_of())
+    good && finish_copy(writer, fd)
 }
 
 /// Saves into the folder from the settings and gives the path.
-priv fn save_pinned(look: pin.Look, from: i32, secret: [u8], o: Options) -> str
+priv fn save_pinned(look: pin.Look, from: i32, o: Options) -> str
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock }
     fails { png.Error, files.Error, std.sys.IoError } {
     let target = new_target(o)?
     let failed = false
     assert from >= 0i32
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
-        encode_pinned(look, from, secret) catch { _ => { failed = true } }
+        encode_pinned(look, from) catch { _ => { failed = true } }
     }
     let path = target.finish(failed)?
     assert path.len() > 0u64

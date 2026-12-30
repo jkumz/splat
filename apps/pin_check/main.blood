@@ -1,9 +1,9 @@
 namespace pin_check
 
 /// Seals a raw picture, 4 bytes a pixel, tile by tile.
-priv fn seal(input: [u8], size: pin.Size, key: [u8]) needs { store.Disk } fails { store.Error } {
+priv fn write_tiles(input: [u8], size: pin.Size) needs { store.Disk } fails { store.Error } {
     assert input.len == size.width * size.height * 4u64
-    let sealer = store.Sealer.new(key)
+    let pager = store.Pager.new()
     let page = std.Vec.filled<u8>(store.PAGE_SIZE, 0u8)
     for tile in 0u64..size.tiles() {
         let area = size.tile_area(tile)
@@ -16,7 +16,7 @@ priv fn seal(input: [u8], size: pin.Size, key: [u8]) needs { store.Disk } fails 
                 mut page.slice_mut(to, to + count), input[from..from + count],
             )
         }
-        sealer.write(tile, page.view_of())?
+        pager.write(tile, page.view_of())?
     }
 }
 
@@ -32,11 +32,9 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, st
     let input = std.sys.Fs.read_regular_bounded(args[0u64], 1u64 << 30u64)?
     let file = store.open_scratch(args[3u64])?
     defer { try { std.os.close(move file)? } catch { _ => () } }
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
     let painter = pin.Painter.new()
     provide { std.os.FdAtSys } { provide { store.Disk.File(file.borrow().raw_fd()) } {
-        seal(input.view_of(), size, key.view_of())?
-        painter.unlock(key.view_of())
+        write_tiles(input.view_of(), size)?
         let n: u64 = 4u64
         while n < args.len() {
             show(mut painter, size, args[n..n + 7u64])?

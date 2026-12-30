@@ -35,7 +35,7 @@ fn Front.now_ms(f: Front) -> u64 {
 }
 
 /// Covers all displays of the row. The one that is under the pointer becomes dark.
-pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, key: [u8]) -> Front
+pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options) -> Front
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes } fails { mac.Error } {
     let shelf = wall.shelf
     let whole = raster.Rect { left: 0i64, top: 0i64, right: shelf.width, bottom: shelf.height }
@@ -47,8 +47,7 @@ pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, key: [u8]) -> F
         at: overlay.Place { x: x, y: y }, output: has_wish(o) || o.pin,
         hasty: false, sizes: o.sizes, colour: o.colour, preset: .None, font: o.font.clone(),
     }
-    assert key.len == store.KEY_SIZE
-    let inner = select.Selector.new(move start, whole, key)
+    let inner = select.Selector.new(move start, whole)
     for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }
     Front {
         inner: move inner, app: app, wall: move wall,

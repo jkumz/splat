@@ -1,8 +1,5 @@
 namespace store_check
 
-/// Marker the outside test searches for in the scratch file.
-const MARKER: str = "PLAINTEXT-MARKER"
-
 @overflow(wrap)
 priv fn next(mut state: u64) -> u64 {
     state = state ^ (state << 13u64)
@@ -38,7 +35,6 @@ priv fn step(mut m: Model, mut buffer: Vec<u8>) needs { store.Disk } fails { sto
     if choice < 60u64 {
         let size = if choice < 45u64 { 64u64 } else { 1u64 + next(mut m.state) % 40_000u64 }
         for i in 0u64..size { buffer[i] = (next(mut m.state) & 255u64).to_u8() }
-        for i in 0u64..std.num.min(size, 16u64) { buffer[i] = MARKER.byte(i) }
         let at = m.pool.append(stream, buffer[0u64..size]) catch {
             store.Error.NoSpace => {
                 m.refused += 1u64
@@ -73,9 +69,8 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.Random }
     let raw = file.borrow().raw_fd()
     let seed = std.text.parse_u64(args[1u64])?
     let count = std.text.parse_u64(args[2u64])?
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
     let m = Model {
-        pool: store.Pool.new(std.text.parse_u64(args[3u64])?, key.view_of()),
+        pool: store.Pool.new(std.text.parse_u64(args[3u64])?),
         copies: Vec.new(),
         state: seed * 7_919u64 + 1u64,
         refused: 0u64,

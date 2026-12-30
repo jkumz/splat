@@ -2,14 +2,12 @@
 namespace pin
 
 /// `Disk` is the picture's file. `profile` describes its colours, where the system knows them.
-pub fn write_png(look: Look, key: [u8], profile: Option<Vec<u8>>)
+pub fn write_png(look: Look, profile: Option<Vec<u8>>)
     needs { png.Sink, store.Disk } fails { png.Error, store.Error } {
     assert look.is_exact()
-    assert key.len == store.KEY_SIZE
     let width = look.shown.width
     let stride = width * 4u64
     let painter = Painter.new()
-    painter.unlock(key)
     let encoder = png.Encoder.new(width)
     let rows = std.Vec.filled<u8>(stride * BLOCK_ROWS, 0u8)
     let line = std.Vec.filled<u8>(stride, 0u8)

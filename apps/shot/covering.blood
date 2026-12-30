@@ -57,13 +57,12 @@ fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
     let first = monitors[0u64]
     let (x, y) = d.pointer() ?? (first.right / 2i64, first.bottom / 2i64)
     let start = begin(o, d.text_scale(), move monitors, overlay.Place { x: x, y: y })?
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
     let whole = raster.Rect { left: 0i64, top: 0i64, right: sheet.width, bottom: sheet.height }
     let square = (way.PATCH_SIDE_MAX * way.PATCH_SIDE_MAX * 4i64).to_u64()
     assert (way.PATCH_SIDE_MAX * BAND * 4i64).to_u64() == select.PART_SIZE
     let cover = Cover {
         desk: move d, typist: Typist.new(keys.KeyMap.new()), reader: keys.Reader.new(),
-        inner: select.Selector.new(move start, whole, key.view_of()),
+        inner: select.Selector.new(move start, whole),
         receipt: Receipt.new(),
         band: std.Vec.filled<u8>(select.PART_SIZE, 0u8),
         plain: std.Vec.filled<u8>(select.PART_SIZE, 0u8),

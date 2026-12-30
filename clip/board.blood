@@ -36,7 +36,6 @@ priv struct Sender {
 pub struct Passed {
     pub file: i32
     pub size: u64
-    pub key: [u8; 32]
     pub socket: i32
     pub source: u32
 }
@@ -46,10 +45,11 @@ pub struct Board {
     /// Which picture the clipboard offers, or `NONE`.
     priv current: u64
     priv senders: [Sender; 8]
-    /// One decrypted page, and which one of which picture that is.
+    /// One page, and which one of which picture that is.
     priv page: Vec<u8>
     priv page_from: u64
     priv page_at: u64
+    priv pager: store.Pager
 }
 
 const NO_SENDER: Sender = Sender { pipe: -1i32, from: 0u64, at: 0u64, touched_ms: 0u64 }
@@ -68,6 +68,7 @@ pub fn Board.new() -> Board {
     Board {
         parked: [no_parked(), no_parked()], current: NONE, senders: [NO_SENDER; 8],
         page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8), page_from: NONE, page_at: 0u64,
+        pager: store.Pager.new(),
     }
 }
 
@@ -86,7 +87,7 @@ pub fn Board.is_busy(b: Board) -> bool {
 ///
 /// The old picture stays on offer until the desktop confirms the new one.
 pub fn Board.offer(
-    mut b: Board, file: i32, size: u64, key: [u8], socket: i32, source: u32,
+    mut b: Board, file: i32, size: u64, socket: i32, source: u32,
 ) -> bool needs { host.Sys, std.os.Libc, std.os.FdAtSys } {
     assert file >= 0i32 && socket >= 0i32
     assert size > 0u64 && size <= PICTURE_SIZE_MAX
@@ -99,9 +100,6 @@ pub fn Board.offer(
     b.parked[slot].socket = socket
     b.parked[slot].held.file = file
     b.parked[slot].held.size = size
-    b.parked[slot].held.sealer.restart(key)
-    let copied = std.slice.copy_bytes(mut b.parked[slot].held.key, key)
-    assert copied == store.KEY_SIZE
     let good = b.looks_right(slot) && if source != 0u32 {
         b.parked[slot].tender.adopt(socket, source)
     } else { b.parked[slot].tender.claim(socket) catch { _ => false } }
@@ -134,7 +132,7 @@ priv fn Board.looks_right(mut b: Board, slot: u64) -> bool
     b.page[0u64] == 137u8 && b.page[1u64] == 80u8 && b.page[2u64] == 78u8
 }
 
-/// Decrypts the page that begins at `at`, if it is not there already.
+/// Reads the page that begins at `at`, if it is not there already.
 priv fn Board.load(mut b: Board, slot: u64, at: u64) -> bool
     needs { std.os.Libc, std.os.FdAtSys } {
     assert at % store.PAGE_SIZE == 0u64
@@ -145,7 +143,7 @@ priv fn Board.load(mut b: Board, slot: u64, at: u64) -> bool
     b.page_from = NONE
     provide { store.Disk.File(b.parked[slot].held.file) } {
         let _ = read_pages(
-            mut b.parked[slot].held.sealer, size, at, mut b.page.slice_mut(0u64, store.PAGE_SIZE),
+            mut b.pager, size, at, mut b.page.slice_mut(0u64, store.PAGE_SIZE),
         ) catch {
             _ => {
                 good = false
@@ -176,7 +174,7 @@ pub fn Board.pass(mut b: Board, now_ms: u64) -> Option<Passed> needs { host.Sys,
     let held = b.parked[slot].held
     assert held.file >= 0i32
     .Some(Passed {
-        file: held.file, size: held.size, key: held.key, socket: b.parked[slot].socket,
+        file: held.file, size: held.size, socket: b.parked[slot].socket,
         source: source,
     })
 }
@@ -202,8 +200,6 @@ priv fn Board.drop_picture(mut b: Board, slot: u64) needs { std.os.Libc } {
     if b.parked[slot].held.file >= 0i32 { host.close(b.parked[slot].held.file) }
     b.parked[slot].held.file = NO_FILE
     b.parked[slot].held.size = 0u64
-    b.parked[slot].held.sealer.forget()
-    std.mem.volatile_zero(mut b.parked[slot].held.key)
     if b.page_from == slot { b.page_from = NONE }
     assert b.parked[slot].held.file < 0i32
 }

@@ -343,8 +343,7 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
     let size = raster.Rect {
         left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),
     }
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
-    let inner = select.Selector.new(move start, size, key.view_of())
+    let inner = select.Selector.new(move start, size)
     for i in 0u64..kept.len() { inner.set_scale(i, scales[i]) }
     (Front {
         inner: move inner,

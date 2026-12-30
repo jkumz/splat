@@ -556,21 +556,12 @@ def test_pack_fails():
     end_all()
 
 def test_private():
-    """The file of a pin shows nothing of the picture, and nobody else can open the program."""
-    x, y = X + 10, Y + 10
-    wanted = part(x, y, 300, 200)
-    pin(x, y, 300, 200)
+    """The file of a pin has no name, and only the user may open it."""
+    pin(X + 10, Y + 10, 300, 200)
     pid, = processes()
     names = [n for n in os.listdir(f"/proc/{pid}/fd") if "scratch" in os.readlink(f"/proc/{pid}/fd/{n}")]
-    data = open(f"/proc/{pid}/fd/{names[0]}", "rb").read()
-    rgb = wanted.reshape(-1, 3)
-    for k in range(0, len(rgb) - 1, 997):
-        for order in ((0, 1, 2), (2, 1, 0)):
-            one = bytes(rgb[k][list(order)])
-            for last in (b"\0", b"\xff"):
-                assert (one + last) * 2 not in data, "readable pixels on the disk"
-    assert len(set(data[:16384])) == 256 and len(data) == 20 * (len(data) // 20)
-    assert os.stat(f"/proc/{pid}/fd/{names[0]}").st_nlink == 0, "the file has a name"
+    about = os.stat(f"/proc/{pid}/fd/{names[0]}")
+    assert about.st_nlink == 0 and about.st_mode & 0o777 == 0o600 and about.st_size == 20 * 16392
     end_all()
 
 def test_killed():

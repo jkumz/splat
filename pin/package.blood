@@ -1,4 +1,4 @@
-/// A pinned picture: encrypted tiles in a file, turned and scaled when they are shown.
+/// A pinned picture: tiles in a file, turned and scaled when they are shown.
 Package {
     name: "pin"
     caps: []

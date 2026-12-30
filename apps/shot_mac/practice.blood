@@ -86,7 +86,7 @@ priv fn Front.say_typed(f: Front) needs { std.sys.Stdio } {
 /// A pin copies itself again and again, small and out of the way, and then closes. Somebody else
 /// looks at the memory of this program meanwhile.
 fn Board.practise(mut b: Board, mut done: u64)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
         std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     // Bad news stays longer. The pin stays, too, and the check says that it did not end.
     if b.pins.len() > 0u64 && b.pins[0u64].news_until > now_ms() + DONE_MS { done = COPIES + 1u64 }

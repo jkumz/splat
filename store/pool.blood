@@ -1,7 +1,7 @@
 /// Four growing byte streams seen through a fixed number of page frames.
 ///
 /// Memory never grows: when the frames of a set are all taken, the least recently used page goes
-/// to the encrypted file. A small session never touches the disk.
+/// to the file. A small session never touches the disk.
 namespace store
 
 pub const STREAMS: u64 = 4u64
@@ -25,7 +25,7 @@ pub struct Pool {
     priv frames: Vec<Frame>
     priv bytes: Vec<u8>
     priv lengths: [u64; 4]
-    priv sealer: Sealer
+    priv pager: Pager
     priv clock: u64
     priv sets: u64
     /// A failed read leaves records unknown, so nothing may be trusted afterwards.
@@ -33,7 +33,7 @@ pub struct Pool {
     priv spills: u64
 }
 
-pub fn Pool.new(frames: u64, key: [u8]) -> Pool {
+pub fn Pool.new(frames: u64) -> Pool {
     assert frames >= WAYS * STREAMS
     assert frames % WAYS == 0u64
     let empty = Frame { page: PAGE_NONE, used: 0u64, dirty: false, stored: false }
@@ -41,7 +41,7 @@ pub fn Pool.new(frames: u64, key: [u8]) -> Pool {
         frames: std.Vec.filled<Frame>(frames, empty),
         bytes: std.Vec.filled<u8>(frames * PAGE_SIZE, 0u8),
         lengths: [0u64; 4],
-        sealer: Sealer.new(key),
+        pager: Pager.new(),
         clock: 0u64,
         sets: frames / WAYS,
         broken: false,
@@ -54,16 +54,7 @@ pub fn Pool.is_broken(p: Pool) -> bool { p.broken }
 /// Pages written to the file so far.
 pub fn Pool.spills(p: Pool) -> u64 { p.spills }
 pub fn Pool.memory_bytes(p: Pool) -> u64 {
-    p.bytes.len() + p.frames.len() * 24u64 + p.sealer.memory_bytes()
-}
-
-/// Forgets the key and the pages in memory.
-pub fn Pool.forget(mut p: Pool) {
-    assert p.frames.len() > 0u64
-    assert p.bytes.len() == p.frames.len() * PAGE_SIZE
-    p.sealer.forget()
-    std.mem.volatile_zero(mut p.bytes.slice_mut(0u64, p.bytes.len()))
-    p.broken = true
+    p.bytes.len() + p.frames.len() * 24u64 + p.pager.memory_bytes()
 }
 
 /// Adds bytes to the end of a stream and returns where they start. On failure the stream is
@@ -155,7 +146,7 @@ priv fn Pool.find(mut p: Pool, stream: u64, index: u64) -> u64
     }
     let frame = p.evict(first)?
     let at = frame * PAGE_SIZE
-    p.sealer.read(page, mut p.bytes.slice_mut(at, at + PAGE_SIZE)) catch {
+    p.pager.read(page, mut p.bytes.slice_mut(at, at + PAGE_SIZE)) catch {
         _ => {
             p.broken = true
             fail store.Error.Corrupt
@@ -184,7 +175,7 @@ priv fn Pool.create(mut p: Pool, stream: u64, index: u64) -> u64
         // Claims blocks for the new page. What it holds does not matter, because memory has newer
         // bytes from now on, so any page at hand will do.
         let at = first * PAGE_SIZE
-        p.sealer.write(page, p.bytes[at..at + PAGE_SIZE])?
+        p.pager.write(page, p.bytes[at..at + PAGE_SIZE])?
         p.spills += 1u64
         frame = p.evict(first)?
         stored = true
@@ -228,7 +219,7 @@ priv fn Pool.save(mut p: Pool, frame: u64) needs { store.Disk } fails { store.Er
     assert p.frames[frame].dirty || !p.frames[frame].stored
     assert p.frames[frame].page != PAGE_NONE
     let at = frame * PAGE_SIZE
-    p.sealer.write(p.frames[frame].page, p.bytes[at..at + PAGE_SIZE])?
+    p.pager.write(p.frames[frame].page, p.bytes[at..at + PAGE_SIZE])?
     p.frames[frame].dirty = false
     p.frames[frame].stored = true
     p.spills += 1u64

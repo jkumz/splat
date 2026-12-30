@@ -24,14 +24,14 @@ priv struct Names {
     pair: u32
 }
 
-/// A picture's file with the key that opens it.
-priv struct Held { file: i32, size: u64, sealer: store.Sealer, key: [u8; 32] }
+/// A picture's file, or `NO_FILE`.
+@derive(Copy)
+priv struct Held { file: i32, size: u64 }
 
 /// What another program needs to take a picture over.
 pub struct Offer {
     pub file: i32
     pub size: u64
-    pub key: [u8; 32]
     /// The server's time since when the clipboard is ours.
     pub since: u32
 }
@@ -58,6 +58,7 @@ pub struct Owner {
     priv since: u32
     priv transfers: [Transfer; 8]
     priv piece: Vec<u8>
+    priv pager: store.Pager
 }
 
 const FREE: Transfer = Transfer {
@@ -65,10 +66,8 @@ const FREE: Transfer = Transfer {
 }
 
 priv fn no_picture() -> Held {
-    let key: [u8; 32] = [0u8; 32]
-    assert key.len == store.KEY_SIZE
     assert NO_FILE < 0i32
-    Held { file: NO_FILE, size: 0u64, sealer: store.Sealer.new(key), key: key }
+    Held { file: NO_FILE, size: 0u64 }
 }
 
 /// Takes all the memory it will ever use. `make_own` must have been called on the connection.
@@ -84,6 +83,7 @@ pub fn Owner.new(mut c: x11.Connection) -> Owner needs { x11.Wire } fails { x11.
     Owner {
         names: names, files: [no_picture(), no_picture()], current: NONE, since: 0u32,
         transfers: [FREE; 8], piece: std.Vec.filled<u8>(PIECE_SIZE, 0u8),
+        pager: store.Pager.new(),
     }
 }
 
@@ -103,17 +103,17 @@ pub fn Owner.picture(o: Owner) -> Option<Offer> {
     let held = o.files[o.current]
     assert o.current < FILES
     assert held.file >= 0i32
-    .Some(Offer { file: held.file, size: held.size, key: held.key, since: o.since })
+    .Some(Offer { file: held.file, size: held.size, since: o.since })
 }
 
-/// Offers a new picture and takes over `file`. Gives false if it is not what `size` and `key`
-/// say, or if another program took the clipboard in the meantime. The old picture stays on offer
+/// Offers a new picture and takes over `file`. Gives false if it is not what `size` says,
+/// or if another program took the clipboard in the meantime. The old picture stays on offer
 /// until the display confirms the new one.
 ///
 /// `since` is 0 for a new picture. A picture that another program passes on keeps its time, so
 /// it can never push out one that was copied after it.
 pub fn Owner.offer(
-    mut o: Owner, mut c: x11.Connection, file: i32, size: u64, key: [u8], since: u32,
+    mut o: Owner, mut c: x11.Connection, file: i32, size: u64, since: u32,
 ) -> bool
     needs { x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
     assert file >= 0i32
@@ -126,9 +126,6 @@ pub fn Owner.offer(
     o.drop_file(slot)
     o.files[slot].file = file
     o.files[slot].size = size
-    o.files[slot].sealer.restart(key)
-    let copied = std.slice.copy_bytes(mut o.files[slot].key, key)
-    assert copied == store.KEY_SIZE
     // Only a fresh holder takes over a picture with its time. With a picture of our own the
     // display would ignore the older time, and we would not notice.
     if !o.looks_right(slot) || (since != 0u32 && o.current != NONE) {
@@ -160,14 +157,14 @@ priv fn Owner.looks_right(mut o: Owner, slot: u64) -> bool
     o.piece[0u64] == 137u8 && o.piece[1u64] == 80u8 && o.piece[2u64] == 78u8
 }
 
-/// Decrypts into `piece` and says how many bytes there belong to the picture.
+/// Reads into `piece` and says how many bytes there belong to the picture.
 priv fn Owner.read(mut o: Owner, slot: u64, at: u64, size_max: u64) -> u64
     needs { std.os.Libc, std.os.FdAtSys } fails { store.Error } {
     assert o.files[slot].file >= 0i32
     assert size_max <= PIECE_SIZE
     let size = o.files[slot].size
     provide { store.Disk.File(o.files[slot].file) } {
-        read_pages(mut o.files[slot].sealer, size, at, mut o.piece.slice_mut(0u64, size_max))?
+        read_pages(mut o.pager, size, at, mut o.piece.slice_mut(0u64, size_max))?
     }
 }
 
@@ -176,8 +173,6 @@ priv fn Owner.drop_file(mut o: Owner, slot: u64) needs { std.os.Libc } {
     if o.files[slot].file >= 0i32 { host.close(o.files[slot].file) }
     o.files[slot].file = NO_FILE
     o.files[slot].size = 0u64
-    o.files[slot].sealer.forget()
-    std.mem.volatile_zero(mut o.files[slot].key)
     assert o.files[slot].file < 0i32
 }
 

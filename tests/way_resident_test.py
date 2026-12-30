@@ -1,5 +1,5 @@
 """The program that stays, on Wayland: one of a kind, keeps the clipboard, passes it on.
-Usage: way_resident_test.py SHOT CRYPTO_PATH [ROUNDS]. SWAY as in wayland_rig.py."""
+Usage: way_resident_test.py SHOT PACKAGES [ROUNDS]. SWAY as in wayland_rig.py."""
 import fcntl, io, os, random, re, signal, socket, struct, subprocess, sys, threading, time
 import numpy
 from PIL import Image
@@ -226,7 +226,7 @@ def test_stuck():
         # Large enough that it does not fit into a pipe.
         link = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         link.connect("\0" + socket_named(r.p.pid)[1:])
-        assert base.sealed.offer(link, picture(300_000)) == b"Y"
+        assert base.paged.offer(link, picture(300_000)) == b"Y"
         link.close()
         ours, theirs = os.pipe()
         board.sync(); fcntl.fcntl(ours, 1031, 4096)

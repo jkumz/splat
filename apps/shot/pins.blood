@@ -1,7 +1,7 @@
 /// The program that shows all pinned pictures of a display. The first pin starts it and it ends
 /// with the last one. It works the same with and without the program in the background.
 ///
-/// No picture is kept in memory. Every repaint reads the encrypted file, a strip at a time, so
+/// No picture is kept in memory. Every repaint reads the file, a strip at a time, so
 /// that a large picture does not keep the others waiting.
 namespace shot
 
@@ -38,12 +38,8 @@ pub struct Pins {
     priv keys: keys.KeyMap
     priv keys_major: u8
     priv painter: pin.Painter
-    /// Which pin the painter has the key of, or PINS_MAX.
-    priv unlocked: u64
     priv block: Vec<u8>
     priv pins: Vec<Pin>
-    /// The keys of their files, one after the other.
-    priv secrets: Vec<u8>
     priv serial: u32
     /// How zoomed pictures look, from the settings.
     priv smooth: bool
@@ -126,9 +122,9 @@ priv fn open_pins(address: x11.Address, smooth: bool, move tile: raster.Tile) ->
     Pins {
         link: move c, names: names, context: context,
         keys: keys.KeyMap.new(), keys_major: if board is .Some(k) { k.major } else { 0u8 },
-        painter: pin.Painter.new(), unlocked: PINS_MAX,
+        painter: pin.Painter.new(),
         block: std.Vec.filled<u8>(BLOCK_BYTES, 0u8), pins: move list,
-        secrets: std.Vec.filled<u8>(PINS_MAX * store.KEY_SIZE, 0u8), serial: 0u32, smooth: smooth,
+        serial: 0u32, smooth: smooth,
         area_max: 2u64 * largest.to_u64(), by_message: false, mail: host.Mail.new(),
         door: door, guest: NO_ONE, guest_since: 0u64, reload_keys: true,
         menu: move menu, packers: Packers.new()?,
@@ -367,10 +363,6 @@ pub fn Pins.paint_blocks(mut p: Pins, i: u64, part: raster.Rect)
     let picture = one.picture()
     assert part.bottom - part.top <= pin.BLOCK_ROWS.to_i64()
     assert part.meet(picture) == part
-    if p.unlocked != i {
-        p.painter.unlock(p.secrets[i * store.KEY_SIZE..(i + 1u64) * store.KEY_SIZE])
-        p.unlocked = i
-    }
     let left = part.left
     while left < part.right {
         let edge = picture.left + ((left - picture.left) / wide + 1i64) * wide
@@ -399,7 +391,7 @@ pub fn Pins.paint_blocks(mut p: Pins, i: u64, part: raster.Rect)
     }
 }
 
-/// Closes a pin. Its window goes, and so do the key and the file.
+/// Closes a pin. Its window goes, and so does the file.
 pub fn Pins.close(mut p: Pins, i: u64) needs { x11.Wire, std.os.Libc } fails { x11.Error } {
     let window = p.pins[i].window
     assert window != 0u32
@@ -411,10 +403,7 @@ pub fn Pins.close(mut p: Pins, i: u64) needs { x11.Wire, std.os.Libc } fails { x
 pub fn Pins.forget(mut p: Pins, i: u64) needs { std.os.Libc } {
     assert p.pins[i].window != 0u32
     host.close(p.pins[i].file)
-    let key = p.secrets.slice_mut(i * store.KEY_SIZE, (i + 1u64) * store.KEY_SIZE)
-    std.mem.volatile_zero(mut key)
     p.pins[i] = Pin.none()
-    if p.unlocked == i { p.unlocked = PINS_MAX }
     assert p.pins[i].file < 0i32
 }
 
@@ -425,18 +414,16 @@ pub fn Pins.hear_guest(mut p: Pins, wait: bool)
     assert guest >= 0i32
     p.guest = NO_ONE
     defer { host.close(guest) }
-    let key: [u8; 32] = [0u8; 32]
     let parcel = p.mail.receive(guest, wait) catch { _ => return }
-    let note = read_pin(mut p.mail, parcel, mut key)
+    let note = read_pin(p.mail, parcel)
     let answer = PINNED_NO
     let place = PINS_MAX
     if note is .Some(n) {
         place = p.find_free()
         if place == PINS_MAX { answer = PINNED_FULL } else {
-            if p.open_pin(place, n, parcel.file, key)? { answer = PINNED_YES }
+            if p.open_pin(place, n, parcel.file)? { answer = PINNED_YES }
         }
     }
-    std.mem.volatile_zero(mut key)
     if answer != PINNED_YES && parcel.file >= 0i32 { host.close(parcel.file) }
     p.mail.bytes[0u64] = answer
     let heard = true

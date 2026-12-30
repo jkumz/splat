@@ -1,13 +1,13 @@
 """The clipboard on Wayland against a headless sway, wl-clipboard and a raw client.
-Usage: way_clip_test.py SHOT CRYPTO_PATH [ROUNDS]. SWAY as in wayland_rig.py.
+Usage: way_clip_test.py SHOT PACKAGES [ROUNDS]. SWAY as in wayland_rig.py.
 
-The pictures come from here, sealed by Python, so sizes and contents are free. They only start
+The pictures come from here, written by Python, so sizes and contents are free. They only start
 like a PNG."""
 import array, ctypes, fcntl, os, random, select, signal, struct, subprocess, sys, tempfile, time
-shot, crypto = sys.argv[1:3]
+shot, packages = sys.argv[1:3]
 rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 20
-sys.path[:0] = [crypto, os.path.dirname(os.path.abspath(__file__))]
-import sealed
+sys.path[:0] = [packages, os.path.dirname(os.path.abspath(__file__))]
+import paged
 from wayland_rig import Client, sway, text, words
 PNG = b"\x89PNG\r\n\x1a\n"
 # Holders whose parent ended come to us, so that we can count and stop them.
@@ -52,8 +52,8 @@ class Board(Client):
 def picture(size): return (PNG + os.urandom(size))[:size]
 
 def start(data):
-    p, connection = sealed.holder(shot)
-    assert sealed.offer(connection, data) == b"Y", ("the picture was refused", p.wait(3))
+    p, connection = paged.holder(shot)
+    assert paged.offer(connection, data) == b"Y", ("the picture was refused", p.wait(3))
     connection.close()
     return p
 
@@ -82,18 +82,17 @@ def test_sizes():
 def test_refused():
     before = picture(5000)
     keeper = start(before)
-    key = os.urandom(32)
     data = picture(50_000)
     for change in ("page", "head", "size", "file"):
-        p, connection = sealed.holder(shot)
-        with sealed.seal(b"\0" + data[1:] if change == "head" else data, key) as f:
-            if change == "page": f.seek(sealed.STORED + 99); f.write(b"!"); f.flush()
-            size = len(data) + (sealed.PAGE if change == "size" else 0)
+        p, connection = paged.holder(shot)
+        with paged.paged(b"\0" + data[1:] if change == "head" else data) as f:
+            if change == "page": f.seek(paged.STORED + 99); f.write(b"!"); f.flush()
+            size = len(data) + (paged.PAGE if change == "size" else 0)
             end = os.pipe()
             files = [end[0] if change == "file" else f.fileno()]
-            sealed.send(connection, sealed.head(1, size, key), files)
+            paged.send(connection, paged.head(1, size), files)
             for one in end: os.close(one)
-            assert sealed.answer(connection) == b"N", change
+            assert paged.answer(connection) == b"N", change
             assert p.wait(3) == 1
         assert board.get() == before, change
     copy("x")

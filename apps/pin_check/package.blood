@@ -1,4 +1,4 @@
-/// Test program: a raw picture goes into encrypted tiles and comes back turned and scaled.
+/// Test program: a raw picture goes into tiles and comes back turned and scaled.
 Package {
     name: "pin_check"
     entry: "pin_check.main"

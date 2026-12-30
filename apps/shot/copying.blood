@@ -1,4 +1,4 @@
-/// Putting the picture on the clipboard: the capture makes an encrypted file, and a program that
+/// Putting the picture on the clipboard: the capture makes a file, and a program that
 /// stays takes it over. That is the resident, or else a small copy of ourselves (`splat hold`).
 namespace shot
 
@@ -9,9 +9,9 @@ const HOLDER_MS: u64 = 10_000u64
 const HOLDER_SOCKET: i32 = 3i32
 const ENVIRONMENT_MAX: u64 = 4_194_304u64
 
-/// Compressed bytes go into encrypted pages. The writer is shared because a layer cannot own
+/// Compressed bytes go into pages. The writer is shared because a layer cannot own
 /// state that changes.
-layer SealedSink(to: std.sync.Shared<std.sync.Mutex<clip.Writer>>): png.Sink
+layer PagedSink(to: std.sync.Shared<std.sync.Mutex<clip.Writer>>): png.Sink
     needs { store.Disk } {
     fn write(bytes: [u8]) fails { png.Error } {
         let failed = false
@@ -52,46 +52,42 @@ pub fn open_private(size: u64) -> std.os.Fd
 pub fn copy_edited(s: select.Selector) -> bool
     needs { core.Original, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random,
         host.Sys, host.Spawn, x11.Kernel } {
-    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let (file, writer) = begin_copy() catch { _ => return false }
     let fd = file.borrow().raw_fd()
     defer { try { std.os.close(move file)? } catch { _ => () } }
     defer { std.sync.Shared.release_mutex(move writer) }
     let good = true
     provide { store.Disk.File(fd) } {
-        provide { SealedSink(writer) } { encode_edited(s) catch { _ => { good = false } } }
+        provide { PagedSink(writer) } { encode_edited(s) catch { _ => { good = false } } }
     }
-    assert key.len() == store.KEY_SIZE
-    good && finish_copy(writer, fd, key.view_of())
+    good && finish_copy(writer, fd)
 }
 
 /// The same for a picture without annotations.
 pub fn copy_picture(plan: Plan, picture: std.os.BorrowedFd) -> bool
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Random, host.Sys,
         host.Spawn, x11.Kernel } {
-    let (file, key, writer) = begin_copy() catch { _ => return false }
+    let (file, writer) = begin_copy() catch { _ => return false }
     let fd = file.borrow().raw_fd()
     defer { try { std.os.close(move file)? } catch { _ => () } }
     defer { std.sync.Shared.release_mutex(move writer) }
     let good = true
     provide { store.Disk.File(fd) } {
-        provide { SealedSink(writer) } { encode(plan, picture) catch { _ => { good = false } } }
+        provide { PagedSink(writer) } { encode(plan, picture) catch { _ => { good = false } } }
     }
-    assert key.len() == store.KEY_SIZE
-    good && finish_copy(writer, fd, key.view_of())
+    good && finish_copy(writer, fd)
 }
 
-pub fn begin_copy() -> (std.os.Fd, Vec<u8>, std.sync.Shared<std.sync.Mutex<clip.Writer>>)
+pub fn begin_copy() -> (std.os.Fd, std.sync.Shared<std.sync.Mutex<clip.Writer>>)
     needs { std.os.Libc, std.sys.Env, std.sys.Random, host.Sys } fails { std.os.Errno } {
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
-    assert key.len() == store.KEY_SIZE
     let file = open_private(0u64)?
-    let writer = std.sync.Shared.new_mutex<clip.Writer>(clip.Writer.new(key.view_of()))
+    let writer = std.sync.Shared.new_mutex<clip.Writer>(clip.Writer.new())
     assert file.borrow().raw_fd() >= 0i32
-    (move file, key, move writer)
+    (move file, move writer)
 }
 
 pub fn finish_copy(
-    writer: view std.sync.Shared<std.sync.Mutex<clip.Writer>>, file: i32, key: [u8],
+    writer: view std.sync.Shared<std.sync.Mutex<clip.Writer>>, file: i32,
 ) -> bool
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, host.Sys, host.Spawn,
         x11.Kernel } {
@@ -102,16 +98,16 @@ pub fn finish_copy(
         })
     }
     if size == 0u64 { return false }
-    assert key.len == store.KEY_SIZE
+    assert file >= 0i32
     assert size <= clip.PICTURE_SIZE_MAX
     let mail = host.Mail.new()
     let resident = find_resident() catch { _ => -1i32 }
     if resident >= 0i32 {
-        let taken = clip.send_picture(mut mail, resident, file, size, key, 0u32, -1i32)
+        let taken = clip.send_picture(mut mail, resident, file, size, 0u32, -1i32)
         host.close(resident)
         if taken { return true }
     }
-    start_holder(mut mail, file, size, key, 0u32, -1i32) catch { _ => false }
+    start_holder(mut mail, file, size, 0u32, -1i32) catch { _ => false }
 }
 
 /// Connects to the resident of this desktop.
@@ -176,7 +172,7 @@ pub fn environment() -> Vec<u8> needs { std.sys.Fs } {
 
 /// Starts a program that only keeps the clipboard, and passes the picture on.
 pub fn start_holder(
-    mut mail: host.Mail, file: i32, size: u64, key: [u8], since: u32, link: i32,
+    mut mail: host.Mail, file: i32, size: u64, since: u32, link: i32,
 ) -> bool needs { std.os.Libc, std.sys.Fs, host.Sys, host.Spawn } fails { std.os.Errno } {
     let (ours, theirs) = host.pair(HOLDER_MS)?
     defer { host.close(ours) }
@@ -193,7 +189,7 @@ pub fn start_holder(
     assert child > 1i32
     // Closed here, so that a holder that dies shows as the end of the connection.
     host.close(theirs)
-    clip.send_picture(mut mail, ours, file, size, key, since, link)
+    clip.send_picture(mut mail, ours, file, size, since, link)
 }
 
 /// The holder: takes one picture, and ends when it lost the clipboard.

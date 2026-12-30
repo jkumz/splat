@@ -65,8 +65,8 @@ pub enum Cursor {
     Arrow, Move, Across, Along, TopLeft, TopRight, BottomLeft, BottomRight, Cross,
 }
 
-/// The desktop is `size`, from 0, 0 on. `key` encrypts what goes to the disk.
-pub fn Selector.new(move start: Start, size: raster.Rect, key: [u8]) -> Selector {
+/// The desktop is `size`, from 0, 0 on.
+pub fn Selector.new(move start: Start, size: raster.Rect) -> Selector {
     assert size.left == 0i64
     assert size.top == 0i64
     assert start.monitors.len() > 0u64
@@ -83,7 +83,7 @@ pub fn Selector.new(move start: Start, size: raster.Rect, key: [u8]) -> Selector
     let scale = start.scale
     Selector {
         session: session,
-        editor: overlay.Editor.new(store.Pool.new(FRAMES, key), width, height, scale),
+        editor: overlay.Editor.new(store.Pool.new(FRAMES), width, height, scale),
         monitors: start.monitors.clone(), scales: [scale; 16], size: size, damage: move damage,
         writer: Writer.new(start.font.clone()), wants_paste: false, tile: raster.Tile.new(),
         shown: look, next: (0u64, 0i64, 0i64), active_ms: 0u64,

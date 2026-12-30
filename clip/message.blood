@@ -1,14 +1,14 @@
 /// What a capture tells the resident, over one packet, and how the resident answers.
 ///
-/// Packet: "SHOT", version, kind, text size, picture size and time (4 bytes each), key (32), text.
+/// Packet: "SHOT", version, kind, text size, picture size and time (4 bytes each), text.
 /// Numbers are little-endian. The answer is one byte.
 ///
 /// When a program passes on a picture that Wayland already offers, the time is the number of the
 /// offer, and a second packet of one byte brings the connection.
 namespace clip
 
-const HEAD_SIZE: u64 = 56u64
-const VERSION: u32 = 1u32
+const HEAD_SIZE: u64 = 24u64
+const VERSION: u32 = 2u32
 pub const TEXT_SIZE_MAX: u64 = 1_024u64
 const ANSWER_YES: u8 = 89u8
 const ANSWER_NO: u8 = 78u8
@@ -49,15 +49,13 @@ priv fn put_head(mut m: host.Mail, kind: Kind, text_size: u64, size: u64) {
 /// Sends a picture and says if the other side now owns the clipboard with it. `link` is the
 /// connection that offers it already, or negative.
 pub fn send_picture(
-    mut m: host.Mail, socket: i32, file: i32, size: u64, key: [u8], since: u32, link: i32,
+    mut m: host.Mail, socket: i32, file: i32, size: u64, since: u32, link: i32,
 ) -> bool needs { host.Sys, std.os.Libc } {
-    assert key.len == store.KEY_SIZE
-    assert size > 0u64 && (link < 0i32 || since > 0u32)
+    assert size > 0u64 && size <= PICTURE_SIZE_MAX
+    assert (link < 0i32 || since > 0u32)
     put_head(mut m, Kind.Picture, 0u64, size)
     x11.put32(mut m.bytes.slice_mut(20u64, 24u64), 0u64, since)
-    m.bytes.copy_from_slice(24u64, key, 0u64, key.len)
     m.send(socket, HEAD_SIZE, file) catch { _ => return false }
-    wipe(mut m)
     if link >= 0i32 { m.send(socket, 1u64, link) catch { _ => return false } }
     let answer = m.receive(socket, true) catch { _ => return false }
     if answer.file >= 0i32 { host.close(answer.file) }
@@ -117,12 +115,9 @@ pub fn take_picture(
 ) -> bool needs { host.Sys, x11.Wire, std.os.Libc, std.os.FdAtSys } fails { x11.Error } {
     assert note.kind == Kind.Picture
     assert file >= 0i32
-    let key: [u8; 32] = [0u8; 32]
-    take_key(mut m, mut key)
     let good = is_regular(file, stored_size(note.size))
     if !good { host.close(file) }
-    let done = good && o.offer(mut c, file, note.size, key, note.since)?
-    std.mem.volatile_zero(mut key)
+    let done = good && o.offer(mut c, file, note.size, note.since)?
     answer(mut m, socket, done)
     done
 }
@@ -133,8 +128,6 @@ pub fn take_for_board(
 ) -> bool needs { host.Sys, std.os.Libc, std.os.FdAtSys } {
     assert note.kind == Kind.Picture
     assert file >= 0i32
-    let key: [u8; 32] = [0u8; 32]
-    take_key(mut m, mut key)
     let join = link
     if note.since != 0u32 {
         // The picture comes with the connection that offers it.
@@ -147,18 +140,9 @@ pub fn take_for_board(
     let good = join >= 0i32 && is_regular(file, stored_size(note.size))
     if !good { host.close(file) }
     if !good && join >= 0i32 { host.close(join) }
-    let done = good && b.offer(file, note.size, key, join, note.since)
-    std.mem.volatile_zero(mut key)
+    let done = good && b.offer(file, note.size, join, note.since)
     answer(mut m, socket, done)
     done
-}
-
-/// Moves the key out of the packet buffer.
-priv fn take_key(mut m: host.Mail, mut key: [u8]) {
-    assert key.len == store.KEY_SIZE
-    let copied = std.slice.copy_bytes(mut key, m.bytes[24u64..HEAD_SIZE])
-    assert copied == store.KEY_SIZE
-    wipe(mut m)
 }
 
 /// If the capture has gone the picture still counts: the user asked for it.
@@ -177,12 +161,4 @@ pub fn is_regular(file: i32, size: u64) -> bool needs { std.os.Libc } {
     let _ = std.os.Libc.fstat(file, mut about) catch { _ => return false }
     let regular = (std.sys.stat_mode(about) & 0xF000u16) == 0x8000u16
     regular && std.sys.stat_size(about) == size.to_i64()
-}
-
-/// Removes the key from the packet buffer.
-priv fn wipe(mut m: host.Mail) {
-    let key = m.bytes.slice_mut(24u64, HEAD_SIZE)
-    assert key.len == store.KEY_SIZE
-    std.mem.volatile_zero(mut key)
-    assert m.bytes[24u64] == 0u8
 }

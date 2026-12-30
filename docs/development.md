@@ -1,12 +1,12 @@
 # Developing splat
 
-Design reviews are in `reviews`.
+Design reviews are in `reviews`. They still describe encrypted temporary files with a key in every message. That is gone: temporary files have no name, only the user can open them, and each page has a checksum. On macOS a picture that is pinned, or copied or saved from a pin, goes from program to program in shared memory.
 
 | Folder | What it is |
 | --- | --- |
 | `png` | PNG encoder |
 | `raster` | Shapes, freehand strokes and pixelate |
-| `store` | Records in fixed memory, spilling to an encrypted file |
+| `store` | Records in fixed memory, spilling to a file |
 | `core` | Annotations, undo, redo and the edited picture |
 | `overlay` | What the selector does and how it looks, without window system code |
 | `outline` | Built-in letters and icons, made by `tools/outlines.py` |
@@ -14,9 +14,9 @@ Design reviews are in `reviews`.
 | `x11` | X11 login, monitors, capture, covering windows and input |
 | `way` | Wayland connection, monitors, capture by both protocols, rows of several turned or scaled monitors, covering windows and input |
 | `host` | Local sockets that carry a file, children and signals |
-| `clip` | Owns the clipboard and serves one picture from an encrypted file |
+| `clip` | Owns the clipboard and serves one picture from a file |
 | `bus` | D-Bus client: login, calls, replies and signals |
-| `pin` | Shows any part of an encrypted picture, turned and scaled |
+| `pin` | Shows any part of a picture in a file, turned and scaled |
 | `ini` | Reads settings files as Qt does |
 | `mac` | macOS: capture, windows, input, clipboard, hotkey, pins, through Apple's own frameworks |
 | `select` | The selector without window system code: X11 and macOS share it |
@@ -60,7 +60,7 @@ Footprint on that Mac with a display of 3456 x 2234, as Activity Monitor counts 
 `tools/mac/build.sh shot_mac OUT` builds it on Linux; `tools/mac/check.sh` installs it and goes through every check on a Mac with somebody at the keyboard.
 
 ## Building and testing
-Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `cryptography`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.
+Build one program with `blood build replay.main -o replay`. Each script in `tests` says how to run it. `raster_oracle.py` needs PyQt5, `store_test.py` needs root for a small disk image. `text_test.py` needs uharfbuzz and Pillow with Raqm. `shot_test.py`, `selector_test.py`, `object_test.py`, `writing_test.py`, `key_test.py`, `hang_test.py`, `clip_test.py`, `resident_test.py`, `desk_test.py` and `selector_memory.py` need a running X server. `clip_test.py` also needs the Python package `xxhash`, xclip, PyQt5 and GTK 3. `bus_test.py` and `desk_test.py` need `dbus-daemon` and GLib, `ini_test.py` needs PyQt5. `fake_server_test.py` and `hang_test.py` need root.
 
 `hundred_test.py` measures memory over 100 captures, `pins_memory.py` over 1,000 pins. `handover_model.py` and `pin_model.py` need no display: they walk through every order of events when a picture is handed over. `pins_test.py` takes the name of the window manager that runs and was run with openbox, xfwm4, i3, awesome, bspwm, mutter and KWin.
 

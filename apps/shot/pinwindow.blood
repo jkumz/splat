@@ -6,7 +6,7 @@ const PIN_TITLE: str = "flameshot-pin"
 const OPAQUE: u32 = 0xFFFF_FFFFu32
 
 /// Shows a picture in a new window. Gives false if the display refused it.
-pub fn Pins.open_pin(mut p: Pins, i: u64, note: PinNote, file: i32, key: [u8]) -> bool
+pub fn Pins.open_pin(mut p: Pins, i: u64, note: PinNote, file: i32) -> bool
     needs { x11.Wire, host.Sys } fails { x11.Error } {
     assert p.pins[i].window == 0u32
     assert note.size.is_allowed() && file >= 0i32
@@ -34,9 +34,7 @@ pub fn Pins.open_pin(mut p: Pins, i: u64, note: PinNote, file: i32, key: [u8]) -
         p.link.destroy_pane(window)?
         return false
     }
-    p.secrets.copy_from_slice(i * store.KEY_SIZE, key, 0u64, store.KEY_SIZE)
     p.pins[i] = one
-    if p.unlocked == i { p.unlocked = PINS_MAX }
     true
 }
 

@@ -1,4 +1,4 @@
-/// Shows any part of a pinned picture, from its encrypted tiles.
+/// Shows any part of a pinned picture, from its tiles.
 ///
 /// Each tile is scaled across and added into sums, so no rows of the source are kept. Memory does
 /// not depend on the size of the picture, the zoom or the turn. The original is never changed and
@@ -10,7 +10,7 @@ const SUMS: u64 = BLOCK * BLOCK_ROWS * 3u64
 pub const BLOCK_ROWS: u64 = 32u64
 
 pub struct Painter {
-    priv sealer: store.Sealer
+    priv pager: store.Pager
     priv page: Vec<u8>
     /// Red, green and blue of every pixel of the part, in 1/2^20.
     priv sums: Vec<i32>
@@ -22,9 +22,8 @@ pub struct Painter {
 
 pub fn Painter.new() -> Painter {
     assert SUMS > 0u64
-    let key = std.Vec.filled<u8>(store.KEY_SIZE, 0u8)
     Painter {
-        sealer: store.Sealer.new(key.view_of()),
+        pager: store.Pager.new(),
         page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8),
         sums: std.Vec.filled<i32>(SUMS, 0i32),
         line: std.Vec.filled<i32>(BLOCK * 3u64, 0i32),
@@ -34,15 +33,8 @@ pub fn Painter.new() -> Painter {
 }
 
 pub fn Painter.memory_bytes(p: Painter) -> u64 {
-    p.sealer.memory_bytes() + p.page.len() + (p.sums.len() + p.line.len()) * 4u64
+    p.pager.memory_bytes() + p.page.len() + (p.sums.len() + p.line.len()) * 4u64
         + p.across.memory_bytes() + p.down.memory_bytes()
-}
-
-/// Goes over to another picture.
-pub fn Painter.unlock(mut p: Painter, key: [u8]) {
-    assert key.len == store.KEY_SIZE
-    assert p.page.len() == store.PAGE_SIZE
-    p.sealer.restart(key)
 }
 
 /// Writes `area` of what is shown to `to`, as blue, green, red and an unused byte.
@@ -75,7 +67,7 @@ priv fn Painter.copy_tiles(
     for row in flat.top / side..(flat.bottom - 1i64) / side + 1i64 {
         for column in flat.left / side..(flat.right - 1i64) / side + 1i64 {
             let number = row.to_u64() * across + column.to_u64()
-            p.sealer.read(number, mut p.page.slice_mut(0u64, store.PAGE_SIZE))?
+            p.pager.read(number, mut p.page.slice_mut(0u64, store.PAGE_SIZE))?
             let part = size.tile_area(number).meet(flat)
             for y in part.top..part.bottom {
                 let from = ((y - row * side) * side + part.left - column * side).to_u64() * 4u64
@@ -138,7 +130,7 @@ priv fn Painter.scale_tiles(mut p: Painter, look: Look, flat: raster.Rect)
     assert right <= look.original.width && bottom <= look.original.height
     for row in top / TILE..(bottom - 1u64) / TILE + 1u64 {
         for column in left / TILE..(right - 1u64) / TILE + 1u64 {
-            p.sealer.read(
+            p.pager.read(
                 row * across + column, mut p.page.slice_mut(0u64, store.PAGE_SIZE),
             )?
             p.add_tile(column * TILE, row * TILE)

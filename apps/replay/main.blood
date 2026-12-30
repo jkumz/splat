@@ -243,10 +243,9 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.s
     let frames = std.text.parse_u64(args[7u64])?
     let scratch = store.open_scratch(args[5u64])?
     defer { try { std.os.close(move scratch)? } catch { _ => () } }
-    let key = std.sys.Random.bytes(store.KEY_SIZE)?
     let s = Session {
         history: core.History.new(
-            store.Pool.new(frames, key.view_of()), width, height, scale,
+            store.Pool.new(frames), width, height, scale,
         ),
         canvas: core.Canvas.new(width, height),
         writer: core.StrokeWriter.new(),

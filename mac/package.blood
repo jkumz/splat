@@ -6,7 +6,7 @@
 Package {
     name: "mac"
     caps: []
-    deps: [Dep { name: "keys", caps: [] }]
+    deps: [Dep { name: "keys", caps: [] }, Dep { name: "store", caps: [] }]
     ffi: Ffi {
         symbols: [
             "@indirect", "dlopen", "dlsym", "objc_*", "sel_registerName", "class_addMethod",
@@ -42,6 +42,7 @@ Package {
             "_NSGetExecutablePath", "_NSGetEnviron", "_NSGetArgv", "setenv", "unsetenv",
             "execv", "posix_spawn", "waitpid",
             "socket", "socketpair", "bind", "connect", "listen", "accept", "setsockopt", "fcntl",
+            "shm_open", "shm_unlink", "ftruncate", "mmap", "munmap",
             "getpeereid", "getuid", "flock", "unlink", "confstr", "sendmsg", "recvmsg",
             "posix_spawnattr_*", "posix_spawn_file_actions_*", "window", "mouseLocation",
             "setFrame:display:", "setBounds:", "setPosition:", "setValue:forKeyPath:",

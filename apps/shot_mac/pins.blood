@@ -86,8 +86,8 @@ fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
 /// Runs until the last pin is closed.
 /// `smooth` is how they look when they are zoomed.
 pub fn show_pins(smooth: bool)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random }
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
+        mac.Menus, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random }
     fails { mac.Error } {
     let first = mac.line_from(mac.FIRST_GUEST, STEP_MS)?
     let board = Board {
@@ -124,7 +124,7 @@ priv fn Board.wait_ms(b: Board) -> u64 {
 
 /// Copies or saves the picture as it is turned.
 fn Board.pack(mut b: Board, i: u64, save: bool)
-    needs { mac.System, mac.Shots, mac.Layers, mac.Local, mac.Start, std.os.Libc,
+    needs { mac.System, mac.Memory, mac.Shots, mac.Layers, mac.Local, mac.Start, std.os.Libc,
         std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
     let note = b.pins[i].note
@@ -179,8 +179,9 @@ priv fn Board.close(b: Board, move p: Pinned) needs { mac.Shots, mac.Kit, mac.La
 }
 
 priv fn Board.turn(mut b: Board)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } fails { mac.Error } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes,
+        mac.Menus, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random }
+    fails { mac.Error } {
     let pool = b.app.open_pool()
     defer b.app.close_pool(pool)
     assert b.pins.len() <= PINS_MAX
@@ -223,19 +224,18 @@ priv fn Board.hear_guest(mut b: Board)
 
 /// Takes a picture in and says that it is ready. Nobody sees it yet.
 priv fn Board.welcome(mut b: Board, move line: mac.Line)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
-        std.os.Libc, std.os.FdAtSys } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys } {
     assert b.guest is .None
     let (heard, file) = b.letter.receive(line, NOTE_SIZE)
     let made: Option<Pinned> = .None
     if heard && file is .Some(fd) {
         if read_note(b.letter.bytes[0u64..NOTE_SIZE], PIN_WORD) is .Some(note) {
-            if b.has_room(note.size) { made = b.make_pin(note, fd) catch { _ => .None } }
+            let whole = mac.is_large_enough(fd, note.size.stored())
+            if whole && b.has_room(note.size) { made = b.make_pin(note, fd) catch { _ => .None } }
         }
     }
     if file is .Some(fd) { mac.close_file(fd) }
-    // The key was in it.
-    b.letter.wipe()
     let .Some(pinned) = made else {
         line.close()
         return
@@ -260,13 +260,13 @@ priv fn Board.has_room(b: Board, size: pin.Size) -> bool {
 }
 
 priv fn Board.make_pin(mut b: Board, note: Note, file: i32) -> Option<Pinned>
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.os.Libc,
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.os.Libc,
         std.os.FdAtSys } fails { mac.Error } {
     let (spot, scale) = mac.spot_of(
         note.display, note.display_width, note.left, note.top, note.size.width, note.size.height,
     )?
     let surface = mac.new_surface(note.size.width, note.size.height, note.display)?
-    if !fill_from(surface, note.size, file, b.letter.bytes[32u64..NOTE_SIZE]) {
+    if !fill_from(surface, note.size, file) {
         surface.drop()
         return .None
     }
@@ -279,27 +279,27 @@ priv fn Board.make_pin(mut b: Board, note: Note, file: i32) -> Option<Pinned>
     })
 }
 
-priv fn fill_from(surface: mac.Surface, size: pin.Size, file: i32, key: [u8]) -> bool
-    needs { mac.System, mac.Shots, mac.Panes, std.os.Libc, std.os.FdAtSys } {
+priv fn fill_from(surface: mac.Surface, size: pin.Size, file: i32) -> bool
+    needs { mac.System, mac.Shots, mac.Panes, mac.Memory } {
     assert file >= 0i32
-    assert key.len == store.KEY_SIZE
+    assert surface.width == size.width
     let to = surface.begin_filling() catch { _ => return false }
     let good = true
-    provide { store.Disk.File(file) } {
-        fill(surface, to, size, key) catch { _ => { good = false } }
+    provide { mac.SharedDisk(file) } {
+        fill(surface, to, size) catch { _ => { good = false } }
     }
     surface.end_filling() catch { _ => return false }
     good
 }
 
-priv fn fill(surface: mac.Surface, to: u64, size: pin.Size, key: [u8])
+priv fn fill(surface: mac.Surface, to: u64, size: pin.Size)
     needs { store.Disk, mac.Panes } fails { store.Error } {
     assert surface.width == size.width
     assert surface.height == size.height
-    let sealer = store.Sealer.new(key)
+    let pager = store.Pager.new()
     let page = std.Vec.filled<u8>(store.PAGE_SIZE, 0u8)
     for tile in 0u64..size.tiles() {
-        sealer.read(tile, mut page.slice_mut(0u64, store.PAGE_SIZE))?
+        pager.read(tile, mut page.slice_mut(0u64, store.PAGE_SIZE))?
         // The fourth byte is how solid a pixel is.
         for i in 0u64..store.PAGE_SIZE / 4u64 { page[i * 4u64 + 3u64] = 255u8 }
         let area = size.tile_area(tile)
@@ -309,13 +309,12 @@ priv fn fill(surface: mac.Surface, to: u64, size: pin.Size, key: [u8])
             surface.write(to, area.left.to_u64(), y.to_u64(), page[from..from + count])
         }
     }
-    sealer.forget()
 }
 
 priv fn Board.touched(mut b: Board, i: u64, touch: mac.Touch)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Layers, mac.Panes, mac.Menus,
-        mac.Local, mac.Start,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Hands, mac.Layers, mac.Panes,
+        mac.Menus, mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env,
+        std.sys.Random } {
     assert i < b.pins.len()
     let at = b.glass.pointer()
     match touch {
@@ -367,8 +366,8 @@ priv fn Pinned.fit(mut p: Pinned) {
 }
 
 priv fn Board.key(mut b: Board, i: u64, place: u16, typed: u32, control: bool)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
     let letter = typed
     // A layout without Latin letters is asked by place, as on a US keyboard.
@@ -399,8 +398,8 @@ priv fn act_of(place: u16, letter: u32, control: bool) -> Option<Act> {
 
 /// Does what a key or an entry of the menu stands for.
 fn Board.act(mut b: Board, i: u64, act: Act)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     assert i < b.pins.len()
     assert b.pins[i].tenths >= 1u32 && b.pins[i].tenths <= 10u32
     match act {
@@ -447,8 +446,8 @@ priv fn Board.open_menu(mut b: Board, i: u64, move at: mac.Point)
 }
 
 priv fn Board.chosen(mut b: Board, tag: u64)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local, mac.Start,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
+    needs { mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Local,
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Random } {
     if tag == 0u64 || tag > ACTS.len { return }
     let .Some(act) = ACTS[tag - 1u64] else { return }
     assert b.pins.len() <= PINS_MAX

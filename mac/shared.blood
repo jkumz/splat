@@ -1,0 +1,93 @@
+/// Memory that another program of ours can read: a picture on its way there. Nothing of it reaches
+/// the disk, and it is gone when both sides have closed it.
+///
+/// macOS cannot read such memory like a file, so each call maps the part that it needs. Only that
+/// part counts as memory of this program.
+namespace mac
+
+/// macOS allows 31 bytes for a name, here with its zero.
+const NAME_SIZE: u64 = 31u64
+const MAP_BOTH: i32 = 3i32
+const MAP_SHARED: i32 = 1i32
+const MAP_FAILED: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+/// A mapping starts at a multiple of this: a page of Apple silicon.
+const MAP_STEP: u64 = 16_384u64
+
+@target(os: "macos")
+pub shareable extern service Memory {
+    fn make(@ptr name: [u8], flags: i32, ...mode: i32) -> i32 = "shm_open"
+    fn remove(@ptr name: [u8]) -> i32 = "shm_unlink"
+    fn resize(fd: i32, size: i64) -> i32 = "ftruncate"
+    fn map(at: u64, size: std.ffi.CSize, what: i32, flags: i32, fd: i32, from: i64) -> u64
+        = "mmap"
+    fn unmap(at: u64, size: std.ffi.CSize) -> i32 = "munmap"
+    fn copy_in(to: u64, @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+/// New shared memory of this user alone. Its name is removed at once, so only who gets the
+/// descriptor can reach it. Its size can never change again, so mapping it is safe.
+pub fn shared_memory(size: u64) -> i32
+    needs { Memory, System, std.sys.Random } fails { Error } {
+    assert size > 0u64
+    assert size <= 1u64 << 32u64
+    let name: [u8; 31] = [0u8; 31]
+    let start = b"/splat-"
+    let letters = "0123456789abcdef"
+    for i in 0u64..start.len { name[i] = start[i] }
+    let random = std.sys.Random.bytes(10u64) catch { _ => fail Error.Memory }
+    for i in 0u64..10u64 {
+        name[start.len + 2u64 * i] = letters.byte((random[i] >> 4u8).to_u64())
+        name[start.len + 2u64 * i + 1u64] = letters.byte((random[i] & 15u8).to_u64())
+    }
+    assert start.len + 20u64 < NAME_SIZE
+    let fd = Memory.make(name, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, 384i32)
+    if fd < 0i32 { fail Error.Memory }
+    let good = Memory.remove(name) == 0i32 && Memory.resize(fd, size.to_i64()) == 0i32
+    if good { return fd }
+    let _ = System.close(fd)
+    fail Error.Memory
+}
+
+/// Says if memory that came from elsewhere is as large as it must be. Reading past its end could
+/// end this program.
+pub fn is_large_enough(fd: i32, size: u64) -> bool needs { std.os.Libc } {
+    assert fd >= 0i32
+    assert size > 0u64
+    let about = std.sys.zero_stat()
+    let _ = std.os.Libc.fstat(fd, mut about) catch { _ => return false }
+    std.sys.stat_size(about) >= size.to_i64()
+}
+
+/// The mapped part around `size` bytes from `at` on.
+priv struct Window { start: u64, size: u64, bytes: u64 }
+
+priv fn open_window(fd: i32, at: u64, size: u64) -> Window needs { Memory } fails { store.Error } {
+    assert fd >= 0i32
+    assert size > 0u64 && size <= store.STORED_SIZE
+    let from = at / MAP_STEP * MAP_STEP
+    let whole = (at + size - from + MAP_STEP - 1u64) / MAP_STEP * MAP_STEP
+    let start = Memory.map(
+        0u64, std.ffi.CSize.from_u64(whole), MAP_BOTH, MAP_SHARED, fd, from.to_i64(),
+    )
+    if start == MAP_FAILED || start == 0u64 { fail store.Error.Disk }
+    Window { start: start, size: whole, bytes: start + (at - from) }
+}
+
+priv fn Window.close(w: Window) needs { Memory } {
+    assert w.size > 0u64
+    let done = Memory.unmap(w.start, std.ffi.CSize.from_u64(w.size))
+    assert done == 0i32
+}
+
+pub layer SharedDisk(fd: i32): store.Disk needs { Memory, System } {
+    fn read_at(mut to: [u8], at: u64) fails { store.Error } {
+        let part = open_window(fd, at, to.len)?
+        let _ = System.copy_out(mut to, part.bytes, std.ffi.CSize.from_u64(to.len))
+        part.close()
+    }
+    fn write_at(from: [u8], at: u64) fails { store.Error } {
+        let part = open_window(fd, at, from.len)?
+        let _ = Memory.copy_in(part.bytes, from, std.ffi.CSize.from_u64(from.len))
+        part.close()
+    }
+}

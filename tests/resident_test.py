@@ -1,10 +1,10 @@
 """The program that stays, driven by another X11 client, looked at through /proc.
-Usage: resident_test.py SHOT CRYPTO_PATH XCLIP [ROUNDS] [SEED]. Needs DISPLAY without a window
+Usage: resident_test.py SHOT PACKAGES XCLIP [ROUNDS] [SEED]. Needs DISPLAY without a window
 manager, and xmodmap and setxkbmap."""
 import ctypes, os, random, shutil, signal, struct, subprocess, sys, tempfile, time
-shot, crypto, xclip = sys.argv[1:4]
+shot, packages, xclip = sys.argv[1:4]
 rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 40
-sys.path[:0] = [crypto, os.path.dirname(os.path.abspath(__file__))]
+sys.path[:0] = [packages, os.path.dirname(os.path.abspath(__file__))]
 from xclient import Client
 folder = tempfile.mkdtemp()
 PRINT, ESCAPE, CONTROL, SHIFT, ALT, SUPER, CAPS, NUM = (0xFF61, 0xFF1B, 0xFFE3, 0xFFE1, 0xFFE9,
@@ -399,21 +399,13 @@ def with_old_picture():
     return r
 
 def test_private():
-    """What a real capture left on the disk for the clipboard cannot be read there."""
+    """The file that a real capture left for the clipboard has no name, and only the user may open it."""
     r = with_old_picture()
-    image = pasted()
-    raw = b""
-    for n in os.listdir(f"/proc/{r.p.pid}/fd"):
-        path = f"/proc/{r.p.pid}/fd/{n}"
-        if "deleted" in os.readlink(path) and os.path.isfile(path):
-            with open(path, "rb") as f:
-                raw += f.read()
-    assert b"IHDR" in image and len(raw) >= len(image)
-    pieces = [image[i:i + 16] for i in range(0, len(image) - 16, 997)]
-    assert not any(p in raw for p in pieces if len(set(p)) > 4) and b"IHDR" not in raw
+    files = [f"/proc/{r.p.pid}/fd/{n}" for n in os.listdir(f"/proc/{r.p.pid}/fd")]
+    kept, = [os.stat(f) for f in files if "scratch" in os.readlink(f)]
+    assert kept.st_nlink == 0 and kept.st_mode & 0o777 == 0o600 and kept.st_size >= len(pasted())
     r.end()
     end_holders()
-    print(f"none of {len(pieces)} pieces of the picture found on the disk")
 
 def test_quit_slow():
     """A stopped capture keeps the leaving resident busy. A copy made now must outlive it."""

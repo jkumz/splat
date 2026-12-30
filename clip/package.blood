@@ -1,4 +1,4 @@
-/// Owns the clipboard of X11 or Wayland and serves one PNG from an encrypted file.
+/// Owns the clipboard of X11 or Wayland and serves one PNG from a file.
 Package {
     name: "clip"
     caps: []

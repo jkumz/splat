@@ -1,24 +1,21 @@
-"""The encrypted picture file and the hand-over packet, written from their description in
-`store/scratch.blood` and `clip/message.blood`. Needs the `cryptography` package."""
-import array, os, socket, struct, subprocess, tempfile
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+"""The picture file and the hand-over packet, written from their description in
+`store/scratch.blood` and `clip/message.blood`. Needs the `xxhash` package."""
+import array, socket, struct, subprocess, tempfile
+import xxhash
 PAGE = 16384
-STORED = PAGE + 32
+STORED = PAGE + 8
 
-def seal(data, key):
-    """A nameless file with `data` in sealed pages."""
+def paged(data):
+    """A nameless file with `data` in checked pages."""
     f = tempfile.TemporaryFile()
-    cipher = AESGCM(key)
     for number in range((len(data) + PAGE - 1) // PAGE):
         page = data[number * PAGE:(number + 1) * PAGE].ljust(PAGE, b"\0")
-        count = struct.pack("<Q", number + 1)
-        f.write(count + bytes(8) + cipher.encrypt(count + bytes(4), page,
-                                                  struct.pack("<Q", number)))
+        f.write(page + struct.pack("<Q", xxhash.xxh64_intdigest(page, number)))
     f.flush()
     return f
 
-def head(kind, size=0, key=bytes(32), text=b"", magic=b"SHOT", version=1):
-    return struct.pack("<4sIIIQ", magic, version, kind, len(text), size) + key + text
+def head(kind, size=0, text=b"", magic=b"SHOT", version=2):
+    return struct.pack("<4sIIIII", magic, version, kind, len(text), size, 0) + text
 
 def send(connection, packet, files=()):
     rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", files))] if files else []
@@ -40,8 +37,7 @@ def holder(shot, env=None):
     theirs.close()
     return p, ours
 
-def offer(connection, data, key=None):
-    key = key or os.urandom(32)
-    with seal(data, key) as f:
-        send(connection, head(1, len(data), key), [f.fileno()])
+def offer(connection, data):
+    with paged(data) as f:
+        send(connection, head(1, len(data)), [f.fileno()])
         return answer(connection)

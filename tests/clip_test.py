@@ -1,12 +1,12 @@
 """The clipboard owner against a raw X11 client, xclip, Qt and GTK. Usage: clip_test.py SHOT
-CRYPTO_PATH XCLIP. Needs DISPLAY and a Python with PyQt5 and GTK 3.
+PACKAGES XCLIP. Needs DISPLAY and a Python with PyQt5 and GTK 3.
 
-The pictures come from here, sealed by Python, so sizes and contents are free. They only start
+The pictures come from here, written by Python, so sizes and contents are free. They only start
 like a PNG."""
 import os, socket, struct, subprocess, sys, time
-shot, crypto, xclip = sys.argv[1:4]
-sys.path[:0] = [crypto, os.path.dirname(os.path.abspath(__file__))]
-import sealed
+shot, packages, xclip = sys.argv[1:4]
+sys.path[:0] = [packages, os.path.dirname(os.path.abspath(__file__))]
+import paged
 from xclient import Client
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -123,8 +123,8 @@ def picture(size):
     return (PNG + os.urandom(size))[:size]
 
 def start(data):
-    p, connection = sealed.holder(shot)
-    assert sealed.offer(connection, data) == b"Y", "the picture was refused"
+    p, connection = paged.holder(shot)
+    assert paged.offer(connection, data) == b"Y", "the picture was refused"
     connection.close()
     return p
 
@@ -263,27 +263,20 @@ for name, text in code.items():
                          env={**os.environ, "QT_QPA_PLATFORM": "xcb"})
     assert out.stdout.split() == [b"%d" % r.width, b"%d" % r.height], (name, out)
 
-print("nothing readable on the disk")
-number = [n for n in os.listdir(f"/proc/{p.pid}/fd")
-          if "scratch" in os.readlink(f"/proc/{p.pid}/fd/{n}") or
-          "deleted" in os.readlink(f"/proc/{p.pid}/fd/{n}")]
-raw = open(f"/proc/{p.pid}/fd/{number[0]}", "rb").read()
-assert len(raw) >= len(image) and b"IHDR" not in raw and b"PNG" not in raw[:64]
 r.own()
 assert ends(p)
 
 print("damaged and hostile packets")
-key = os.urandom(32)
 good = picture(100_000)
 def refused(packet, files, what):
-    p, connection = sealed.holder(shot)
-    sealed.send(connection, packet, files)
-    got = sealed.answer(connection)
+    p, connection = paged.holder(shot)
+    paged.send(connection, packet, files)
+    got = paged.answer(connection)
     assert got != b"Y", what
     assert ends(p), what
-with sealed.seal(good, key) as f, sealed.seal(b"GIF8" + good[4:], key) as gif, \
-        open("/dev/null") as null, sealed.seal(good, key) as broken:
-    ok = sealed.head(1, len(good), key)
+with paged.paged(good) as f, paged.paged(b"GIF8" + good[4:]) as gif, \
+        open("/dev/null") as null, paged.paged(good) as broken:
+    ok = paged.head(1, len(good))
     n = f.fileno()
     refused(ok, [], "no file")
     refused(ok, [n, n, n], "three files")
@@ -296,21 +289,20 @@ with sealed.seal(good, key) as f, sealed.seal(b"GIF8" + good[4:], key) as gif, \
     refused(ok[:-1], [n], "a short packet")
     refused(ok + b"x", [n], "a long packet")
     refused(b"x" * 5000, [n], "a cut packet")
-    refused(sealed.head(1, len(good), key, magic=b"SHOP"), [n], "another magic")
-    refused(sealed.head(1, len(good), key, version=2), [n], "another version")
-    refused(sealed.head(9, len(good), key), [n], "an unknown kind")
-    refused(sealed.head(1, len(good) + 16384, key), [n], "a wrong size")
-    refused(sealed.head(1, 0, key), [n], "no size")
-    refused(sealed.head(1, 1 << 40, key), [n], "a huge size")
-    refused(sealed.head(1, len(good), os.urandom(32)), [n], "a wrong key")
-    refused(sealed.head(1, len(good), key), [gif.fileno()], "not a PNG")
+    refused(paged.head(1, len(good), magic=b"SHOP"), [n], "another magic")
+    refused(paged.head(1, len(good), version=1), [n], "another version")
+    refused(paged.head(9, len(good)), [n], "an unknown kind")
+    refused(paged.head(1, len(good) + 16384), [n], "a wrong size")
+    refused(paged.head(1, 0), [n], "no size")
+    refused(paged.head(1, 1 << 31), [n], "a huge size")
+    refused(paged.head(1, len(good)), [gif.fileno()], "not a PNG")
     # A page in the middle is damaged: the reader must get no wrong byte and no end mark.
-    broken.seek(5 * sealed.STORED + 100)
+    broken.seek(5 * paged.STORED + 100)
     broken.write(b"\0\1\2\3")
     broken.flush()
-    p, connection = sealed.holder(shot)
-    sealed.send(connection, ok, [broken.fileno()])
-    assert sealed.answer(connection) == b"Y"
+    p, connection = paged.holder(shot)
+    paged.send(connection, ok, [broken.fileno()])
+    assert paged.answer(connection) == b"Y"
     r.convert("image/png")
     assert r.notified()
     r.begin()

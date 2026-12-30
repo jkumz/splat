@@ -1,4 +1,4 @@
-/// A finished picture in an encrypted file, written from the start to the end and then read in
+/// A finished picture in a file, written from the start to the end and then read in
 /// any order. Page `n` holds bytes `n * PAGE_SIZE` on, the last one filled up with zeros.
 namespace clip
 
@@ -6,16 +6,15 @@ namespace clip
 pub const PICTURE_SIZE_MAX: u64 = 1u64 << 26u64
 
 pub struct Writer {
-    priv sealer: store.Sealer
+    priv pager: store.Pager
     priv page: Vec<u8>
     priv size: u64
 }
 
-pub fn Writer.new(key: [u8]) -> Writer {
-    assert key.len == store.KEY_SIZE
+pub fn Writer.new() -> Writer {
     assert PICTURE_SIZE_MAX % store.PAGE_SIZE == 0u64
     Writer {
-        sealer: store.Sealer.new(key), page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8), size: 0u64,
+        pager: store.Pager.new(), page: std.Vec.filled<u8>(store.PAGE_SIZE, 0u8), size: 0u64,
     }
 }
 
@@ -31,22 +30,22 @@ pub fn Writer.add(mut w: Writer, bytes: [u8]) needs { store.Disk } fails { store
         w.size += step
         done += step
         if inside + step == store.PAGE_SIZE {
-            w.sealer.write(w.size / store.PAGE_SIZE - 1u64, w.page.view_of())?
+            w.pager.write(w.size / store.PAGE_SIZE - 1u64, w.page.view_of())?
         }
     }
     assert done == bytes.len
     assert w.size <= PICTURE_SIZE_MAX
 }
 
-/// Writes the last page and forgets the key. The file is complete after this.
+/// Writes the last page. The file is complete after this.
 pub fn Writer.finish(mut w: Writer) -> u64 needs { store.Disk } fails { store.Error } {
     let inside = w.size % store.PAGE_SIZE
     assert w.size > 0u64
     if inside > 0u64 {
         std.slice.fill(mut w.page.slice_mut(inside, store.PAGE_SIZE), 0u8)
-        w.sealer.write(w.size / store.PAGE_SIZE, w.page.view_of())?
+        w.pager.write(w.size / store.PAGE_SIZE, w.page.view_of())?
     }
-    w.sealer.forget()
+    assert w.size <= PICTURE_SIZE_MAX
     w.size
 }
 
@@ -58,14 +57,14 @@ pub fn stored_size(size: u64) -> u64 {
 }
 
 /// Reads whole pages from byte `at` on, and returns how many of the bytes belong to the picture.
-pub fn read_pages(mut s: store.Sealer, size: u64, at: u64, mut to: [u8]) -> u64
+pub fn read_pages(mut p: store.Pager, size: u64, at: u64, mut to: [u8]) -> u64
     needs { store.Disk } fails { store.Error } {
     assert at % store.PAGE_SIZE == 0u64 && at < size
     assert to.len % store.PAGE_SIZE == 0u64
     let wanted = std.num.min(to.len, size - at)
     let done: u64 = 0u64
     while done < wanted {
-        s.read((at + done) / store.PAGE_SIZE, mut to[done..done + store.PAGE_SIZE])?
+        p.read((at + done) / store.PAGE_SIZE, mut to[done..done + store.PAGE_SIZE])?
         done += store.PAGE_SIZE
     }
     wanted

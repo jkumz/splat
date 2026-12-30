@@ -132,7 +132,7 @@ priv fn Settler.leave(mut s: Settler)
     if s.link >= 0i32 && s.board.pass(now_ms()) is .Some(p) {
         // If this fails there is no one to tell. The clipboard then ends with us.
         let _ = start_holder(
-            mut s.keeper.mail, p.file, p.size, p.key, p.source, p.socket,
+            mut s.keeper.mail, p.file, p.size, p.source, p.socket,
         ) catch { _ => false }
     }
     s.board.leave()

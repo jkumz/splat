@@ -361,7 +361,7 @@ def send_words(text):
     """As a capture does it."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     s.connect(b"\0" + door()[1:])
-    s.send(b"SHOT" + struct.pack("<IIII", 1, 2, len(text), 0) + bytes(36) + text)
+    s.send(b"SHOT" + struct.pack("<IIIII", 2, 2, len(text), 0, 0) + text)
     s.close()
 
 def test_notices():

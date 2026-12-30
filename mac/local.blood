@@ -266,15 +266,6 @@ pub fn Letter.new(size: u64) -> Letter {
     }
 }
 
-/// Forgets what was in it.
-pub fn Letter.wipe(mut l: Letter) {
-    let count = l.bytes.len()
-    assert count > 0u64
-    let all = l.bytes.slice_mut(0u64, count)
-    std.mem.volatile_zero(mut all)
-    assert l.bytes[count - 1u64] == 0u8
-}
-
 priv fn Letter.prepare(mut l: Letter, size: u64, control_size: u64) needs { System, Start } {
     let none = std.ffi.CSize.from_u64(0u64)
     let count = l.bytes.len()
