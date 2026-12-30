@@ -73,7 +73,9 @@ pub fn App.next(a: App, w: Wall, mut i: Input, mut s: Scribe, wait_ms: u64) -> O
     assert wait_ms <= 60_000u64
     let pool = Kit.push()
     defer Kit.pop(pool)
-    let until = Kit.date_in(class(c"NSDate")?, wait_ms.to_f64() / 1_000.0)
+    if s.is_on() { a.tend_palette(mut s.seat)? }
+    let wait = if s.is_on() { s.seat.wait_ms(wait_ms) } else { wait_ms }
+    let until = Kit.date_in(class(c"NSDate")?, wait.to_f64() / 1_000.0)
     let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return .None }
     let foreign = Panes.window_of(e) is .Some(window) && !w.owns(window)
     let event = if foreign { Event.Other } else if Hands.kind(e) == KEY_DOWN && s.is_on() {
@@ -93,7 +95,7 @@ priv fn App.write(a: App, mut i: Input, mut s: Scribe, e: Object) -> Event
     let command = (flags & COMMAND_HELD) != 0u64
     let control = (flags & CONTROL_HELD) != 0u64
     if command && control && Hands.key(e) == SPACE_BAR {
-        a.open_palette(mut s.seat)?
+        a.want_palette(mut s.seat)?
         return Event.Done
     }
     // Command never belongs to an input method. Control does while it is composing.

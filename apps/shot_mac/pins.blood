@@ -81,7 +81,7 @@ pub struct Board {
     priv asked: u64
 }
 
-priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
+fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
 
 /// Runs until the last pin is closed.
 /// `smooth` is how they look when they are zoomed.

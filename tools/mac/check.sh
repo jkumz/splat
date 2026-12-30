@@ -105,7 +105,7 @@ typing() {
 
 # The selector types by itself: a letter, an accent, the clipboard, and the emoji window.
 practice() {
-    local seen="" words="pasted: zażółć 日本 👍🏽"
+    local words="pasted: zażółć 日本 👍🏽"
     echo "== Text without hands. The screen goes dark for about 15 seconds. Hands off."
     printf '%s' "$words" | LC_ALL=en_GB.UTF-8 pbcopy
     rm -f text.png
@@ -113,7 +113,7 @@ practice() {
     for _ in $(seq 60); do
         kill -0 "$pid" 2> /dev/null || break
         # One above the selector: the emoji window.
-        ./mac_check windows 2>&1 | grep -q 'layer 1001 ' && seen=yes
+        ./mac_check windows >> "$work/windows" 2>&1
         sleep 0.3
     done
     kill "$pid" 2> /dev/null && echo "FAIL the selector did not end"
@@ -121,8 +121,8 @@ practice() {
     cat "$work/said"
     if grep -qF "typed: aé$words" "$work/said"; then echo "PASS a letter, an accent and Cmd+V"
     else echo "FAIL other text than a, é and the clipboard's"; fi
-    if [ -n "$seen" ]; then echo "PASS the emoji window opened in front"
-    else echo "FAIL no emoji window"; fi
+    if grep -q "layer 1001 " "$work/windows"; then echo "PASS the emoji window opened in front"
+    else echo "FAIL no emoji window. There were:"; sort "$work/windows" | uniq -c; fi
     if [ -s text.png ]; then echo "PASS the picture was saved"; else echo "FAIL no picture"; fi
 }
 

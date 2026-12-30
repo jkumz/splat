@@ -3,8 +3,40 @@
 /// macOS opens it only for the program in front, and we are not: the selector must not take that
 /// place from the program that is being captured. `isActive` says yes all the same. So we step in
 /// front when the palette is asked for, and give the place back when the selector ends.
-/// Seen on macOS 26.7 with a test program; `[NSApp activate]` was not enough there.
+///
+/// Tried on macOS 26.7 with a test program that has our loop: asked for in the same moment, or as
+/// soon as we were in front, the palette never came (0 of 4); 100 or 200 ms later it did (6 of 6).
+/// Events have to be handled in between, so this is a wait of the loop and not a sleep.
 namespace mac
+
+/// Between being in front and asking for the palette.
+const SETTLE_MS: u64 = 200u64
+/// Another program may refuse to let us in front. Then the wish is forgotten.
+const PATIENCE_MS: u64 = 1_000u64
+/// How often to look while somebody waits for the palette.
+const LOOK_MS: u64 = 20u64
+
+/// A wish for the palette, on its way.
+@derive(Copy, Eq)
+pub enum Wish { None, Asked { since: u64 }, InFront { since: u64 } }
+
+/// What becomes of a wish now, and whether to open the palette.
+pub fn Wish.after(w: Wish, now_ms: u64, in_front: bool) -> (Wish, bool) {
+    assert SETTLE_MS < PATIENCE_MS
+    match w {
+        .None => (Wish.None, false),
+        .Asked { since } => {
+            assert now_ms >= since
+            if in_front { return (Wish.InFront { since: now_ms }, false) }
+            if now_ms - since >= PATIENCE_MS { (Wish.None, false) } else { (w, false) }
+        }
+        .InFront { since } => {
+            assert now_ms >= since
+            if !in_front { return (Wish.None, false) }
+            if now_ms - since >= SETTLE_MS { (Wish.None, true) } else { (w, false) }
+        }
+    }
+}
 
 @target(os: "macos")
 pub shareable extern service Stage {
@@ -21,12 +53,30 @@ pub shareable extern service Stage {
 }
 
 /// Who had the place in front, if we took it.
-pub struct Seat { priv owner: Option<Object> }
+pub struct Seat { priv owner: Option<Object>, priv wish: Wish }
 
-pub fn Seat.new() -> Seat { Seat { owner: .None } }
+pub fn Seat.new() -> Seat { Seat { owner: .None, wish: .None } }
 
-/// Opens the palette over our window.
-pub fn App.open_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
+/// How long the loop may wait for an event.
+pub fn Seat.wait_ms(seat: Seat, most: u64) -> u64 {
+    assert LOOK_MS > 0u64
+    if seat.wish == Wish.None { most } else { std.num.min(most, LOOK_MS) }
+}
+
+/// Goes on with a wish. To be called in every turn of the loop while a text is typed.
+pub fn App.tend_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
+    fails { Error } {
+    if seat.wish == Wish.None { return }
+    let program = Stage.in_front(Stage.workspace(class(c"NSWorkspace")?))
+    let ours = if program is .Some(p) { Stage.pid(p) == System.getpid() } else { false }
+    let (wish, open) = seat.wish.after(uptime_ns() / 1_000_000u64, ours)
+    seat.wish = wish
+    assert !open || ours
+    if open { Stage.palette(a.app, 0u64) }
+}
+
+/// Asks for the palette over our window. `App.tend_palette` opens it.
+pub fn App.want_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
     fails { Error } {
     assert a.app.raw != 0u64
     let workspace = Stage.workspace(class(c"NSWorkspace")?)
@@ -36,10 +86,11 @@ pub fn App.open_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stag
         }
     }
     Stage.step_up(a.app, true)
-    Stage.palette(a.app, 0u64)
+    seat.wish = Wish.Asked { since: uptime_ns() / 1_000_000u64 }
 }
 
 pub fn Seat.give_back(mut seat: Seat) needs { Kit, Stage } {
+    seat.wish = Wish.None
     let .Some(program) = seat.owner else { return }
     assert program.raw != 0u64
     // It may have ended in the meantime. Then macOS chooses.
