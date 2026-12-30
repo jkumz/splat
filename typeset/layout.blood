@@ -46,6 +46,7 @@ pub struct Typesetter {
     priv missing_next: u64
     /// `core.STYLE_BOLD` and the like, for the whole text.
     priv style: u8
+    priv family: u16
     priv rows: Vec<Row>
     priv cells: Vec<Cell>
     priv levels: Vec<u8>
@@ -79,7 +80,7 @@ pub fn Typesetter.new(move family: str) -> Typesetter {
     Typesetter {
         library: Library.new(), catalog: Catalog.new(move family),
         fonts: [Open { font: NO_FONT, face: 0u32, used: false, missing: 0u8 }; 8],
-        font_count: 0u64, missing: [0u32; 64], missing_next: 0u64, style: 0u8,
+        font_count: 0u64, missing: [0u32; 64], missing_next: 0u64, style: 0u8, family: 0u16,
         rows: std.Vec.with_capacity<Row>(TEXT_MAX + 1u64),
         cells: std.Vec.with_capacity<Cell>(TEXT_MAX),
         levels: std.Vec.with_capacity<u8>(TEXT_MAX),
@@ -186,7 +187,7 @@ priv fn Typesetter.keep_font(mut t: Typesetter, font: Font, face: u32, missing: 
 }
 
 /// Opens a face from the list.
-priv fn Typesetter.open_face(mut t: Typesetter, face: u32) -> Option<u8> needs { Hb, std.Unsafe } {
+fn Typesetter.open_face(mut t: Typesetter, face: u32) -> Option<u8> needs { Hb, std.Unsafe } {
     assert face.to_u64() < t.catalog.count()
     let f = t.catalog.face(face.to_u64())
     let font = t.library.open_font(t.catalog.path_of(f), f.member)
@@ -303,10 +304,12 @@ priv fn Typesetter.font_for(mut t: Typesetter, text: [u8]) -> u8 needs { Hb, std
 
 /// Places a whole text and builds its record. The text is valid UTF-8 without control
 /// characters other than the line feed.
-pub fn Typesetter.set(mut t: Typesetter, text: [u8], style: u8) needs { Hb, std.Unsafe } {
+/// `font` is 0 for the usual one, or the place of a family in the list and 1.
+pub fn Typesetter.set(mut t: Typesetter, text: [u8], style: u8, font: u16)
+    needs { Hb, std.Unsafe } {
     assert t.is_ready()
     assert text.len <= TEXT_MAX
-    t.restyle(style)
+    t.restyle(style, font)
     for i in 0u64..FONTS_MAX { t.fonts[i].used = false }
     t.rows.clear()
     t.glyphs.clear()

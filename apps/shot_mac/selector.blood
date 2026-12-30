@@ -243,7 +243,7 @@ priv fn squeeze(mut pixels: [u8], cell: raster.Rect, part: raster.Rect) -> u64 {
 /// Handles what the user did. Movement is skipped when newer movement waits, except while a
 /// pencil follows it.
 priv fn Front.listen(mut f: Front, wait_ms: u64) -> select.Verdict
-    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes,
+    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Panes,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, store.Disk, std.os.FdAtSys,
         typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { mac.Error, store.Error } {
@@ -339,7 +339,8 @@ priv fn has_control(flags: u64) -> bool {
 }
 
 fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
-    needs { store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe,
+        std.sys.Env,
         std.os.Libc } fails { store.Error } {
     let now = f.now_ms()
     match event {

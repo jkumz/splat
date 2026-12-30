@@ -24,6 +24,7 @@ pub struct Object {
     pub has_size: bool
     pub is_text: bool
     pub style: u8
+    pub font: u16
 }
 
 /// A handle of the selected annotation.
@@ -58,7 +59,7 @@ pub fn object_of(slot: u64, m: core.Mark, scale: f64) -> Object {
     Object {
         slot: slot, handles: handles, a: a, b: b, width: m.width, colour: m.colour,
         has_size: m.kind != core.Kind.Shape(raster.Kind.Invert),
-        is_text: m.kind is .Text, style: m.style,
+        is_text: m.kind is .Text, style: m.style, font: m.font,
     }
 }
 

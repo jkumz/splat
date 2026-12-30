@@ -37,7 +37,8 @@ fn Practice.new() -> Practice needs { std.sys.Env } {
 
 /// Does the next step, if it is time for one.
 fn Front.practise(mut f: Front, mut p: Practice)
-    needs { mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Inputs, mac.Stage, store.Disk,
+    needs { core.Original, mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Inputs, mac.Stage,
+        store.Disk,
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio,
         std.os.Libc }
     fails { mac.Error, store.Error } {
@@ -78,7 +79,8 @@ fn Front.practise(mut f: Front, mut p: Practice)
 }
 
 priv fn Front.practise_mouse(mut f: Front, x: i64, y: i64, to_x: i64, to_y: i64)
-    needs { store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe,
+        std.sys.Env,
         std.os.Libc } fails { store.Error } {
     assert x >= 0i64 && y >= 0i64
     assert to_x >= x && to_y >= y

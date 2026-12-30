@@ -1,0 +1,121 @@
+/// What the panel shows of the annotations and the fonts, and the pixels under the magnifier.
+namespace select
+
+/// Steps that come from the panel. Says if this was one.
+fn Selector.obey_panel(mut s: Selector, step: overlay.Step) -> bool
+    needs { store.Disk } fails { store.Error } {
+    assert s.session.look.size > 0u32
+    match step {
+        .Sample => { s.wants_sample = true }
+        .Scroll(down) => s.scroll(down)?,
+        .Choose(slot) => {
+            if s.editor.describe(slot)? is .Some(object) { s.session.chosen(object) }
+        }
+        .Restack(front) => {
+            let .Some(object) = s.session.look.object else { return true }
+            let .Some(other) = s.editor.neighbour(object.slot, front)? else { return true }
+            s.editor.swap(object.slot, other)?
+            s.session.look.object = s.editor.describe(other)?
+            assert s.session.look.object is .Some(_)
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Reads the cells of the magnifier. Outside of the monitor they are black.
+fn Selector.sample(mut s: Selector)
+    needs { store.Disk, core.Original } fails { store.Error } {
+    assert !s.editor.is_behind()
+    s.wants_sample = false
+    if !s.session.look.panel.grabs { return }
+    let side = overlay.LOUPE.to_i64()
+    let at = s.session.at
+    let left = at.x - side / 2i64
+    let top = at.y - side / 2i64
+    let part = raster.Rect { left: left, top: top, right: left + side, bottom: top + side }
+        .meet(s.session.look.area).meet(s.size)
+    assert !part.is_empty()
+    let row: [u8; 484] = [0u8; 484]
+    let cells: [u8; 484] = [0u8; 484]
+    let stride = (part.right - part.left).to_u64() * 4u64
+    let size = stride * (part.bottom - part.top).to_u64()
+    assert size <= 484u64
+    s.editor.read(part, mut row[0u64..size])?
+    for y in part.top..part.bottom {
+        let from = (y - part.top).to_u64() * stride
+        let to = ((y - top) * side + part.left - left).to_u64() * 4u64
+        for i in 0u64..stride { cells[to + i] = row[from + i] }
+    }
+    s.session.sampled(cells)
+}
+
+/// Rows for annotations that the panel has room for.
+priv fn Selector.rows(s: Selector) -> u64 {
+    let rows = overlay.plan(s.session.look, s.session.scale).layers
+    assert rows <= overlay.LAYERS_MAX
+    rows
+}
+
+priv fn Selector.scroll(mut s: Selector, down: bool) needs { store.Disk } fails { store.Error } {
+    let panel = s.session.look.panel
+    if panel.layer_count == 0u64 { return }
+    let top = panel.layers[0u64].slot
+    assert top != core.NONE
+    if down {
+        if panel.layer_count < 2u64 { return }
+        let last = panel.layers[panel.layer_count - 1u64].slot
+        if s.editor.neighbour(last, false)? is .None { return }
+        s.session.look.panel.layer_top = panel.layers[1u64].slot
+        return
+    }
+    // At the newest one the list follows new annotations again.
+    let next = s.editor.neighbour(top, true)?
+    let last = if next is .Some(slot) { s.editor.neighbour(slot, true)? is .None } else { true }
+    s.session.look.panel.layer_top = if last { core.NONE } else { next ?? core.NONE }
+}
+
+/// Brings the lists up to date, if they are shown.
+fn Selector.fill_panel(mut s: Selector)
+    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+        std.os.FdAtSys } fails { store.Error } {
+    let look = s.session.look
+    if !look.has_panel() { return }
+    if look.tool == .Some(overlay.Button.Text) && !look.no_text { s.fill_fonts() }
+    let rows = s.rows()
+    let slot = look.panel.layer_top
+    if slot != core.NONE && s.editor.layer(slot)? is .None {
+        slot = s.editor.neighbour(std.num.min(slot, s.editor.history.slots()), false)?
+            ?? core.NONE
+        s.session.look.panel.layer_top = slot
+    }
+    if slot == core.NONE { slot = s.editor.neighbour(core.NONE, false)? ?? core.NONE }
+    let count: u64 = 0u64
+    while count < rows && slot != core.NONE {
+        let .Some(layer) = s.editor.layer(slot)? else { break }
+        s.session.look.panel.layers[count] = layer
+        count += 1u64
+        slot = s.editor.neighbour(slot, false)? ?? core.NONE
+    }
+    s.session.look.panel.layer_count = count
+    assert count <= overlay.LAYERS_MAX
+}
+
+priv fn Selector.fill_fonts(mut s: Selector)
+    needs { typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc, std.os.FdAtSys } {
+    if !s.find_fonts() {
+        s.session.look.no_text = true
+        return
+    }
+    let count = s.writer.typesetter.families() + 1u64
+    let top = s.session.look.panel.font_top
+    s.session.look.panel.fonts = count
+    assert top < count
+    for i in 0u64..overlay.FONTS_SHOWN {
+        let name: [u8; 40] = [0u8; 40]
+        if top + i > 0u64 && top + i < count {
+            let _ = s.writer.typesetter.family(top + i - 1u64, mut name)
+        }
+        s.session.names[i] = name
+    }
+}

@@ -66,4 +66,18 @@ for have in [(4,), (8,), (4, 8), (4, 8, 12)]:
         got = layout(mac, "Office gjp\nfjord", style=want, **given)
         assert got == layout(mac, "Office gjp\nfjord", font=file, style=want & ~used), (have, want)
         assert got != layout(mac, "Office gjp\nfjord"), (have, want)
+# A font from the system's list, plain and bold, is laid out like that font as the main one.
+others = [font, *(p for p in sys.argv[5:6])]
+env = dict(os.environ, FAKE_FONT=font, FAKE_FAMILIES=",".join(others), FAKE_JOINED="1")
+listed = subprocess.run([mac, "families", ""], capture_output=True, text=True, env=env, check=True)
+assert listed.stdout.split("\n")[:-1] == [name[:40] for name in others], listed.stdout
+for number, other in enumerate(others):
+    for style in (0, 4, 48):
+        path = os.path.join(work, "record")
+        done = subprocess.run([mac, "set", "", "Office 12.5\nfjord", path, str(style), str(number + 1)],
+                              capture_output=True, text=True, env=env)
+        assert done.returncode == 0, done.stderr[-600:]
+        got = done.stdout, open(path, "rb").read()
+        assert got == layout(mac, "Office 12.5\nfjord", font=other, style=style), (other, style)
+print("ok fonts from the list")
 print("ok %d texts: same record and carets from both" % len(texts))

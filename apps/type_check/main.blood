@@ -1,8 +1,8 @@
 /// `type_check fonts [FAMILY]` prints the font list.
-/// `type_check set FAMILY TEXT RECORD [STYLE]` writes the stored form and prints the carets.
+/// `type_check set FAMILY TEXT RECORD [STYLE [FONT]]` writes the stored form and prints the carets.
 namespace type_check
 
-const HELP: str = "usage: type_check fonts FAMILY | type_check set FAMILY TEXT RECORD [STYLE]"
+const HELP: str = "usage: type_check fonts FAMILY | type_check set FAMILY TEXT RECORD [STYLE [FONT]]"
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow, typeset.Error } {
@@ -27,13 +27,23 @@ priv fn run() needs { typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.S
         }
         return
     }
-    if args.len() != 4u64 && args.len() != 5u64 { fail std.Malformed { at: 0u64 } }
+    if args[0u64] == "families" {
+        for i in 0u64..t.families() {
+            let name: [u8; 40] = [0u8; 40]
+            let size = t.family(i, mut name)
+            std.sys.Stdio.write_out("${std.bytes.to_str(name[0u64..size])?}\n")?
+        }
+        return
+    }
+    if args.len() != 4u64 && args.len() != 5u64 && args.len() != 6u64 { fail std.Malformed { at: 0u64 } }
     let text = std.bytes.of_str(args[2u64])
-    let style = if args.len() == 5u64 { std.text.parse_u64(args[4u64])?.to_u8() } else { 0u8 }
+    let style = if args.len() > 4u64 { std.text.parse_u64(args[4u64])?.to_u8() } else { 0u8 }
+    let font = if args.len() > 5u64 { std.text.parse_u64(args[5u64])?.to_u16() } else { 0u16 }
+    assert font.to_u64() <= t.families()
     // The second time shows what a key press costs.
-    t.set(text.view_of(), style)
+    t.set(text.view_of(), style, font)
     let again = std.perf.now_ns()
-    t.set(text.view_of(), style)
+    t.set(text.view_of(), style, font)
     std.sys.Stdio.eprintln("set_us=${(std.perf.now_ns() - again) / 1000u64}")
     let out = std.os.open_bytes(
         args[3u64], std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 384u32,

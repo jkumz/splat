@@ -1,0 +1,427 @@
+/// Paints the panel at the left edge, its tab, and the magnifier for picking a colour.
+namespace overlay
+
+const BACK: raster.Colour = raster.Colour { red: 44u8, green: 44u8, blue: 48u8, alpha: 255u8 }
+const RAISED: raster.Colour = raster.Colour { red: 74u8, green: 74u8, blue: 80u8, alpha: 255u8 }
+
+const TOOL_NAMES: [str; 11] = [
+    "Pencil", "Line", "Arrow", "Box outline", "Filled box", "Ellipse", "Marker", "Text",
+    "Counter", "Pixelate", "Invert",
+]
+
+/// One piece of the window that is being painted.
+@derive(Copy)
+struct Sheet { area: raster.Rect, stride: u64, scale: f64 }
+
+fn paint_panel(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut pixels: [u8]) {
+    let stride = (area.right - area.left).to_u64() * 4u64
+    assert pixels.len % stride == 0u64
+    let p = plan(look, s.scale)
+    let sheet = Sheet { area: area, stride: stride, scale: s.scale }
+    if look.has_tab() || look.has_panel() { paint_tab(look, p, sheet, mut t, mut pixels) }
+    if !look.has_panel() || p.all.meet(area).is_empty() { return }
+    fill(p.all, BACK, area, mut pixels, stride)
+    paint_size(look, p, sheet, mut t, mut pixels)
+    fill(p.colour, look.panel.of, area, mut pixels, stride)
+    write("Pick a colour (G)", p.grab, RAISED, sheet, mut t, mut pixels)
+    paint_disc(look, p, sheet, mut t, mut pixels)
+    paint_strip(look, p, sheet, mut pixels)
+    paint_hex(look, p, sheet, mut t, mut pixels)
+    paint_options(look, p, sheet, mut t, mut pixels)
+    paint_fonts(look, s, p, sheet, mut t, mut pixels)
+    paint_layers(look, p, sheet, mut t, mut pixels)
+}
+
+priv fn write(
+    text: str, box: raster.Rect, colour: raster.Colour, sheet: Sheet, mut t: raster.Tile,
+    mut pixels: [u8],
+) {
+    assert !box.is_empty()
+    assert sheet.stride > 0u64
+    paint_note(text, box, colour, sheet.scale, mut t, sheet.area, mut pixels, sheet.stride)
+}
+
+/// Text at the left end of a row, cut where the row ends.
+priv fn write_left(
+    text: [u8], box: raster.Rect, from: i64, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8],
+) {
+    assert from >= 0i64
+    if box.meet(sheet.area).is_empty() || text.len == 0u64 { return }
+    let size = LETTER_SIZE.to_f64() * sheet.scale
+    let left = box.left + scaled(from, sheet.scale)
+    let room = (box.right - left).to_f64()
+    let count = text.len
+    while count > 1u64 && outline.text_width(text[0u64..count], size) > room { count -= 1u64 }
+    let base = (box.top + box.bottom).to_f64() / 2.0 + size * 0.357
+    t.begin(sheet.area)
+    outline.add_text(
+        mut t, text[0u64..count], raster.Point { x: left.to_f64(), y: base }, size,
+    )
+    t.paint(WHITE, raster.Blend.Over, mut pixels, sheet.stride)
+    assert count > 0u64
+}
+
+priv fn paint_tab(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    assert !p.tab.is_empty()
+    assert !look.panel.grabs
+    if p.tab.meet(sheet.area).is_empty() { return }
+    fill(p.tab, ACCENT, sheet.area, mut pixels, sheet.stride)
+    let r = p.tab
+    let middle = (r.top + r.bottom).to_f64() / 2.0
+    let half = 5.0 * sheet.scale
+    let left = r.left.to_f64() + 5.0 * sheet.scale
+    let right = r.right.to_f64() - 5.0 * sheet.scale
+    let (tip, back) = if look.panel.open { (left, right) } else { (right, left) }
+    let a = raster.Point { x: tip, y: middle }
+    let b = raster.Point { x: back, y: middle - half }
+    let c = raster.Point { x: back, y: middle + half }
+    t.begin(sheet.area)
+    t.line(a, b)
+    t.line(b, c)
+    t.line(c, a)
+    t.paint(WHITE, raster.Blend.Over, mut pixels, sheet.stride)
+}
+
+/// The size that the panel sets: that of the selected annotation, or else of the tool.
+priv fn shown_size(look: Look) -> u32 {
+    let size = if look.object is .Some(o) && o.has_size { o.width } else { look.size }
+    assert size > 0u32
+    std.num.min(size, SIZE_MAX)
+}
+
+priv fn paint_size(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    let size = shown_size(look)
+    let text: [u8; 8] = [83u8, 105u8, 122u8, 101u8, 32u8, 0u8, 0u8, 0u8]
+    let end = put_number(mut text, 5u64, size.to_i64())
+    assert end <= 7u64
+    write_left(text[0u64..end], p.label, 0i64, sheet, mut t, mut pixels)
+    let r = p.slider
+    let middle = (r.top + r.bottom) / 2i64
+    let half = scaled(2i64, sheet.scale)
+    let track = raster.Rect {
+        left: r.left, top: middle - half, right: r.right, bottom: middle + half,
+    }
+    fill(track, RAISED, sheet.area, mut pixels, sheet.stride)
+    let part = (size - 1u32).to_f64() / (SIZE_MAX - 1u32).to_f64()
+    let at = raster.Point {
+        x: r.left.to_f64() + 0.5 + part * (r.right - r.left - 1i64).to_f64(), y: middle.to_f64(),
+    }
+    let far = scaled(8i64, sheet.scale)
+    let near = Place { x: at.x.to_i64(), y: middle }
+    if around(near, far).meet(sheet.area).is_empty() { return }
+    disc(mut t, at, 7.0 * sheet.scale, WHITE, sheet.area, mut pixels, sheet.stride)
+}
+
+/// Every hue and saturation, in full brightness. The rim is mixed with what is there.
+fn paint_hues(
+    middle: raster.Point, radius: f64, area: raster.Rect, mut pixels: [u8], stride: u64,
+) {
+    assert radius > 0.0
+    assert stride > 0u64
+    let far = radius.to_i64() + 2i64
+    let around_it = around(Place { x: middle.x.to_i64(), y: middle.y.to_i64() }, far).meet(area)
+    if around_it.is_empty() { return }
+    for y in around_it.top..around_it.bottom {
+        let dy = y.to_f64() + 0.5 - middle.y
+        for x in around_it.left..around_it.right {
+            let dx = x.to_f64() + 0.5 - middle.x
+            let cover = radius + 0.5 - (dx * dx + dy * dy).sqrt()
+            if cover <= 0.0 { continue }
+            let c = tone_at(dx, dy, radius, 255u32).colour()
+            let at = (y - area.top).to_u64() * stride + (x - area.left).to_u64() * 4u64
+            let part = (std.num.min(cover, 1.0) * 256.0).to_u32()
+            let new = [c.red, c.green, c.blue]
+            for i in 0u64..3u64 {
+                let old = pixels[at + i].to_u32() * (256u32 - part)
+                pixels[at + i] = ((new[i].to_u32() * part + old) / 256u32).to_u8()
+            }
+        }
+    }
+}
+
+priv fn middle_of(r: raster.Rect) -> raster.Point {
+    assert !r.is_empty()
+    raster.Point {
+        x: (r.left + r.right).to_f64() / 2.0, y: (r.top + r.bottom).to_f64() / 2.0,
+    }
+}
+
+priv fn paint_disc(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    if grown(p.disc, scaled(8i64, sheet.scale)).meet(sheet.area).is_empty() { return }
+    let middle = middle_of(p.disc)
+    let radius = (p.disc.right - p.disc.left).to_f64() / 2.0
+    assert radius > 0.0
+    paint_hues(middle, radius, sheet.area, mut pixels, sheet.stride)
+    let (x, y) = place_of(look.panel.tone, radius)
+    let at = raster.Point { x: middle.x + x, y: middle.y + y }
+    let size = 6.0 * sheet.scale
+    disc(mut t, at, size, WHITE, sheet.area, mut pixels, sheet.stride)
+    disc(mut t, at, size - sheet.scale, BACK, sheet.area, mut pixels, sheet.stride)
+    let full = look.panel.tone
+    full.value = 255u32
+    disc(mut t, at, size - 2.0 * sheet.scale, full.colour(), sheet.area, mut pixels, sheet.stride)
+}
+
+priv fn paint_strip(look: Look, p: Plan, sheet: Sheet, mut pixels: [u8]) {
+    let r = p.strip
+    let part = r.meet(sheet.area)
+    if part.is_empty() { return }
+    let room = r.bottom - r.top - 1i64
+    assert room > 0i64
+    let tone = look.panel.tone
+    for y in part.top..part.bottom {
+        tone.value = ((r.bottom - 1i64 - y) * 255i64 / room).to_u32()
+        let row = raster.Rect { left: r.left, top: y, right: r.right, bottom: y + 1i64 }
+        fill(row, tone.colour(), sheet.area, mut pixels, sheet.stride)
+    }
+    let at = r.bottom - 1i64 - look.panel.tone.value.to_i64() * room / 255i64
+    let half = scaled(2i64, sheet.scale)
+    let line = raster.Rect { left: r.left, top: at, right: r.right, bottom: at + 1i64 }
+    fill(grown(line, half).meet(r), BACK, sheet.area, mut pixels, sheet.stride)
+    fill(grown(line, half / 2i64).meet(r), WHITE, sheet.area, mut pixels, sheet.stride)
+}
+
+priv fn paint_hex(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    if p.hex.meet(sheet.area).is_empty() { return }
+    let panel = look.panel
+    fill(p.hex, RAISED, sheet.area, mut pixels, sheet.stride)
+    if panel.writes { paint_edge(p.hex, WHITE, sheet.area, mut pixels, sheet.stride) }
+    let c = panel.of
+    let digits: [u8; 6] = [
+        c.red / 16u8, c.red % 16u8, c.green / 16u8, c.green % 16u8, c.blue / 16u8, c.blue % 16u8,
+    ]
+    let count = HEX_MAX
+    if panel.writes && panel.hex_size < HEX_MAX {
+        digits = panel.hex
+        count = panel.hex_size
+    }
+    let text: [u8; 8] = [0u8; 8]
+    text[0u64] = 35u8
+    for i in 0u64..count {
+        let d = digits[i]
+        assert d < 16u8
+        text[i + 1u64] = if d < 10u8 { 48u8 + d } else { 87u8 + d }
+    }
+    // An underscore stands where the next digit goes.
+    if panel.writes { text[count + 1u64] = 95u8 }
+    let size = if panel.writes { count + 2u64 } else { count + 1u64 }
+    write_left(text[0u64..size], p.hex, 8i64, sheet, mut t, mut pixels)
+}
+
+priv fn paint_options(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    assert p.options <= 7u64
+    if p.options == 2u64 {
+        let first = if look.curved { RAISED } else { ACCENT }
+        let second = if look.curved { ACCENT } else { RAISED }
+        write("Straight", p.option, first, sheet, mut t, mut pixels)
+        write("Bent", along(p.option, 1u64, p.option_step), second, sheet, mut t, mut pixels)
+        return
+    }
+    if p.options == 0u64 { return }
+    let names = ["B", "I", "U", "S"]
+    let bits = [core.STYLE_BOLD, core.STYLE_ITALIC, core.STYLE_UNDER, core.STYLE_STRIKE]
+    for i in 0u64..4u64 {
+        let on = look.style & bits[i] != 0u8
+        let box = along(p.option, i, p.option_step)
+        write(names[i], box, if on { ACCENT } else { RAISED }, sheet, mut t, mut pixels)
+    }
+    for i in 0u64..3u64 {
+        let on = (look.style & core.STYLE_SIDES).to_u64() == i
+        let box = along(p.option, i + 4u64, p.option_step)
+        write(" ", box, if on { ACCENT } else { RAISED }, sheet, mut t, mut pixels)
+        paint_lines(box, i, sheet, mut pixels)
+    }
+}
+
+/// Four short lines that begin, stand or end like the lines of a text.
+priv fn paint_lines(box: raster.Rect, side: u64, sheet: Sheet, mut pixels: [u8]) {
+    assert side <= 2u64
+    let unit = scaled(1i64, sheet.scale)
+    assert unit > 0i64
+    for i in 0u64..4u64 {
+        let length = if i % 2u64 == 0u64 { 14i64 } else { 8i64 }
+        let room = scaled(14i64, sheet.scale) - scaled(length, sheet.scale)
+        let left = box.left + scaled(6i64, sheet.scale) + room * side.to_i64() / 2i64
+        let top = box.top + scaled(6i64 + 4i64 * i.to_i64(), sheet.scale)
+        let line = raster.Rect {
+            left: left, top: top, right: left + scaled(length, sheet.scale), bottom: top + unit,
+        }
+        fill(line, WHITE, sheet.area, mut pixels, sheet.stride)
+    }
+}
+
+priv fn paint_fonts(
+    look: Look, s: Session, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8],
+) {
+    assert p.fonts <= FONTS_SHOWN
+    for i in 0u64..p.fonts {
+        let index = look.panel.font_top + i
+        if index >= look.panel.fonts { break }
+        let box = under(p.font, i)
+        let colour = if index == look.font.to_u64() { ACCENT } else { RAISED }
+        fill(box, colour, sheet.area, mut pixels, sheet.stride)
+        if index == 0u64 {
+            write_left("Usual font", box, 6i64, sheet, mut t, mut pixels)
+            continue
+        }
+        let name = s.names[i]
+        let size: u64 = 0u64
+        while size < NAME_MAX && name[size] != 0u8 { size += 1u64 }
+        write_left(name[0u64..size], box, 6i64, sheet, mut t, mut pixels)
+    }
+}
+
+priv fn paint_layers(look: Look, p: Plan, sheet: Sheet, mut t: raster.Tile, mut pixels: [u8]) {
+    assert look.panel.layer_count <= LAYERS_MAX
+    assert TOOL_NAMES.len() + 1u64 == TOOLS
+    if p.action.top >= p.all.bottom { return }
+    let names = ["Up", "Down", "Delete"]
+    for i in 0u64..3u64 {
+        let box = along(p.action, i, p.action_step)
+        write(names[i], box, RAISED, sheet, mut t, mut pixels)
+    }
+    for i in 0u64..std.num.min(look.panel.layer_count, p.layers) {
+        let box = under(p.layer, i)
+        if box.meet(sheet.area).is_empty() { continue }
+        let layer = look.panel.layers[i]
+        let chosen = look.object is .Some(o) && o.slot == layer.slot
+        if chosen { fill(box, ACCENT, sheet.area, mut pixels, sheet.stride) }
+        let side = 14.0 * sheet.scale
+        t.begin(sheet.area)
+        outline.add(
+            mut t, outline.ICONS + layer.icon,
+            raster.Point {
+                x: box.left.to_f64() + 4.0 * sheet.scale, y: box.top.to_f64() + 3.0 * sheet.scale,
+            },
+            side / outline.UNITS_ICON,
+        )
+        t.paint(WHITE, raster.Blend.Over, mut pixels, sheet.stride)
+        let (bytes, count) = letters(TOOL_NAMES[layer.icon])
+        write_left(bytes[0u64..count], box, 26i64, sheet, mut t, mut pixels)
+        let edge = scaled(4i64, sheet.scale)
+        let chip = raster.Rect {
+            left: box.right - scaled(24i64, sheet.scale), top: box.top + edge,
+            right: box.right - edge, bottom: box.bottom - edge,
+        }
+        fill(chip, solid(layer.colour), sheet.area, mut pixels, sheet.stride)
+    }
+}
+
+priv fn solid(c: raster.Colour) -> raster.Colour {
+    let s = with_alpha(c, 255u8)
+    assert s.alpha == 255u8
+    s
+}
+
+/// The magnifier with its frame, beside the pointer, on the side where there is room.
+fn loupe_box(look: Look, scale: f64) -> raster.Rect {
+    assert look.panel.grabs
+    assert look.panel.loupe != Loupe.Off
+    let cell = scaled(if look.panel.loupe == Loupe.Large { 15i64 } else { 7i64 }, scale)
+    let side = cell * LOUPE.to_i64() + 2i64 * scaled(3i64, scale)
+    let gap = scaled(16i64, scale)
+    let at = look.loupe_at
+    let left = if at.x + gap + side <= look.area.right { at.x + gap } else { at.x - gap - side }
+    let top = if at.y + gap + side <= look.area.bottom { at.y + gap } else { at.y - gap - side }
+    raster.Rect { left: left, top: top, right: left + side, bottom: top + side }
+}
+
+fn paint_loupe(look: Look, s: Session, area: raster.Rect, mut pixels: [u8]) {
+    if !look.panel.grabs || look.panel.loupe == Loupe.Off { return }
+    let box = loupe_box(look, s.scale)
+    if box.meet(area).is_empty() { return }
+    let stride = (area.right - area.left).to_u64() * 4u64
+    fill(box, WHITE, area, mut pixels, stride)
+    let frame = scaled(3i64, s.scale)
+    fill(grown_in(box, scaled(1i64, s.scale)), solid(look.colour), area, mut pixels, stride)
+    let cell = (box.right - box.left - 2i64 * frame) / LOUPE.to_i64()
+    assert cell > 0i64
+    for i in 0u64..LOUPE * LOUPE {
+        let r = loupe_cell(box, frame, cell, i)
+        let c = raster.Colour {
+            red: s.cells[i * 4u64], green: s.cells[i * 4u64 + 1u64],
+            blue: s.cells[i * 4u64 + 2u64], alpha: 255u8,
+        }
+        fill(r, c, area, mut pixels, stride)
+    }
+    let middle = loupe_cell(box, frame, cell, LOUPE * LOUPE / 2u64)
+    paint_edge(middle, look.colour.contrast(), area, mut pixels, stride)
+}
+
+priv fn grown_in(r: raster.Rect, by: i64) -> raster.Rect {
+    assert by >= 0i64
+    assert r.right - r.left > 2i64 * by
+    raster.Rect { left: r.left + by, top: r.top + by, right: r.right - by, bottom: r.bottom - by }
+}
+
+priv fn loupe_cell(box: raster.Rect, frame: i64, cell: i64, index: u64) -> raster.Rect {
+    assert index < LOUPE * LOUPE
+    let left = box.left + frame + (index % LOUPE).to_i64() * cell
+    let top = box.top + frame + (index / LOUPE).to_i64() * cell
+    assert left < box.right
+    raster.Rect { left: left, top: top, right: left + cell, bottom: top + cell }
+}
+
+/// Marks what differs in the panel, its tab and the magnifier.
+fn mark_panel(old: Look, new: Look, scale: f64, mut d: core.Damage) {
+    if old.panel.grabs && old.panel.loupe != Loupe.Off { let _ = d.add(loupe_box(old, scale)) }
+    if new.panel.grabs && new.panel.loupe != Loupe.Off { let _ = d.add(loupe_box(new, scale)) }
+    let was = plan(old, scale)
+    let now = plan(new, scale)
+    if old.has_tab() || old.has_panel() { mark_tab(old, new, was, mut d) }
+    if new.has_tab() || new.has_panel() { mark_tab(new, old, now, mut d) }
+    if !old.has_panel() && !new.has_panel() { return }
+    let same = old.has_panel() == new.has_panel() && old.tool == new.tool
+        && old.panel.fonts == new.panel.fonts
+    if !same {
+        let _ = d.add(now.all)
+        return
+    }
+    if shown_size(old) != shown_size(new) {
+        let _ = d.add(now.label)
+        let _ = d.add(grown(now.slider, scaled(8i64, scale)))
+    }
+    let a = old.panel
+    let b = new.panel
+    if a.tone != b.tone || a.of != b.of {
+        let _ = d.add(now.colour)
+        let _ = d.add(grown(now.disc, scaled(8i64, scale)))
+        let _ = d.add(now.strip)
+    }
+    if a.of != b.of || a.writes != b.writes || a.hex_size != b.hex_size || a.hex != b.hex {
+        let _ = d.add(now.hex)
+    }
+    mark_lists(old, new, now, mut d)
+}
+
+priv fn mark_tab(look: Look, other: Look, p: Plan, mut d: core.Damage) {
+    assert !p.tab.is_empty()
+    let same = look.panel.open == other.panel.open
+    if same && other.has_tab() == look.has_tab() && other.has_panel() == look.has_panel() {
+        return
+    }
+    let _ = d.add(p.tab)
+}
+
+/// The panel from there down.
+priv fn Plan.from_top(p: Plan, top: i64) -> raster.Rect {
+    assert !p.all.is_empty()
+    assert top >= p.all.top
+    raster.Rect {
+        left: p.all.left, top: std.num.min(top, p.all.bottom), right: p.all.right,
+        bottom: p.all.bottom,
+    }
+}
+
+priv fn mark_lists(old: Look, new: Look, p: Plan, mut d: core.Damage) {
+    assert old.tool == new.tool
+    let looks = old.style != new.style || old.curved != new.curved || old.font != new.font
+    if looks || old.panel.font_top != new.panel.font_top {
+        let _ = d.add(p.from_top(p.option.top))
+        return
+    }
+    let same = old.object == new.object && old.panel.layer_count == new.panel.layer_count
+        && old.panel.layers == new.panel.layers
+    if !same && p.layer.top < p.all.bottom { let _ = d.add(p.from_top(p.layer.top)) }
+    assert p.option.top < p.layer.top
+}

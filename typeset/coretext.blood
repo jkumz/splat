@@ -15,7 +15,9 @@ const UTF8: u32 = 0x0800_0100u32
 /// "Override" makes CoreText keep the direction that we found.
 const FORCE_LEFT_TO_RIGHT: i32 = 2i32
 const FORCE_RIGHT_TO_LEFT: i32 = 3i32
-const CT_SYMBOLS: u64 = 43u64
+const CT_SYMBOLS: u64 = 45u64
+/// More than any system has. The number must fit into a stored text.
+const FAMILIES_MAX: u64 = 10_000u64
 const CT_GLYPHS_MAX: u64 = 4u64 * core.TEXT_MAX
 /// A line has few runs, because it has one font and one direction.
 const CT_RUNS_MAX: u64 = core.TEXT_MAX
@@ -30,7 +32,7 @@ const FILLING_TRIES: u64 = 8u64
 
 pub struct Apple {
     /// Addresses of functions and constants, 0 before `open`.
-    priv at: [u64; 43]
+    priv at: [u64; 45]
     priv units: Vec<u16>
     /// The byte where each unit's character starts, and one more for the end.
     priv bytes: Vec<u16>
@@ -39,6 +41,8 @@ pub struct Apple {
     priv pairs: Vec<f64>
     priv places: Vec<i64>
     pub found: Vec<Glyph>
+    /// The system's list of families, 0 before it is asked for. It is kept until the end.
+    priv families: u64
 }
 
 /// Takes all memory, on macOS. Elsewhere nothing is ever used.
@@ -48,10 +52,10 @@ pub fn Apple.new() -> Apple {
     let most = if std.os.target() is .MacOs { CT_GLYPHS_MAX } else { 0u64 }
     let units = most / 4u64
     Apple {
-        at: [0u64; 43], units: std.Vec.with_capacity<u16>(units + 1u64),
+        at: [0u64; 45], units: std.Vec.with_capacity<u16>(units + 1u64),
         bytes: std.Vec.with_capacity<u16>(units + 1u64), ids: std.Vec.filled<u16>(most, 0u16),
         pairs: std.Vec.filled<f64>(2u64 * most, 0.0), places: std.Vec.filled<i64>(most, 0i64),
-        found: std.Vec.with_capacity<Glyph>(most),
+        found: std.Vec.with_capacity<Glyph>(most), families: 0u64,
     }
 }
 
@@ -60,7 +64,7 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
     assert a.at[0u64] == 0u64
     let lib = Dl.open(CORETEXT, RTLD_NOW)
     if lib == 0u64 { fail Error.NoLibrary }
-    let found: [u64; 43] = [
+    let found: [u64; 45] = [
         Dl.sym(lib, c"CFStringCreateWithCharacters"), Dl.sym(lib, c"CFStringCreateWithCString"),
         Dl.sym(lib, c"CFNumberCreate"), Dl.sym(lib, c"CFArrayCreate"),
         Dl.sym(lib, c"CFDictionaryCreate"), Dl.sym(lib, c"CFAttributedStringCreate"),
@@ -83,13 +87,15 @@ pub fn Apple.open(mut a: Apple) needs { Dl } fails { Error } {
         Dl.sym(lib, c"CGBitmapContextCreate"), Dl.sym(lib, c"CGColorSpaceCreateWithName"),
         Dl.sym(lib, c"kCGColorSpaceSRGB"), Dl.sym(lib, c"CTFontCreateCopyWithSymbolicTraits"),
         Dl.sym(lib, c"CTFontGetUnderlinePosition"), Dl.sym(lib, c"CTFontGetUnderlineThickness"),
+        Dl.sym(lib, c"CTFontManagerCopyAvailableFontFamilyNames"),
+        Dl.sym(lib, c"CFStringGetCString"),
     ]
     for i in 0u64..CT_SYMBOLS { if found[i] == 0u64 { fail Error.NoLibrary } }
     a.at = found
 }
 
 pub fn Apple.is_open(a: Apple) -> bool {
-    assert CT_SYMBOLS == 43u64
+    assert CT_SYMBOLS == 45u64
     a.at[0u64] != 0u64
 }
 
@@ -105,6 +111,40 @@ pub fn Apple.first_font(a: Apple, family: str) -> Font needs { Hb } fails { Erro
         font = Hb.ct_font(a.at[12u64], name, CT_SIZE, 0u64)
         Hb.ct_drop(a.at[6u64], name)
     }
+    if font == 0u64 { fail Error.NoFont }
+    a.measured(font)
+}
+
+/// How many families the system has. They come sorted for people to read.
+pub fn Apple.listed(mut a: Apple) -> u64 needs { Hb } {
+    assert a.is_open()
+    if a.families == 0u64 { a.families = Hb.ct_new(a.at[43u64]) }
+    if a.families == 0u64 { return 0u64 }
+    let count = Hb.ct_count(a.at[8u64], a.families)
+    assert count >= 0i64
+    std.num.min(count.to_u64(), FAMILIES_MAX)
+}
+
+/// Writes the name of a family, cut to the room there is, and gives its size.
+pub fn Apple.listed_name(a: Apple, index: u64, mut to: [u8]) -> u64 needs { Hb } {
+    assert a.families != 0u64
+    assert index < FAMILIES_MAX
+    let name = Hb.ct_at(a.at[9u64], a.families, index.to_i64())
+    let whole: [u8; 256] = [0u8; 256]
+    if Hb.ct_text(a.at[44u64], name, mut whole, 256i64, UTF8) == 0u8 { return 0u64 }
+    let size: u64 = 0u64
+    while size < to.len && size < 255u64 && whole[size] != 0u8 {
+        to[size] = whole[size]
+        size += 1u64
+    }
+    size
+}
+
+pub fn Apple.open_listed(a: Apple, index: u64) -> Font needs { Hb } fails { Error } {
+    assert a.families != 0u64
+    assert index < FAMILIES_MAX
+    let name = Hb.ct_at(a.at[9u64], a.families, index.to_i64())
+    let font = Hb.ct_font(a.at[12u64], name, CT_SIZE, 0u64)
     if font == 0u64 { fail Error.NoFont }
     a.measured(font)
 }

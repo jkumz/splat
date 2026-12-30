@@ -142,7 +142,7 @@ fn Cover.finish(mut s: Cover)
 /// Handles what the user did. Movement is skipped when newer movement is waiting, except while
 /// a pencil follows it.
 priv fn Cover.listen(mut s: Cover, wait_ms: u64) -> select.Verdict
-    needs { host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { way.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<way.Event> = .None
@@ -167,7 +167,7 @@ priv fn Cover.listen(mut s: Cover, wait_ms: u64) -> select.Verdict
 }
 
 priv fn Cover.handle(mut s: Cover, event: way.Event) -> select.Verdict
-    needs { host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, host.Sys, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { way.Error, store.Error } {
     let held: u32 = 0u32
     let input: Option<overlay.Input> = .None

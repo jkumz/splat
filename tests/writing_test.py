@@ -322,11 +322,11 @@ def check_nothing():
     print("ok empty texts and undo")
 
 def pick_green():
-    """Colour 3 of 9 on the wheel, against the clock from the top."""
+    """Colour 4 of 10 on the wheel, against the clock from the top."""
     x.move(640, 400)
     x.click(3)
     x.sync()
-    turn = 3 * 2 * math.pi / 9
+    turn = 4 * 2 * math.pi / 10
     click((640 - round(60 * math.sin(turn)), 400 - round(60 * math.cos(turn))))
 
 def check_colour():

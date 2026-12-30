@@ -46,6 +46,8 @@ pub struct Selector {
     priv writer: Writer
     /// The user wants the clipboard's text at the caret.
     priv wants_paste: bool
+    /// The magnifier waits for the picture to be finished.
+    wants_sample: bool
     priv tile: raster.Tile
     /// The look that the windows show, once `damage` is painted.
     priv shown: overlay.Look
@@ -88,7 +90,8 @@ pub fn Selector.new(move start: Start, size: raster.Rect) -> Selector {
         session: session,
         editor: overlay.Editor.new(store.Pool.new(FRAMES), width, height, scale),
         monitors: start.monitors.clone(), scales: [scale; 16], size: size, damage: move damage,
-        writer: Writer.new(start.font.clone()), wants_paste: false, tile: raster.Tile.new(),
+        writer: Writer.new(start.font.clone()), wants_paste: false, wants_sample: false,
+        tile: raster.Tile.new(),
         shown: look, next: (0u64, 0i64, 0i64), active_ms: 0u64,
     }
 }
@@ -141,6 +144,7 @@ pub fn Selector.work(mut s: Selector, now_ms: u64) -> bool
     let done = s.editor.work(mut s.damage)?
     // While a long repaint runs, keys gather and are shown together after it.
     if done && s.show_text()? { done = s.editor.work(mut s.damage)? }
+    if done && s.wants_sample { s.sample()? }
     // Work may have caught up with a drag.
     s.look_again()?
     overlay.changed(s.shown, s.session.look, s.session, mut s.damage)
@@ -191,12 +195,17 @@ pub fn Selector.font_allocs(s: Selector) -> u64 { s.writer.taken }
 /// The user moved, pressed or let go of something, or typed.
 pub fn Selector.input(mut s: Selector, what: overlay.Input, control: bool, now_ms: u64)
     -> Verdict
-    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
-        std.os.FdAtSys } fails { store.Error } {
+    needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { store.Error } {
     assert now_ms >= s.active_ms
     s.active_ms = now_ms
     // Whether a press is inside the text depends on all the keys before it.
     if what is .Press { .. } { let _ = s.show_text()? }
+    // The picked colour is the one under the last place of the pointer.
+    if s.wants_sample && !(what is .Motion { .. }) {
+        while !s.editor.work(mut s.damage)? {}
+        s.sample()?
+    }
     match what {
         .Press { at, .. } | .Motion { at, .. } => {
             if !s.session.locked { s.enter(at) }
@@ -205,13 +214,15 @@ pub fn Selector.input(mut s: Selector, what: overlay.Input, control: bool, now_m
     }
     assert s.session.now_ms <= s.active_ms
     let step = s.session.on(what)
-    s.obey(step, control)?
+    let verdict = s.obey(step, control)?
+    s.fill_panel()?
+    verdict
 }
 
 /// Carries out what the session asks for.
 priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Verdict
-    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
-        std.os.FdAtSys } fails { store.Error } {
+    needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+        std.os.Libc, std.os.FdAtSys } fails { store.Error } {
     assert s.session.look.size > 0u32
     assert s.session.look.size <= overlay.SIZE_MAX
     let step = asked
@@ -222,7 +233,7 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
         let found = s.editor.pick(s.session.press, s.session.scale)?
         step = s.session.picked(found)
     }
-    if s.obey_writing(step)? { return Verdict.Open }
+    if s.obey_writing(step)? || s.obey_panel(step)? { return Verdict.Open }
     if s.session.look.object is .Some(object) {
         if s.obey_object(step, object)? { return Verdict.Open }
     }
@@ -237,7 +248,8 @@ priv fn Selector.obey(mut s: Selector, asked: overlay.Step, control: bool) -> Ve
         .Begin => {
             let .Some(tool) = s.session.look.tool else { assert false }
             let size = s.session.look.size
-            s.editor.begin(tool, size, s.session.look.colour, s.session.press)?
+            let look = s.session.look
+            s.editor.begin(tool, look.curved, size, look.colour, s.session.press)?
         }
         .Extend => s.editor.extend(s.session.at, control, mut s.damage)?,
         .Finish => s.editor.finish()?,
@@ -280,7 +292,9 @@ priv fn Selector.look_again(mut s: Selector) needs { store.Disk } fails { store.
 /// The pointer's shape at its place.
 pub fn Selector.cursor(s: Selector) -> Cursor {
     assert !s.session.look.area.is_empty()
-    if s.session.look.hover is .Some(_) || s.session.look.wheel { return Cursor.Arrow }
+    let look = s.session.look
+    if look.panel.grabs { return Cursor.Cross }
+    if look.hover is .Some(_) || look.wheel || s.session.over_panel() { return Cursor.Arrow }
     match s.session.grip() {
         .Inside => Cursor.Move,
         .Left | .Right => Cursor.Across,

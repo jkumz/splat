@@ -73,6 +73,8 @@ pub extern service Hb {
     ) -> u64
     /// Functions that take one object, or two.
     @indirect fn ct_one(f: u64, a: u64) -> u64
+    @indirect fn ct_new(f: u64) -> u64
+    @indirect fn ct_text(f: u64, text: u64, @ptr mut to: [u8], size: i64, encoding: u32) -> u8
     @indirect fn ct_two(f: u64, a: u64, b: u64) -> u64
     @indirect fn ct_three(f: u64, a: u64, b: u64, c: u64) -> u64
     @indirect fn ct_drop(f: u64, a: u64)
@@ -331,6 +333,25 @@ pub fn Library.open_again(l: Library, family: str) -> Font needs { Hb } fails { 
     assert std.os.target() is .MacOs
     assert l.is_open()
     l.apple.first_font(family)?
+}
+
+/// macOS only: how many families the system lists.
+pub fn Library.listed(mut l: Library) -> u64 needs { Hb } {
+    assert std.os.target() is .MacOs
+    assert l.is_open()
+    l.apple.listed()
+}
+
+pub fn Library.listed_name(l: Library, index: u64, mut to: [u8]) -> u64 needs { Hb } {
+    assert std.os.target() is .MacOs
+    assert to.len > 0u64
+    l.apple.listed_name(index, mut to)
+}
+
+pub fn Library.open_listed(l: Library, index: u64) -> Font needs { Hb } fails { Error } {
+    assert std.os.target() is .MacOs
+    assert l.is_open()
+    l.apple.open_listed(index)?
 }
 
 /// macOS only: the bold, the slanted or the bold and slanted face of a font.

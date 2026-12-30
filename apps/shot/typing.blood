@@ -27,7 +27,12 @@ pub fn Typist.press(mut s: Typist, mut inner: select.Selector, code: u8, state: 
         }
         let types = match key { .Letter(_) | .Other => true, _ => false }
         if !types { s.composer.clear() }
-    } else { s.composer.clear() }
+    } else {
+        s.composer.clear()
+        // The panel takes the space bar and digits.
+        let symbol = s.board.symbol(code, state)
+        if symbol >= 32u32 && symbol < 127u32 { letter.point = symbol }
+    }
     inner.combine(letter.mark)
     assert letter.mark == 0u32 || letter.point != 0u32
     assert letter.point <= 0x10_FFFFu32

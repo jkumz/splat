@@ -19,11 +19,11 @@ const TIPS: [str; 20] = [
     "Open with (Ctrl+O)", "Accept (Enter)",
 ]
 
-const HELP_LINES: u64 = 6u64
-const HELP: [str; 6] = [
+const HELP_LINES: u64 = 7u64
+const HELP: [str; 7] = [
     "Drag to select an area", "Ctrl+A selects the whole screen",
     "Enter or Ctrl+S finishes", "Mouse wheel changes the tool size",
-    "Right click picks a colour", "Esc goes back or closes",
+    "Right click picks a colour", "Space opens the panel", "Esc goes back or closes",
 ]
 
 /// Paints `area` of the window into `pixels`: the finished picture is there already.
@@ -43,9 +43,11 @@ pub fn paint(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mut 
     if look.object is .Some(o) { paint_object(o, s.scale, mut t, area, mut pixels, stride) }
     if look.writing is .Some(w) { paint_writing(w, look, s.scale, area, mut pixels, stride) }
     if look.bar_shown { paint_bar(look, s, mut t, area, mut pixels, stride) }
+    paint_panel(look, s, mut t, area, mut pixels)
     if look.help { paint_help(look, s.scale, mut t, area, mut pixels, stride) }
     if look.bubble > 0u32 { paint_bubble(look, s.scale, mut t, area, mut pixels, stride) }
     if look.wheel { paint_wheel(look, s.scale, mut t, area, mut pixels, stride) }
+    paint_loupe(look, s, area, mut pixels)
 }
 
 /// Only the darkened picture around the selection, without any control. For systems that do this
@@ -102,13 +104,13 @@ priv fn point(p: Place) -> raster.Point {
     raster.Point { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5 }
 }
 
-priv fn grown(r: raster.Rect, by: i64) -> raster.Rect {
+fn grown(r: raster.Rect, by: i64) -> raster.Rect {
     assert by >= 0i64
     assert r.left <= r.right
     raster.Rect { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
 }
 
-priv fn around(p: Place, reach: i64) -> raster.Rect {
+fn around(p: Place, reach: i64) -> raster.Rect {
     assert reach >= 0i64
     let r = raster.Rect {
         left: p.x - reach, top: p.y - reach, right: p.x + reach + 1i64, bottom: p.y + reach + 1i64,
@@ -117,7 +119,7 @@ priv fn around(p: Place, reach: i64) -> raster.Rect {
     r
 }
 
-priv fn disc(
+fn disc(
     mut t: raster.Tile, p: raster.Point, radius: f64, colour: raster.Colour, area: raster.Rect,
     mut pixels: [u8], stride: u64,
 ) {
@@ -190,7 +192,7 @@ priv fn paint_object(
 }
 
 /// A line one pixel wide along the inside of a box.
-priv fn paint_edge(
+fn paint_edge(
     r: raster.Rect, colour: raster.Colour, area: raster.Rect, mut pixels: [u8], stride: u64,
 ) {
     assert !r.is_empty()
@@ -229,7 +231,7 @@ priv fn mark_writing(w: Option<Writing>, scale: f64, mut d: core.Damage) {
 }
 
 /// Fills whole pixels with an opaque colour.
-priv fn fill(
+fn fill(
     r: raster.Rect, colour: raster.Colour, area: raster.Rect, mut pixels: [u8], stride: u64,
 ) {
     assert colour.alpha == 255u8
@@ -248,7 +250,7 @@ priv fn fill(
     }
 }
 
-priv fn with_alpha(c: raster.Colour, alpha: u8) -> raster.Colour {
+fn with_alpha(c: raster.Colour, alpha: u8) -> raster.Colour {
     raster.Colour { red: c.red, green: c.green, blue: c.blue, alpha: alpha }
 }
 
@@ -256,7 +258,7 @@ priv fn with_alpha(c: raster.Colour, alpha: u8) -> raster.Colour {
 const LETTERS_MAX: u64 = 64u64
 
 /// The bytes of a label, in place, so that no memory is taken.
-priv fn letters(text: str) -> ([u8; 64], u64) {
+fn letters(text: str) -> ([u8; 64], u64) {
     assert text.len() > 0u64
     assert text.len() <= LETTERS_MAX
     let bytes: [u8; 64] = [0u8; 64]
@@ -265,7 +267,7 @@ priv fn letters(text: str) -> ([u8; 64], u64) {
 }
 
 /// A rounded box with one line of text in its middle.
-priv fn paint_note(
+fn paint_note(
     text: str, box: raster.Rect, colour: raster.Colour, scale: f64, mut t: raster.Tile,
     area: raster.Rect, mut pixels: [u8], stride: u64,
 ) {
@@ -342,7 +344,7 @@ priv fn paint_label(
 }
 
 /// Writes a number in decimal and returns where it ends.
-priv fn put_number(mut to: [u8], at: u64, value: i64) -> u64 {
+fn put_number(mut to: [u8], at: u64, value: i64) -> u64 {
     assert value >= 0i64
     assert value <= 99_999i64
     let count: u64 = 1u64
@@ -527,7 +529,8 @@ priv fn paint_wheel(
             disc(mut t, p, radius + 6.0 * scale, ring, area, mut pixels, stride)
         }
         disc(mut t, p, radius + scale, WHITE, area, mut pixels, stride)
-        disc(mut t, p, radius, swatch(i), area, mut pixels, stride)
+        if i == 0u64 { paint_hues(p, radius, area, mut pixels, stride) }
+        else { disc(mut t, p, radius, swatch(i), area, mut pixels, stride) }
     }
 }
 
@@ -589,6 +592,7 @@ pub fn changed(old: Look, new: Look, s: Session, mut d: core.Damage) {
         mark_writing(old.writing, s.scale, mut d)
         mark_writing(new.writing, s.scale, mut d)
     }
+    mark_panel(old, new, s.scale, mut d)
     mark_dot(old, s, mut d)
     mark_dot(new, s, mut d)
 }

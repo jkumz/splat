@@ -308,13 +308,13 @@ def check_tools():
     print("ok tools, size, undo, redo, escape")
 
 def check_colour():
-    """The wheel's third colour is yellow: 80 degrees against the clock from the top."""
+    """The wheel's fourth colour is yellow: 108 degrees against the clock from the top."""
     out = f"{work}/colour.png"
     p = start("-p", out)
     x.key("a", "control")
     x.move(mx + 300, my + 300)
     x.click(3)
-    x.move(mx + 300 - 59, my + 300 - 10)
+    x.move(mx + 300 - 57, my + 300 + 19)
     x.click(1)
     x.key("r")
     x.drag((mx + 40, my + 40), (mx + 60, my + 60), (mx + 99, my + 99))
@@ -407,12 +407,12 @@ def check_painting():
             if what < 5:
                 x.drag(*[place() for _ in range(rng.randrange(2, 7))])
             elif what < 8:
-                x.key(rng.choice([*"pdasrcmib", 0xFFFF, ESCAPE if wheel else "p"]))
+                x.key(rng.choice([*"pdasrcmibg ", 0xFFFF, ESCAPE if wheel else "p"]))
             elif what == 8:
                 x.key("z", "control", *(["shift"] if rng.random() < 0.4 else []))
             elif what == 9:
                 x.move(*place())
-                x.click(rng.choice([3, 4, 5]))
+                x.click(rng.choice([1, 3, 4, 5]))
             elif what == 10:
                 x.key(rng.choice([LEFT, UP, RIGHT, DOWN]), *(["shift"] if n % 2 else []))
             else:

@@ -42,6 +42,8 @@ pub struct Mark {
     pub source: HalfBox
     /// How a text looks: the bits below. 0 for everything else.
     pub style: u8
+    /// The font of a text, by its place in this run's list of fonts. 0 for the usual one.
+    pub font: u16
 }
 
 /// The two lowest bits say where the lines of a text begin or end.
@@ -116,6 +118,7 @@ pub fn Mark.encode(m: Mark, payload_mark: u64) -> [u8; 64] {
     }
     assert is_style(m.style)
     out[60u64] = m.style
+    put(mut out, 61u64, 2u64, m.font.to_u64())
     out
 }
 
@@ -144,7 +147,7 @@ pub fn decode(from: [u8]) -> Mark {
             right: get(from, 56u64, 2u64).to_i32() - 32_768i32,
             bottom: get(from, 58u64, 2u64).to_i32() - 32_768i32,
         },
-        style: from[60u64],
+        style: from[60u64], font: get(from, 61u64, 2u64).to_u16(),
     }
 }
 

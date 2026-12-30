@@ -201,7 +201,7 @@ priv fn take_input(screen: x11.Screen, mut link: x11.Connection)
 /// Handles what the user did. Movement is skipped when newer movement is waiting, except while
 /// a pencil follows it.
 priv fn Front.listen(mut s: Front, wait_ms: u64) -> select.Verdict
-    needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     let wait = wait_ms
     let moved: Option<(overlay.Place, u32)> = .None
@@ -231,7 +231,7 @@ priv fn Front.listen(mut s: Front, wait_ms: u64) -> select.Verdict
 }
 
 priv fn Front.move_to(mut s: Front, at: overlay.Place, state: u32) -> select.Verdict
-    needs { store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
+    needs { core.Original, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc,
         std.os.FdAtSys } fails { store.Error } {
     let control = has_control(state)
     let now = s.now_ms()
@@ -240,7 +240,7 @@ priv fn Front.move_to(mut s: Front, at: overlay.Place, state: u32) -> select.Ver
 }
 
 priv fn Front.handle(mut s: Front, event: x11.Event) -> select.Verdict
-    needs { x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
+    needs { core.Original, x11.Wire, store.Disk, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env,
         std.os.Libc, std.os.FdAtSys } fails { x11.Error, store.Error } {
     assert !(event is .Motion { .. })
     let state: u32 = 0u32

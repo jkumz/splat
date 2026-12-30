@@ -129,6 +129,7 @@ pub fn StrokeWriter.finish(
         kind: Kind.Stroke, hidden: false, width: width, colour: colour, object: 0u32,
         ax: w.box.left, ay: w.box.top, bx: w.box.right, by: w.box.bottom,
         payload_at: w.start, chunks: w.chunks, number: 0u32, source: w.box, style: 0u8,
+        font: 0u16,
     }
 }
 
@@ -253,6 +254,7 @@ pub fn StrokeWriter.draw(
         kind: Kind.Stroke, hidden: false, width: width, colour: colour, object: 0u32,
         ax: w.box.left, ay: w.box.top, bx: w.box.right, by: w.box.bottom,
         payload_at: w.start, chunks: w.chunks, number: 0u32, source: w.box, style: 0u8,
+        font: 0u16,
     }
     let fit = fit_of(m)
     let wide = stroke_width(m, scale)

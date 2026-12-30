@@ -76,15 +76,18 @@ const EMPTY: core.Mark = core.Mark {
     colour: raster.Colour { red: 0u8, green: 0u8, blue: 0u8, alpha: 255u8 }, object: 0u32,
     ax: 0i32, ay: 0i32, bx: 0i32, by: 0i32, payload_at: 0u64, chunks: 0u32, number: 0u32,
     source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, style: 0u8,
+        font: 0u16,
 }
 
-priv fn kind_of(b: Button) -> core.Kind {
+priv fn kind_of(b: Button, curved: bool) -> core.Kind {
     assert b.is_tool()
     assert b != Button.Text
     match b {
         .Pencil => core.Kind.Stroke,
         .Line => core.Kind.Shape(raster.Kind.Line),
-        .Arrow => core.Kind.Shape(raster.Kind.Arrow),
+        .Arrow => core.Kind.Shape(
+            if curved { raster.Kind.ArrowCurved } else { raster.Kind.Arrow },
+        ),
         .Outline => core.Kind.Shape(raster.Kind.Outline),
         .Box => core.Kind.Shape(raster.Kind.Box),
         .Ellipse => core.Kind.Shape(raster.Kind.Ellipse),
@@ -102,14 +105,16 @@ priv fn half(p: Place) -> core.HalfPoint {
 }
 
 /// The pointer went down with a tool.
-pub fn Editor.begin(mut e: Editor, tool: Button, width: u32, colour: raster.Colour, at: Place)
+pub fn Editor.begin(
+    mut e: Editor, tool: Button, curved: bool, width: u32, colour: raster.Colour, at: Place,
+)
     needs { store.Disk } fails { store.Error } {
     assert !e.provisional
     assert !e.stroking
     assert width > 0u32
     e.work = Work.New
     e.sizing = .None
-    e.kind = kind_of(tool)
+    e.kind = kind_of(tool, curved)
     e.width = width
     e.colour = colour
     e.start = at
@@ -212,6 +217,7 @@ priv fn Editor.add_shape(mut e: Editor, to: Place) needs { store.Disk } fails { 
         ax: e.start.x.to_i32(), ay: e.start.y.to_i32(), bx: to.x.to_i32(), by: to.y.to_i32(),
         payload_at: 0u64, chunks: 0u32, number: number,
         source: core.HalfBox { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, style: 0u8,
+        font: 0u16,
     }
     e.history.new_step()
     // Undone strokes free their points first, so the length is right.
@@ -297,7 +303,7 @@ pub fn Editor.typed(mut e: Editor, mut to: [u8]) -> u64
 /// any other, so what is seen is what is saved. Gives the box it covers.
 pub fn Editor.rewrite(
     mut e: Editor, record: [u8], box: core.TextBox, width: u32, colour: raster.Colour,
-    style: u8,
+    style: u8, font: u16,
 ) -> raster.Rect needs { store.Disk } fails { store.Error } {
     assert e.base.kind is .Text
     assert record.len <= core.TEXT_RECORD_MAX
@@ -306,6 +312,7 @@ pub fn Editor.rewrite(
     m.width = width
     m.colour = colour
     m.style = style
+    m.font = font
     m.bx = box.width
     m.by = box.height
     m.source = core.HalfBox { left: box.left, top: box.top, right: 0i32, bottom: 0i32 }
@@ -376,6 +383,61 @@ pub fn Editor.recolour(mut e: Editor, slot: u64, colour: raster.Colour)
     m.colour = colour
     e.history.new_step()
     e.history.edit(slot, m, mut e.canvas.damage)?
+    e.edited = true
+}
+
+/// The nearest annotation in front of a slot, or behind it. From `core.NONE` backwards the
+/// newest one is found.
+pub fn Editor.neighbour(mut e: Editor, slot: u64, front: bool) -> Option<u64>
+    needs { store.Disk } fails { store.Error } {
+    let count = e.history.slots()
+    let at = std.num.min(slot, count)
+    assert !front || slot < count
+    for _ in 0u64..count {
+        if front {
+            at += 1u64
+            if at >= count { return .None }
+        } else {
+            if at == 0u64 { return .None }
+            at -= 1u64
+        }
+        if !e.history.mark(at)?.hidden { return .Some(at) }
+    }
+    .None
+}
+
+/// What the panel's list shows for a slot, or none if nothing is there any more.
+pub fn Editor.layer(mut e: Editor, slot: u64) -> Option<Layer>
+    needs { store.Disk } fails { store.Error } {
+    if slot >= e.history.slots() { return .None }
+    let m = e.history.mark(slot)?
+    if m.hidden { return .None }
+    let b = match m.kind {
+        .Stroke => Button.Pencil,
+        .Pixelate => Button.Pixelate,
+        .Text => Button.Text,
+        .Shape(shape) => match shape {
+            .Line => Button.Line,
+            .Arrow | .ArrowCurved => Button.Arrow,
+            .Outline => Button.Outline,
+            .Box => Button.Box,
+            .Ellipse => Button.Ellipse,
+            .Marker => Button.Marker,
+            .Counter => Button.Counter,
+            .Invert => Button.Invert,
+        },
+    }
+    assert b.is_tool()
+    .Some(Layer { slot: slot, icon: b.icon(), colour: m.colour })
+}
+
+/// Exchanges two annotations in the stack, as one step.
+pub fn Editor.swap(mut e: Editor, a: u64, b: u64) needs { store.Disk } fails { store.Error } {
+    assert !e.provisional
+    assert !e.stroking
+    e.sizing = .None
+    e.history.new_step()
+    e.history.swap(a, b, mut e.canvas.damage)?
     e.edited = true
 }
 

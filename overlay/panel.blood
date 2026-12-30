@@ -1,0 +1,491 @@
+/// The panel at the left edge: size, colour, how texts and arrows look, and the list of
+/// annotations. Space, a right click on a tool and the tab at the edge open it.
+namespace overlay
+
+pub const LAYERS_MAX: u64 = 16u64
+pub const FONTS_SHOWN: u64 = 6u64
+/// Bytes of a font's name that are shown.
+pub const NAME_MAX: u64 = 40u64
+/// Cells of the magnifier, across and down.
+pub const LOUPE: u64 = 11u64
+const LOUPE_MS: u64 = 250u64
+pub const HEX_MAX: u64 = 6u64
+
+/// What a press in the panel means.
+@derive(Copy, Eq)
+pub enum Spot {
+    Nowhere, Tab, Size, Grab, Disc, Strip, Hex, Option(u64), Font(u64), Raise, Lower, Erase,
+    Layer(u64),
+}
+
+/// One annotation in the list.
+@derive(Copy, Eq)
+pub struct Layer { pub slot: u64, pub icon: u64, pub colour: raster.Colour }
+
+@derive(Copy, Eq)
+pub struct Panel {
+    pub open: bool
+    pub tone: Tone
+    /// The colour that `tone` was made from, or that was made from it.
+    pub of: raster.Colour
+    /// The field for a colour's number takes the keys.
+    pub writes: bool
+    pub hex: [u8; 6]
+    pub hex_size: u64
+    /// The first font that is shown, and how many there are. 0 while they are not known.
+    pub font_top: u64
+    pub fonts: u64
+    /// Newest first.
+    pub layers: [Layer; 16]
+    pub layer_count: u64
+    /// The slot that the list starts at, or `core.NONE` for the newest.
+    pub layer_top: u64
+    /// A colour is being picked from the picture.
+    pub grabs: bool
+    pub loupe: Loupe
+}
+
+@derive(Copy, Eq)
+pub enum Loupe { Off, Small, Large }
+
+pub fn Panel.new(colour: raster.Colour) -> Panel {
+    assert LAYERS_MAX == 16u64
+    assert HEX_MAX == 6u64
+    let none = Layer { slot: core.NONE, icon: 0u64, colour: colour }
+    Panel {
+        open: false, tone: tone_of(colour, Tone { hue: 0u32, part: 0u32, value: 0u32 }),
+        of: colour, writes: false, hex: [0u8; 6], hex_size: 0u64, font_top: 0u64, fonts: 0u64,
+        layers: [none; 16], layer_count: 0u64, layer_top: core.NONE, grabs: false,
+        loupe: Loupe.Off,
+    }
+}
+
+/// Where everything in the panel is.
+@derive(Copy)
+pub struct Plan {
+    pub all: raster.Rect
+    pub tab: raster.Rect
+    pub label: raster.Rect
+    pub slider: raster.Rect
+    pub colour: raster.Rect
+    pub grab: raster.Rect
+    pub disc: raster.Rect
+    pub strip: raster.Rect
+    pub hex: raster.Rect
+    pub option: raster.Rect
+    pub options: u64
+    pub font: raster.Rect
+    pub fonts: u64
+    pub action: raster.Rect
+    pub layer: raster.Rect
+    /// Rows for annotations that fit.
+    pub layers: u64
+    /// From one option, and from one action, to the next.
+    pub option_step: i64
+    pub action_step: i64
+}
+
+const MARGIN: i64 = 12i64
+const WIDTH: i64 = 226i64
+const INNER: i64 = 202i64
+const ROW: i64 = 20i64
+
+/// Where the panel begins, and its scale.
+@derive(Copy)
+priv struct Corner { x: i64, y: i64, scale: f64 }
+
+/// A box in logical pixels, in real ones.
+priv fn Corner.place(c: Corner, x: i64, y: i64, width: i64, height: i64) -> raster.Rect {
+    assert x >= 0i64 && y >= 0i64
+    assert width > 0i64 && height > 0i64
+    let left = c.x + scaled(x, c.scale)
+    let top = c.y + scaled(y, c.scale)
+    raster.Rect {
+        left: left, top: top, right: left + scaled(width, c.scale),
+        bottom: top + scaled(height, c.scale),
+    }
+}
+
+pub fn plan(look: Look, scale: f64) -> Plan {
+    assert scale > 0.0
+    assert !look.area.is_empty()
+    let from = Corner { x: look.area.left, y: look.area.top, scale: scale }
+    let options = match look.tool {
+        .Some(.Text) => 7u64,
+        .Some(.Arrow) => 2u64,
+        _ => 0u64,
+    }
+    let fonts = if look.tool == .Some(Button.Text) {
+        std.num.min(look.panel.fonts, FONTS_SHOWN)
+    } else { 0u64 }
+    let below: i64 = if options > 0u64 { 344i64 } else { 312i64 }
+    let list = below + fonts.to_i64() * ROW + (if fonts > 0u64 { 10i64 } else { 0i64 })
+    let first = from.place(MARGIN, list + 32i64, INNER, ROW)
+    let height = scaled(ROW, scale)
+    let room = std.num.max(look.area.bottom - scaled(8i64, scale) - first.top, 0i64)
+    let edge = if look.panel.open { WIDTH } else { 0i64 }
+    let middle = ((look.area.bottom - look.area.top).to_f64() / scale / 2.0).to_i64()
+    let wide = if options == 2u64 { 98i64 } else { 26i64 }
+    Plan {
+        all: raster.Rect {
+            left: look.area.left, top: look.area.top,
+            right: std.num.min(look.area.left + scaled(WIDTH, scale), look.area.right),
+            bottom: look.area.bottom,
+        },
+        tab: from.place(edge, std.num.max(middle - 40i64, 0i64), 16i64, 80i64),
+        label: from.place(MARGIN, 10i64, 60i64, 22i64),
+        slider: from.place(80i64, 10i64, 134i64, 22i64),
+        colour: from.place(MARGIN, 40i64, INNER, ROW),
+        grab: from.place(MARGIN, 68i64, INNER, 24i64),
+        disc: from.place(MARGIN, 104i64, 161i64, 161i64),
+        strip: from.place(190i64, 104i64, 24i64, 161i64),
+        hex: from.place(MARGIN, 276i64, INNER, 24i64),
+        option: from.place(MARGIN, 310i64, wide, 26i64), options: options,
+        option_step: scaled(if options == 2u64 { 104i64 } else { 29i64 }, scale),
+        font: from.place(MARGIN, below, INNER, ROW), fonts: fonts,
+        action: from.place(MARGIN, list, 64i64, 24i64), action_step: scaled(69i64, scale),
+        layer: first,
+        layers: std.num.min((room / height).to_u64(), LAYERS_MAX),
+    }
+}
+
+/// Row or column `index` of equal boxes.
+pub fn along(r: raster.Rect, index: u64, step: i64) -> raster.Rect {
+    assert step > 0i64
+    let by = index.to_i64() * step
+    raster.Rect { left: r.left + by, top: r.top, right: r.right + by, bottom: r.bottom }
+}
+
+pub fn under(r: raster.Rect, index: u64) -> raster.Rect {
+    let by = index.to_i64() * (r.bottom - r.top)
+    assert by >= 0i64
+    raster.Rect { left: r.left, top: r.top + by, right: r.right, bottom: r.bottom + by }
+}
+
+pub fn Look.has_tab(look: Look) -> bool { look.bar_shown && !look.panel.grabs }
+pub fn Look.has_panel(look: Look) -> bool { look.panel.open && !look.panel.grabs }
+
+/// What is at a place, or none if neither the panel nor its tab is there.
+pub fn Session.spot(s: Session, at: Place) -> Option<Spot> {
+    let look = s.look
+    assert contains(look.area, at)
+    if !look.has_tab() && !look.has_panel() { return .None }
+    let p = plan(look, s.scale)
+    if contains(p.tab, at) && (look.has_tab() || look.has_panel()) { return .Some(Spot.Tab) }
+    if !look.has_panel() || !contains(p.all, at) { return .None }
+    let fixed: [(raster.Rect, Spot); 5] = [
+        (p.slider, Spot.Size), (p.grab, Spot.Grab), (p.disc, Spot.Disc), (p.strip, Spot.Strip),
+        (p.hex, Spot.Hex),
+    ]
+    for i in 0u64..5u64 { if contains(fixed[i].0, at) { return .Some(fixed[i].1) } }
+    for i in 0u64..p.options {
+        if contains(along(p.option, i, p.option_step), at) { return .Some(Spot.Option(i)) }
+    }
+    for i in 0u64..p.fonts {
+        if contains(under(p.font, i), at) { return .Some(Spot.Font(look.panel.font_top + i)) }
+    }
+    let actions = [Spot.Raise, Spot.Lower, Spot.Erase]
+    for i in 0u64..3u64 {
+        if contains(along(p.action, i, p.action_step), at) { return .Some(actions[i]) }
+    }
+    for i in 0u64..std.num.min(p.layers, look.panel.layer_count) {
+        if contains(under(p.layer, i), at) { return .Some(Spot.Layer(i)) }
+    }
+    .Some(Spot.Nowhere)
+}
+
+/// Input that belongs to the panel or to picking a colour. None if it is for the rest.
+fn Session.on_panel(mut s: Session, input: Input) -> Option<Step> {
+    assert s.look.size > 0u32
+    if s.look.panel.grabs { return .Some(s.on_grab(input)) }
+    if s.drag is .Panel(spot) {
+        match input {
+            .Motion { at, .. } => {
+                s.at = clamp(at, s.look.area)
+                return .Some(s.pull_spot(spot))
+            }
+            .Release { button: 1u8, at: _ } => return .Some(s.leave_spot(spot)),
+            _ => return .Some(Step.Stay),
+        }
+    }
+    if !(s.drag is .None) || s.look.wheel { return .None }
+    match input {
+        .Press { button, at, .. } => {
+            let was = s.look.panel.writes
+            s.look.panel.writes = false
+            s.look.panel.hex_size = 0u64
+            s.at = clamp(at, s.look.area)
+            let found = s.spot(s.at)
+            assert !was || s.look.panel.open
+            if found is .Some(spot) { return .Some(s.press_spot(spot, button)) }
+            .None
+        }
+        .Key { key, point, control, .. } => {
+            if s.look.panel.writes && !control { return .Some(s.write_hex(key, point)) }
+            if s.typing || control { return .None }
+            if point == 32u32 {
+                s.look.panel.open = !s.look.panel.open
+                s.look.dot = .None
+                return .Some(Step.Stay)
+            }
+            if key == Key.Letter(103u8) { return .Some(s.start_grab()) }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+fn Session.press_spot(mut s: Session, spot: Spot, button: u8) -> Step {
+    assert s.drag is .None
+    s.locked = true
+    s.look.dot = .None
+    if button == 4u8 || button == 5u8 {
+        let down = button == 5u8
+        if spot is .Font(_) {
+            let last = s.look.panel.fonts - std.num.min(s.look.panel.fonts, FONTS_SHOWN)
+            let top = s.look.panel.font_top
+            s.look.panel.font_top = if down { std.num.min(top + 1u64, last) }
+                else { top.saturating_sub(1u64) }
+            return Step.Stay
+        }
+        if spot is .Layer(_) { return Step.Scroll(down) }
+        return s.turn_wheel(if down { -1i32 } else { 1i32 })
+    }
+    if button != 1u8 { return Step.Stay }
+    match spot {
+        .Tab => {
+            s.look.panel.open = !s.look.panel.open
+            Step.Stay
+        }
+        .Size | .Disc | .Strip => {
+            s.drag = Drag.Panel(spot)
+            s.pull_spot(spot)
+        }
+        .Grab => s.start_grab(),
+        .Hex => {
+            // A text and the field cannot both take the keys.
+            s.stop_typing()
+            s.look.panel.writes = true
+            Step.Stay
+        }
+        .Option(index) => {
+            s.take_option(index)
+            Step.Stay
+        }
+        .Font(index) => {
+            assert index < 65_536u64
+            s.look.font = index.to_u16()
+            Step.Stay
+        }
+        .Raise | .Lower | .Erase => {
+            if s.look.object is .None { return Step.Stay }
+            if spot == Spot.Erase { return Step.Delete }
+            Step.Restack(spot == Spot.Raise)
+        }
+        .Layer(index) => {
+            s.stop_typing()
+            assert index < s.look.panel.layer_count
+            Step.Choose(s.look.panel.layers[index].slot)
+        }
+        .Nowhere => Step.Stay,
+    }
+}
+
+fn Session.take_option(mut s: Session, index: u64) {
+    assert index < 7u64
+    if s.look.tool == .Some(Button.Arrow) {
+        assert index < 2u64
+        s.look.curved = index == 1u64
+        return
+    }
+    assert s.look.tool == .Some(Button.Text)
+    let bits = [core.STYLE_BOLD, core.STYLE_ITALIC, core.STYLE_UNDER, core.STYLE_STRIKE]
+    if index < 4u64 {
+        s.look.style = s.look.style ^ bits[index]
+        return
+    }
+    s.look.style = (s.look.style & ~core.STYLE_SIDES) | (index - 4u64).to_u8()
+    assert core.is_style(s.look.style)
+}
+
+/// The pointer moves with the button held on the size, the disc or the strip.
+fn Session.pull_spot(mut s: Session, spot: Spot) -> Step {
+    assert s.drag is .Panel(_)
+    let p = plan(s.look, s.scale)
+    match spot {
+        .Size => {
+            let room = (p.slider.right - p.slider.left - 1i64).to_f64()
+            let part = (s.at.x - p.slider.left).to_f64() / room
+            let most = (SIZE_MAX - 1u32).to_f64()
+            let size = 1u32 + std.num.max(std.num.min(part * most, most), 0.0).round().to_u32()
+            return s.set_size(size)
+        }
+        .Disc => {
+            let radius = (p.disc.right - p.disc.left).to_f64() / 2.0
+            let x = (s.at.x - p.disc.left).to_f64() + 0.5 - radius
+            let y = (s.at.y - p.disc.top).to_f64() + 0.5 - radius
+            // On black no colour would show.
+            let value = s.look.panel.tone.value
+            s.set_tone(tone_at(x, y, radius, if value == 0u32 { 255u32 } else { value }))
+        }
+        .Strip => {
+            let room = (p.strip.bottom - p.strip.top - 1i64).to_f64()
+            let part = (p.strip.bottom - 1i64 - s.at.y).to_f64() / room
+            let tone = s.look.panel.tone
+            tone.value = (std.num.max(std.num.min(part, 1.0), 0.0) * 255.0).round().to_u32()
+            s.set_tone(tone)
+        }
+        _ => assert false,
+    }
+    Step.Stay
+}
+
+fn Session.leave_spot(mut s: Session, spot: Spot) -> Step {
+    assert s.drag is .Panel(_)
+    s.drag = Drag.None
+    if spot == Spot.Size || s.look.object is .None { return Step.Stay }
+    assert spot == Spot.Disc || spot == Spot.Strip
+    Step.Recolour
+}
+
+fn Session.set_tone(mut s: Session, t: Tone) {
+    assert t.hue < HUES
+    s.look.colour = t.colour()
+    s.look.panel.tone = t
+    s.look.panel.of = s.look.colour
+}
+
+/// After any input: the disc follows a colour that came from elsewhere.
+fn Session.follow_colour(mut s: Session) {
+    if s.look.panel.of == s.look.colour { return }
+    s.look.panel.tone = tone_of(s.look.colour, s.look.panel.tone)
+    s.look.panel.of = s.look.colour
+    assert s.look.panel.tone.value <= 255u32
+}
+
+fn hex_digit(point: u32) -> Option<u8> {
+    assert point <= 0x10_FFFFu32
+    if point >= 48u32 && point <= 57u32 { return .Some((point - 48u32).to_u8()) }
+    let small = point | 32u32
+    if small >= 97u32 && small <= 102u32 { return .Some((small - 87u32).to_u8()) }
+    .None
+}
+
+/// A key for the field with the colour's number. The sixth digit sets the colour.
+fn Session.write_hex(mut s: Session, key: Key, point: u32) -> Step {
+    assert s.look.panel.writes
+    assert s.look.panel.hex_size <= HEX_MAX
+    if key == Key.Escape || key == Key.Enter {
+        s.look.panel.writes = false
+        s.look.panel.hex_size = 0u64
+        return Step.Stay
+    }
+    let size = s.look.panel.hex_size
+    if key == Key.Backspace {
+        s.look.panel.hex_size = size.saturating_sub(1u64)
+        return Step.Stay
+    }
+    let .Some(digit) = hex_digit(point) else { return Step.Stay }
+    // The next colour starts a new number.
+    if size == HEX_MAX { size = 0u64 }
+    s.look.panel.hex[size] = digit
+    s.look.panel.hex_size = size + 1u64
+    if size + 1u64 < HEX_MAX { return Step.Stay }
+    let h = s.look.panel.hex
+    s.look.colour = raster.Colour {
+        red: h[0u64] * 16u8 + h[1u64], green: h[2u64] * 16u8 + h[3u64],
+        blue: h[4u64] * 16u8 + h[5u64], alpha: 255u8,
+    }
+    if s.look.object is .Some(_) { Step.Recolour } else { Step.Stay }
+}
+
+/// Picking a colour from the picture, as it is with its annotations.
+fn Session.start_grab(mut s: Session) -> Step {
+    assert s.drag is .None
+    assert !s.look.panel.grabs
+    s.locked = true
+    s.kept = s.look.colour
+    s.look.panel.grabs = true
+    s.look.panel.loupe = Loupe.Small
+    s.look.bar_shown = false
+    s.look.help = false
+    s.look.dot = .None
+    s.look.loupe_at = s.at
+    s.grow_ms = 0u64
+    Step.Sample
+}
+
+fn Session.on_grab(mut s: Session, input: Input) -> Step {
+    assert s.look.panel.grabs
+    match input {
+        .Motion { at, .. } => {
+            s.at = clamp(at, s.look.area)
+            s.look.loupe_at = s.at
+            Step.Sample
+        }
+        .Press { button, at, .. } => {
+            s.at = clamp(at, s.look.area)
+            s.look.loupe_at = s.at
+            if button == 1u8 { s.grow_ms = s.now_ms + LOUPE_MS }
+            if button == 3u8 { s.turn_loupe() }
+            Step.Sample
+        }
+        .Release { button, at: _ } => {
+            // The release of the button in the panel comes first.
+            if button == 1u8 && s.grow_ms > 0u64 { s.end_grab(true) } else { Step.Stay }
+        }
+        .Key { key, point, .. } => {
+            if key == Key.Enter { return s.end_grab(true) }
+            if key == Key.Escape { return s.end_grab(false) }
+            if point == 32u32 { s.turn_loupe() }
+            Step.Stay
+        }
+    }
+}
+
+fn Session.turn_loupe(mut s: Session) {
+    assert s.look.panel.grabs
+    let off = s.look.panel.loupe == Loupe.Off
+    s.look.panel.loupe = if off { Loupe.Small } else { Loupe.Off }
+}
+
+fn Session.end_grab(mut s: Session, take: bool) -> Step {
+    assert s.look.panel.grabs
+    s.look.panel.grabs = false
+    s.look.panel.loupe = Loupe.Off
+    s.grow_ms = 0u64
+    if s.look.selected { s.settle() } else { s.look.help = true }
+    if !take {
+        s.look.colour = s.kept
+        return Step.Stay
+    }
+    assert !s.look.panel.grabs
+    if s.look.object is .Some(_) { Step.Recolour } else { Step.Stay }
+}
+
+/// The answer to `Step.Sample`: the cells of the magnifier, the picked one in its middle.
+pub fn Session.sampled(mut s: Session, cells: [u8; 484]) {
+    assert s.look.panel.grabs
+    let middle = (LOUPE * LOUPE / 2u64) * 4u64
+    s.cells = cells
+    s.look.colour = raster.Colour {
+        red: cells[middle], green: cells[middle + 1u64], blue: cells[middle + 2u64], alpha: 255u8,
+    }
+    assert middle + 4u64 < 484u64
+}
+
+/// The answer to `Step.Choose`.
+pub fn Session.chosen(mut s: Session, object: Object) {
+    assert !s.typing
+    assert s.drag is .None
+    s.look.tool = .None
+    s.look.size = s.sizes[s.size_index()]
+    s.look.dot = .None
+    s.look.object = .Some(object)
+}
+
+/// Whether the pointer is over the panel or its tab.
+pub fn Session.over_panel(s: Session) -> bool {
+    assert s.scale > 0.0
+    s.spot(s.at) is .Some(_)
+}

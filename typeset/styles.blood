@@ -193,22 +193,60 @@ fn Typesetter.keep_outline(mut t: Typesetter, count: u64, missing: u8) -> Option
 }
 
 /// Opens the main font again in the style that a text wants, and forgets the others.
-fn Typesetter.restyle(mut t: Typesetter, style: u8) needs { Hb, std.Unsafe } {
+fn Typesetter.restyle(mut t: Typesetter, style: u8, family: u16) needs { Hb, std.Unsafe } {
     assert core.is_style(style)
     assert t.is_ready()
-    let changed = (t.style ^ style) & FACE_BITS != 0u8
+    let changed = (t.style ^ style) & FACE_BITS != 0u8 || t.family != family
     t.style = style
     if !changed { return }
     let want = style & FACE_BITS
-    // On Linux the letters themselves are changed, in every font.
-    for i in 0u64..t.font_count { t.fonts[i].missing = want }
-    if !(std.os.target() is .MacOs) { return }
-    let plain = t.library.open_again(t.catalog.wanted_family()) catch { _ => return }
+    if !(std.os.target() is .MacOs) {
+        if t.family != family { t.open_family(family) }
+        // The letters themselves are changed, in every font.
+        for i in 0u64..t.font_count { t.fonts[i].missing = want }
+        return
+    }
+    let plain = try {
+        if family > 0u16 { t.library.open_listed(family.to_u64() - 1u64)? }
+        else { t.library.open_again(t.catalog.wanted_family())? }
+    } catch { _ => return }
+    t.family = family
     for i in 0u64..t.font_count { t.library.close_font(t.fonts[i].font) }
     let none: [u8] = ""
     let (font, missing) = t.dressed(plain, none)
     t.fonts[0u64] = Open { font: font, face: 0u32, used: false, missing: missing }
     t.font_count = 1u64
+}
+
+/// Not on macOS: another font file becomes the main one.
+priv fn Typesetter.open_family(mut t: Typesetter, family: u16) needs { Hb, std.Unsafe } {
+    assert family.to_u64() <= t.families()
+    for i in 0u64..t.font_count { t.library.close_font(t.fonts[i].font) }
+    t.font_count = 0u64
+    t.family = family
+    let _ = t.open_face(std.num.max(family, 1u16).to_u32() - 1u32)
+    assert t.font_count == 1u64
+}
+
+/// How many families `set` can be asked for. On macOS all of the system's, elsewhere font files.
+pub fn Typesetter.families(mut t: Typesetter) -> u64 needs { Hb } {
+    assert t.is_ready()
+    if std.os.target() is .MacOs { t.library.listed() } else { t.catalog.count() }
+}
+
+/// Writes the name of a family, cut to the room there is, and gives its size.
+pub fn Typesetter.family(mut t: Typesetter, index: u64, mut to: [u8]) -> u64 needs { Hb } {
+    assert index < t.families()
+    assert to.len > 0u64
+    if std.os.target() is .MacOs { return t.library.listed_name(index, mut to) }
+    let path = t.catalog.path_of(t.catalog.face(index))
+    // The file's name without its folder, its suffix of four and the zero byte.
+    let end = path.len - 5u64
+    let start = end
+    while start > 0u64 && path[start - 1u64] != 47u8 { start -= 1u64 }
+    let size = std.num.min(end - start, to.len)
+    for i in 0u64..size { to[i] = path[start + i] }
+    size
 }
 
 /// The font's own bold or slanted face, if it has everything that `text` needs, and what is still

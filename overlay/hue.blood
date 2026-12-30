@@ -1,0 +1,87 @@
+/// Colours as hue, saturation and brightness, in whole numbers.
+namespace overlay
+
+/// Six parts of 256 steps, from red over yellow, green, cyan, blue and magenta.
+pub const HUES: u32 = 1_536u32
+
+@derive(Copy, Eq)
+pub struct Tone {
+    /// Below `HUES`.
+    pub hue: u32
+    /// Up to 255, like `value`, the brightness.
+    pub part: u32
+    pub value: u32
+}
+
+pub fn Tone.colour(t: Tone) -> raster.Colour {
+    assert t.hue < HUES
+    assert t.part <= 255u32 && t.value <= 255u32
+    let step = t.hue % 256u32
+    let top = t.value.to_u8()
+    let low = t.shade(256u32)
+    let down = t.shade(step)
+    let up = t.shade(256u32 - step)
+    let (red, green, blue) = match t.hue / 256u32 {
+        0u32 => (top, up, low),
+        1u32 => (down, top, low),
+        2u32 => (low, top, up),
+        3u32 => (low, down, top),
+        4u32 => (up, low, top),
+        _ => (top, low, down),
+    }
+    raster.Colour { red: red, green: green, blue: blue, alpha: 255u8 }
+}
+
+/// The brightness with so much of the other colours taken away, of 256.
+priv fn Tone.shade(t: Tone, less: u32) -> u8 {
+    assert less <= 256u32
+    let full = 255u32 * 256u32
+    let shade = (t.value * (full - t.part * less) + full / 2u32) / full
+    assert shade <= t.value
+    shade.to_u8()
+}
+
+/// The tone of a colour. What a grey or black leaves open stays as in `before`.
+pub fn tone_of(c: raster.Colour, before: Tone) -> Tone {
+    assert before.hue < HUES
+    let red = c.red.to_i32()
+    let green = c.green.to_i32()
+    let blue = c.blue.to_i32()
+    let most = std.num.max(red, std.num.max(green, blue))
+    let least = std.num.min(red, std.num.min(green, blue))
+    let span = most - least
+    if most == 0i32 { return Tone { hue: before.hue, part: before.part, value: 0u32 } }
+    if span == 0i32 { return Tone { hue: before.hue, part: 0u32, value: most.to_u32() } }
+    let (start, rest) = if most == red { (0i32, green - blue) }
+        else if most == green { (512i32, blue - red) } else { (1_024i32, red - green) }
+    let all = HUES.to_i32()
+    // Twice the span more, so that the division rounds to the nearest.
+    let turn = (rest * 512i32 + span * (2i32 * all + 1i32)) / (2i32 * span) - all
+    let t = Tone {
+        hue: ((start + turn + all) % all).to_u32(),
+        part: ((span * 510i32 + most) / (2i32 * most)).to_u32(), value: most.to_u32(),
+    }
+    assert t.part > 0u32 && t.part <= 255u32
+    t
+}
+
+/// The hue and saturation at a place on the disc, measured from its middle.
+pub fn tone_at(x: f64, y: f64, radius: f64, value: u32) -> Tone {
+    assert radius > 0.0
+    assert value <= 255u32
+    let far = std.num.min((x * x + y * y).sqrt() / radius, 1.0)
+    let turn = std.f64.atan2(0.0 - y, x) / 6.283185307179586
+    let hue = (turn * HUES.to_f64()).round().to_i64() + HUES.to_i64()
+    Tone {
+        hue: (hue % HUES.to_i64()).to_u32(), part: (far * 255.0).round().to_u32(), value: value,
+    }
+}
+
+/// Where a tone lies on the disc: right, and down from the middle.
+pub fn place_of(t: Tone, radius: f64) -> (f64, f64) {
+    assert radius > 0.0
+    assert t.hue < HUES
+    let angle = t.hue.to_f64() * 6.283185307179586 / HUES.to_f64()
+    let far = t.part.to_f64() / 255.0 * radius
+    (far * angle.cos(), 0.0 - far * angle.sin())
+}

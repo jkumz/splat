@@ -120,8 +120,37 @@ object *CFAttributedStringCreate(void *z, object *text, object *looks) {
     return o;
 }
 uint8_t CFEqual(object *a, object *b) { return is(a, FONT)->font == is(b, FONT)->font; }
-long CFArrayGetCount(object *o) { return is(o, LINE)->count; }
-object *CFArrayGetValueAtIndex(object *o, long i) { return is(o, LINE)->items[i]; }
+/* The families: the font files in FAKE_FAMILIES, separated by commas. */
+static object *families;
+static char family_names[8][64];
+long CFArrayGetCount(object *o) { return o == families ? o->count : is(o, LINE)->count; }
+object *CFArrayGetValueAtIndex(object *o, long i) {
+    if (o != families) return is(o, LINE)->items[i];
+    if (i < 0 || i >= o->count) abort();
+    return o->items[i];
+}
+object *CTFontManagerCopyAvailableFontFamilyNames(void) {
+    const char *from = getenv("FAKE_FAMILIES");
+    if (!from) return NULL;
+    families = make(ARRAY);
+    families->items = calloc(8, sizeof *families->items);
+    while (*from && families->count < 8) {
+        size_t size = strcspn(from, ",");
+        object *o = make(STRING);
+        o->count = families->count;
+        memcpy(family_names[o->count], from, size);
+        families->items[families->count++] = o;
+        from += size + (from[size] == ',');
+    }
+    return families;
+}
+uint8_t CFStringGetCString(object *o, char *to, long size, uint32_t encoding) {
+    if (encoding != 0x08000100 || is(o, STRING)->count >= 8) abort();
+    const char *name = family_names[o->count];
+    if ((long)strlen(name) >= size) return 0;
+    strcpy(to, name);
+    return 1;
+}
 
 static object *font_of(const char *path, double size) {
     static struct { char *path; hb_x *font; } known[64];
@@ -143,6 +172,8 @@ object *CTFontCreateUIFontForLanguage(uint32_t kind, double size, void *language
 }
 object *CTFontCreateWithName(object *name, double size, void *matrix) {
     is(name, STRING);
+    /* A family from the list has the path of its file as its name. */
+    if (!name->units) return font_of(family_names[name->count], size);
     return font_of(getenv("FAKE_FONT"), size);
 }
 static double extent(object *o, int i) {
