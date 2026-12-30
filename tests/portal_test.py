@@ -65,7 +65,10 @@ class Portal:
         body = GLib.Variant.new_tuple(V("u", code), answer or V("a{sv}", {}))
         self.c.emit_signal(None, place or self.place, "org.freedesktop.portal.Request", "Response",
                            body)
-        self.c.flush_sync(None)
+        try:
+            self.c.flush_sync(None)
+        except GLib.Error:
+            pass  # The program was so quick that this connection is closed already.
 
     def end(self):
         self.c.close_sync(None)
@@ -91,7 +94,7 @@ def run(act, key="s", *modifiers, args=(), settings="", bus=True, limit=8):
     x.drag((100, 100), (200, 180), (300, 250))
     x.sync()
     time.sleep(0.1)
-    x.key(key, "control", *modifiers)
+    x.key(key, *(["control"] if key != 0xFF0D else []), *modifiers)
     out, err = p.communicate(timeout=limit)
     if portal:
         portal.end()
@@ -130,7 +133,7 @@ def saving():
     assert code == 0 and path == home + "/old.jpg" and p.args, (code, path)
     with open(path, "rb") as f:
         assert f.read(2) == b"\xff\xd8"
-    code, path, _, p = run(chosen("/no"), "s", settings="savePathFixed=false\n",
+    code, path, _, p = run(chosen("/no"), 0xFF0D, settings="savePathFixed=false\n",
                            args=("-p", home + "/given.png"))
     assert code == 0 and path == home + "/given.png" and p.args is None, "a path asks nothing"
     code, path, _, p = run(chosen("/no"), "s")

@@ -224,6 +224,7 @@ priv fn run(o: Options)
     let (first, end) = choose_displays(o, mut numbers)?
     assert first < end
     for i in first..end { say(shoot(numbers[i], o)?) }
+    if std.sys.Env.var("SPLAT_STATS") is .Some(_) { say_footprint() }
 }
 
 /// The picture is safe, whoever has closed our output.

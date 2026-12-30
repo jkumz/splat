@@ -145,13 +145,19 @@ practice() {
 files() {
     local suffix said
     echo "== Files and regions. The screen goes dark for a moment. Hands off."
-    for suffix in png jpg bmp tiff ppm; do
-        SPLAT_STATS=1 ./splat screen --region 640x400+20+100 -p "$work/one.$suffix" > /dev/null
+    for suffix in png jpg webp heic bmp tiff ppm; do
+        ./splat screen --region 640x400+20+100 -p "$work/one.$suffix" > /dev/null
         # Apple reads no PPM; its first line says enough.
         if [ $suffix = ppm ]; then said=$(head -c 11 "$work/one.ppm" | tr '\n' ' ')
         else said=$(sips -g format -g pixelWidth -g pixelHeight -g profile "$work/one.$suffix" 2>&1 |
             awk '/:/ { printf "%s ", $2 }'); fi
         case "$said" in *"640 400"*) echo "PASS $suffix: $said";; *) echo "FAIL $suffix: $said";; esac
+    done
+    # The whole display, which shows what each kind costs in memory, time and size.
+    for suffix in png webp heic; do
+        SPLAT_STATS=1 ./splat screen -p "$work/all.$suffix" 2>&1 > /dev/null | sed "s/^/$suffix, whole display: /"
+        echo "$suffix, whole display: $(($(stat -f %z "$work/all.$suffix") / 1024)) KB in the file"
+        pixels "$work/all.$suffix" "$work/all-$suffix.bmp" || echo "FAIL $suffix cannot be read"
     done
     said=$(XDG_CACHE_HOME="$work" ./splat gui -s -g --region 300x200+40+120 -p "$work/two.png" | head -1)
     [ "$said" = "300x200+40+120" ] && echo "PASS --region with -s" || echo "FAIL --region: $said"

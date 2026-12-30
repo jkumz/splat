@@ -154,11 +154,11 @@ const TEMPLATE: str = "; Settings of Splat, in the words of Flameshot. They go b
 [General]
 ;disabledTrayIcon=true
 ;savePath=/Users/me/Pictures
-; Ask for the name and the folder each time (macOS). Shift with the key for saving asks once.
+; Ask for the name and the folder each time. Shift with the key for saving asks once.
 ;savePathFixed=false
 ; %F is the date, %H, %M and %S are the time. Other signs are those of strftime.
 ;filenamePattern=%F_%H-%M
-; png, jpg, bmp, ppm or tiff, and how good a jpg is, from 0 to 100.
+; png, jpg, webp, bmp, ppm or tiff, and heic on macOS. How good a jpg or heic is, from 0 to 100.
 ;saveAsFileExtension=jpg
 ;jpegQuality=75
 ;drawColor=#ff0000
