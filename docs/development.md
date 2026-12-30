@@ -49,6 +49,7 @@ For Apple silicon, macOS 15 or later. It was run on one Mac, an M3 Pro with macO
 - macOS asks at the first capture whether Splat may see the screen. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
 - In the selector, Cmd does what Ctrl does on Linux. Accents, Chinese, Japanese and Korean input, and the emoji palette (Ctrl+Cmd+Space) work in the text tool. For pins see `splat --help`.
 - Cmd+Shift+S opens the save panel, `savePathFixed=false` makes Cmd+S do so, too. Cmd+O and its button save the picture and open it in a program from a menu. `mac/panel.blood` has both; they run after the selector is gone, in the capture's own process.
+- BMP and PPM files have no colour profile, as in stock: Apple's programs refuse a BMP with one. So their colours look slightly different on a wide display; the other kinds are exact.
 - When a picture cannot be saved, it goes to `~/Pictures`, to the home folder or to the clipboard, and an alert says why. `~/Library/Logs/Splat.log` keeps that and whatever the waiting program says.
 - One selection cannot span several displays: it stays on the one where it began.
 

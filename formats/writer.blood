@@ -89,5 +89,5 @@ pub fn Writer.finish(mut w: Writer) needs { png.Sink } fails { png.Error } {
     assert w.profile.len() <= png.PROFILE_SIZE_MAX
     for i in 0u64..w.pngs.len() { w.pngs[i].finish()? }
     for i in 0u64..w.jpegs.len() { w.jpegs[i].finish()? }
-    for i in 0u64..w.plains.len() { w.plains[i].finish(w.profile.view_of())? }
+    for i in 0u64..w.plains.len() { w.plains[i].finish()? }
 }

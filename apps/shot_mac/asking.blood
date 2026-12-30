@@ -22,7 +22,7 @@ pub fn is_practice_of(what: str) -> bool needs { std.sys.Env } {
 /// Asks where the picture goes. An empty path means the usual place: a drawing must not be lost
 /// because macOS cannot show its panel.
 pub fn ask_for_path(app: mac.App, o: Options) -> str
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Menus, mac.Stage, mac.Panels,
+    needs { mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Layers, mac.Menus, mac.Stage, mac.Panels,
         std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock }
     fails { Failure, mac.Error, std.sys.IoError } {
     let now = std.time.local(std.sys.Clock.wall())?

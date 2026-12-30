@@ -7,8 +7,6 @@ const PLAIN_SIZE_MAX: u64 = 0x7FFF_FFFFu64
 const HEAD_MAX: u64 = 256u64
 /// 72 dots per inch.
 const DOTS_PER_METRE: u64 = 2_835u64
-/// "DEBM": a profile follows the picture.
-const PROFILE_EMBEDDED: u64 = 0x4D42_4544u64
 const STRIP: u64 = 8_192u64
 const SHORT: u64 = 3u64
 const LONG: u64 = 4u64
@@ -55,7 +53,7 @@ pub fn Plain.begin(mut p: Plain, width: u64, height: u64, profile: [u8])
     if p.stride * height + profile.len > PLAIN_SIZE_MAX - STRIP * 100u64 { fail png.Error.Shape }
     for i in 0u64..p.line.len() { p.line[i] = 0u8 }
     match p.kind {
-        .Bmp => write_bmp_head(width, height, p.stride * height, profile.len)?,
+        .Bmp => write_bmp_head(width, height, p.stride * height)?,
         .Tiff => write_tiff_head(width, height, profile)?,
         _ => write_ppm_head(width, height)?,
     }
@@ -85,15 +83,16 @@ priv fn write_ppm_head(width: u64, height: u64) needs { png.Sink } fails { png.E
     png.Sink.write(h.bytes[0u64..h.size])?
 }
 
-/// The rows go from top to bottom, which a negative height says.
-priv fn write_bmp_head(width: u64, height: u64, size: u64, profile: u64)
+/// The rows go from top to bottom, which a negative height says. No colour profile: Apple's own
+/// programs refuse a whole BMP that holds one.
+priv fn write_bmp_head(width: u64, height: u64, size: u64)
     needs { png.Sink } fails { png.Error } {
     let h = Head { bytes: [0u8; 256], size: 0u64 }
-    let info = if profile > 0u64 { 124u64 } else { 40u64 }
+    let info: u64 = 40u64
     let start = 14u64 + info
     assert size > 0u64
     h.add(0x4D42u64, 2u64)
-    h.add(start + size + profile, 4u64)
+    h.add(start + size, 4u64)
     h.add(0u64, 4u64)
     h.add(start, 4u64)
     h.add(info, 4u64)
@@ -107,16 +106,6 @@ priv fn write_bmp_head(width: u64, height: u64, size: u64, profile: u64)
     h.add(DOTS_PER_METRE, 4u64)
     h.add(0u64, 4u64)
     h.add(0u64, 4u64)
-    if profile > 0u64 {
-        for _ in 0u64..4u64 { h.add(0u64, 4u64) }
-        h.add(PROFILE_EMBEDDED, 4u64)
-        for _ in 0u64..12u64 { h.add(0u64, 4u64) }
-        // Meant for pictures. Then where the profile is, from the start of this part.
-        h.add(4u64, 4u64)
-        h.add(info + size, 4u64)
-        h.add(profile, 4u64)
-        h.add(0u64, 4u64)
-    }
     assert h.size == start
     png.Sink.write(h.bytes[0u64..h.size])?
 }
@@ -213,10 +202,8 @@ pub fn Plain.row(mut p: Plain, rgba: [u8]) needs { png.Sink } fails { png.Error 
     p.rows_left -= 1u64
 }
 
-/// Only a BMP has its profile at the end.
-pub fn Plain.finish(mut p: Plain, profile: [u8]) needs { png.Sink } fails { png.Error } {
+pub fn Plain.finish(mut p: Plain) fails { png.Error } {
     if p.rows_left != 0u64 || p.width == 0u64 { fail png.Error.Shape }
-    if p.kind is .Bmp && profile.len > 0u64 { png.Sink.write(profile)? }
     p.width = 0u64
     assert p.rows_left == 0u64
     assert p.stride > 0u64

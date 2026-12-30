@@ -68,9 +68,8 @@ def main():
                         assert picture.info.get("icc_profile", b"") == profile, (suffix, "profile")
                 if suffix == "bmp":
                     assert int.from_bytes(data[2:6], "little") == len(data)
-                    if profile:
-                        at = 14 + int.from_bytes(data[126:130], "little")
-                        assert data[at:at + int.from_bytes(data[130:134], "little")] == profile
+                    # The plain head, because Apple's programs refuse one with a profile.
+                    assert int.from_bytes(data[14:18], "little") == 40
             files += 1
 
         for width, height in SIZES:

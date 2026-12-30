@@ -185,6 +185,10 @@ priv fn ask_settings(app: mac.App) -> Next
             choose_folder(app, mut f, all.view_of())?
             continue
         }
+        if pressed == mac.Pressed.Colours {
+            f.open_colours()?
+            continue
+        }
         if pressed != mac.Pressed.Save {
             f.close()
             return if pressed == mac.Pressed.File { Next.File } else { Next.Nothing }
@@ -213,7 +217,7 @@ priv fn ask_settings(app: mac.App) -> Next
 }
 
 priv fn choose_folder(app: mac.App, mut f: mac.Form, all: [Setting])
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panels, mac.Forms }
+    needs { mac.System, mac.Shots, mac.Kit, mac.Panes, mac.Layers, mac.Panels, mac.Forms }
     fails { mac.Error } {
     for i in 0u64..all.len {
         if all[i].key != "savePath" { continue }

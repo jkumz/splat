@@ -11,6 +11,8 @@ const TYPES_MAX: u64 = 8u64
 const PROGRAMS_MAX: u64 = 12u64
 const ICON_SIDE: f64 = 16.0
 const RESPONSE_OK: i64 = 1i64
+/// What a panel answers when the program ends its question.
+const RESPONSE_STOP: i64 = -1_000i64
 const RESPONSE_CANCEL: i64 = 0i64
 const SHIFT_KEY: u64 = 0x2_0000u64
 const OWN_EVENTS: u64 = 1u64 << 15u64
@@ -129,19 +131,28 @@ fn App.add_edit_menu(a: App) needs { Shots, Kit, Layers, Menus, Panels } fails {
     Kit.drop(bar)
 }
 
-/// Shows a panel and gives its answer. In practice it presses its own button.
+/// Shows a panel and gives its answer. In practice the program ends the question itself, because
+/// the panel lives in another process and its button cannot be pressed from here.
 fn App.answer_of(a: App, panel: Object, practice: bool) -> Answer
-    needs { System, Shots, Kit, Layers, Panels } fails { Error } {
+    needs { System, Shots, Kit, Panes, Layers, Panels } fails { Error } {
     assert panel.raw != 0u64
     assert panel != a.app
     if practice {
         let modes = Shots.no_items(class(c"NSMutableArray")?)
         Panels.append(modes, Kit.text(class(c"NSString")?, c"NSModalPanelRunLoopMode"))
-        Panels.do_later(panel, Layers.selector(c"ok:"), 0u64, PRACTICE_SECONDS, modes)
+        Panels.do_later(a.app, Layers.selector(c"stopModal"), 0u64, PRACTICE_SECONDS, modes)
+        // The question ends only when an event follows.
+        if own_event(0i64) is .Some(e) {
+            Panels.do_later(
+                a.app, Layers.selector(c"postEvent:atStart:"), e.raw, 1.5 * PRACTICE_SECONDS,
+                modes,
+            )
+        }
     }
     let response = Panels.run(panel)
     if response == RESPONSE_CANCEL { return Answer.Cancelled }
-    if response != RESPONSE_OK { return Answer.Broken }
+    if practice { Kit.hide(panel, 0u64) }
+    if response != RESPONSE_OK && !(practice && response == RESPONSE_STOP) { return Answer.Broken }
     let .Some(url) = Panels.chosen(panel) else { return Answer.Broken }
     let .Some(path) = words_at(Panels.path_of(url)) else { return Answer.Broken }
     Answer.Chosen { path: path }
@@ -170,7 +181,8 @@ pub fn App.ask_where(
     a: App, mut seat: Seat, folder: str, name: str, types: [FileType], usual: u64,
     practice: bool,
 ) -> Answer
-    needs { System, Shots, Kit, Layers, Menus, Stage, Panels, std.sys.Clock } fails { Error } {
+    needs { System, Shots, Kit, Panes, Layers, Menus, Stage, Panels,
+        std.sys.Clock } fails { Error } {
     assert usual < types.len
     assert name.len() > 0u64
     let pool = a.open_pool()
@@ -285,7 +297,7 @@ pub fn App.ask_program(a: App, mut seat: Seat, kind: FileType, practice: bool) -
 
 /// Any program at all, from a panel. The caller keeps the pool.
 priv fn App.ask_any_program(a: App, practice: bool) -> Answer
-    needs { System, Shots, Kit, Layers, Menus, Panels } fails { Error } {
+    needs { System, Shots, Kit, Panes, Layers, Menus, Panels } fails { Error } {
     assert a.app.raw != 0u64
     a.add_edit_menu()?
     let panel = Panels.open_panel(class(c"NSOpenPanel")?)

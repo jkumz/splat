@@ -29,6 +29,21 @@ others() {
         [ -n "$number" ] && memory "$number" "$name $1"
     done
 }
+# Runs a program that has to end by itself in so many seconds.
+within() {
+    local seconds=$1 number start=$SECONDS
+    shift
+    "$@" & number=$!
+    while kill -0 $number 2> /dev/null; do
+        if [ $((SECONDS - start)) -ge "$seconds" ]; then
+            kill $number
+            echo "did not end by itself in $seconds seconds" >&2
+            return 1
+        fi
+        sleep 0.2
+    done
+    wait $number
+}
 pixels() { sips -s format bmp "$1" --out "$2" > /dev/null 2>&1 && [ -s "$2" ]; }
 
 colours() {
@@ -151,11 +166,12 @@ panels() {
     mkdir -p "$work/splat" "$work/chosen"
     printf '[General]\nsavePath=%s\nsaveAsFileExtension=jpg\nfilenamePattern=check %%Y\n' "$work/chosen" \
         > "$work/splat/splat.ini"
-    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=save ./splat gui 2> "$work/said")
+    # Without a guard somebody's click would end a panel that hangs, and hide the fault.
+    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=save within 15 ./splat gui 2> "$work/said")
     grep footprint "$work/said"
     case "$said" in */chosen/check\ 20[0-9][0-9].jpg) echo "PASS the save panel";; *) echo "FAIL the save panel: $said $(tail -1 "$work/said")";; esac
     sips -g format "$work/chosen/"* | tail -1
-    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=open ./splat gui 2> "$work/said")
+    said=$(XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=open within 15 ./splat gui 2> "$work/said")
     grep footprint "$work/said"
     case "$said" in *"/usr/bin/open -a "*.app*check*) echo "PASS Open With";; *) echo "FAIL Open With: $said $(tail -1 "$work/said")";; esac
 }
@@ -164,7 +180,7 @@ panels() {
 panel() {
     local want fonts
     echo "== The side panel, about 5 seconds. Hands off."
-    SPLAT_STATS=1 SPLAT_PRACTICE=panel ./splat gui -p "$work/panel.png" > /dev/null 2> "$work/said"
+    SPLAT_STATS=1 SPLAT_PRACTICE=panel within 20 ./splat gui -p "$work/panel.png" > /dev/null 2> "$work/said"
     cat "$work/said"
     fonts=$(sed -n 's/^fonts: \([0-9]*\), annotations: 1$/\1/p' "$work/said")
     if [ "${fonts:-0}" -gt 20 ]; then echo "PASS the list of fonts and of annotations"
@@ -194,7 +210,7 @@ settings() {
     echo "== The settings window, about 5 seconds. It fills itself in, saves and closes. Hands off."
     mkdir -p "$work/splat"
     printf '; mine\n[General]\njpegQuality=60\n' > "$file"
-    XDG_CONFIG_HOME="$work" SPLAT_PRACTICE=settings ./splat settings 2>&1
+    XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=settings within 15 ./splat settings 2>&1
     for line in "; mine" jpegQuality=60 saveAsFileExtension=tiff drawFontSize=12 fontFamily=Helvetica \
         saveLastRegion=true 'filenamePattern="ü %F"'; do grep -qxF "$line" "$file" || missing="$missing [$line]"; done
     # The system may round a colour by one step on its way through the window.
