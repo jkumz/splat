@@ -309,6 +309,13 @@ priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
     needs { core.Original, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, x11.Kernel,
         std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
     fails { Failure, files.Error, png.Error, std.sys.IoError } {
+    if s.place() is .Some(found) {
+        let r = found.0
+        let cut = files.Region {
+            width: r.right - r.left, height: r.bottom - r.top, left: r.left, top: r.top,
+        }
+        files.keep_last(files.Last { cut: cut, display: found.1 })
+    }
     if o.raw { provide { png.Sink.File(1i32) } { encode_edited(s, formats.PNG)? } }
     let copying = verdict == select.Verdict.Copy || o.copy
     let pinning = verdict == select.Verdict.Pin || o.pin

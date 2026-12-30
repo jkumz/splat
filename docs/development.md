@@ -34,7 +34,8 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 
 - If something else has the Print key, free it there or use `--hotkey Ctrl+Print`.
 - i3bar only shows icons of an older kind. The hotkey works without a tray, and `snixembed` can translate.
-- Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize` and `antialiasingPinZoom`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
+- Settings come from `~/.config/flameshot/flameshot.ini` first and from `~/.config/splat/splat.ini` second, in the same words, so the second one wins. It reads `savePath`, `filenamePattern`, `saveAsFileExtension`, `jpegQuality`, `fontFamily`, `showDesktopNotification`, `disabledTrayIcon`, `drawColor`, `drawThickness`, `drawRectangleSize`, `drawMarkerSize`, `drawFontSize`, `drawCircleCounterSize`, `drawPixelateSize`, `antialiasingPinZoom` and `saveLastRegion`. It never writes Flameshot's file. The background program reads it when it starts, each capture reads it anew.
+- The Move tool, Ctrl+M, moves the selection from anywhere. The last selection is kept in `splat/region` in the cache folder, for `--last-region`.
 - In the text tool, Ctrl+V pastes.
 - The Pin button, or `--pin`, keeps a picture on the screen. Drag it, zoom with the wheel, turn it with R and L, set its opacity with 1 to 9 and 0, close it with Esc. Right click opens a menu that also copies and saves; the line around the picture then turns green, or red if it failed.
 

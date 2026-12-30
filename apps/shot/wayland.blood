@@ -71,7 +71,7 @@ priv fn pointed(mut d: way.Desk) -> u64
 }
 
 /// The user's region inside of `area`.
-pub fn crop(area: raster.Rect, r: Region) -> raster.Rect fails { Failure } {
+pub fn crop(area: raster.Rect, r: files.Region) -> raster.Rect fails { Failure } {
     let left = area.left + r.left
     let top = area.top + r.top
     assert r.width > 0i64 && r.height > 0i64

@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-USUAL = {"folder": "", "font": "", "notices": "true", "tray": "true", "smooth": "true", "colour": "none",
-         "sizes": "0 " * 12, "hotkey": "",
+USUAL = {"folder": "", "font": "", "notices": "true", "tray": "true", "smooth": "true", "again": "false", "colour": "none",
+         "sizes": "0 " * 13, "hotkey": "",
          "pattern": "", "format": "png 75"}
 
 with tempfile.TemporaryDirectory(prefix="a b") as base:
@@ -37,10 +37,10 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means(text)
     # Every line that is only commented out works once the sign is gone.
     options = [line[1:] for line in text.splitlines() if line.startswith(";") and "=" in line and line[1] != " "]
-    assert len(options) == 11, options
+    assert len(options) == 12, options
     means("\n".join(line[1:] if line[1:] in options else line for line in text.splitlines()), tray="false",
-          font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", colour="255 0 0", hotkey="Ctrl+Shift+X",
-          sizes="3 3 3 3 0 3 0 8 0 0 3 3 ")
+          font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", again="true", colour="255 0 0", hotkey="Ctrl+Shift+X",
+          sizes="3 3 3 3 0 3 0 8 0 0 3 0 3 ")
     file.write_text("mine")
     assert run("new").strip() == path and file.read_text() == "mine", "a file that exists stays as it is"
     means(f"[General]\nsavePath={kept}\n", folder=str(kept))
@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     stock.parent.mkdir()
     theirs = "[General]\ndisabledTrayIcon=true\ndrawColor=#00ff00\ndrawThickness=7\nfilenamePattern=%H\n"
     stock.write_text(theirs)
-    sevens = "7 7 7 7 0 7 0 0 0 0 7 7 "
+    sevens = "7 7 7 7 0 7 0 0 0 0 7 0 7 "
     means("", tray="false", colour="0 255 0", sizes=sevens, pattern="%H")
     means("[General]\ndisabledTrayIcon=false\ndrawColor=red\ndrawThickness=2\n", colour="0 255 0",
           sizes=sevens.replace("7", "2"), pattern="%H")
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     assert "tray=false" in run(XDG_CONFIG_HOME=str(other)) and "tray=true" in run(XDG_CONFIG_HOME="x", cwd=base)
     # Each size goes to its own tools and to no others.
     for key, places in {"Rectangle": [4], "Marker": [6], "CircleCounter": [8], "Pixelate": [9]}.items():
-        means(f"draw{key}Size=5", sizes="".join("5 " if i in places else "0 " for i in range(12)))
+        means(f"draw{key}Size=5", sizes="".join("5 " if i in places else "0 " for i in range(13)))
 
 def name(pattern, seconds):
     return subprocess.run([sys.argv[1], "name", pattern, str(seconds)], capture_output=True, text=True, check=True).stdout[:-1]

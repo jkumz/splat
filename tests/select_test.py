@@ -50,6 +50,10 @@ def session(rng, monitors, real):
         elif what == 7 and not real:
             lines.append("m %d %d" % inside[0])
             lines.append("p %d %d %d" % (rng.choice([4, 5]), *inside[0]))
+        elif what == 8 and rng.random() < 0.5:
+            lines.append("k 109 2")
+            drag(*inside)
+            lines.append("k 109 2")
         elif what == 8:
             lines.append(f"k {rng.choice([258, 259, 260, 261])} {rng.choice([0, 1])}")
         elif not real:

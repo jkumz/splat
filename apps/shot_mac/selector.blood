@@ -35,17 +35,25 @@ fn Front.now_ms(f: Front) -> u64 {
 }
 
 /// Covers all displays of the row. The one that is under the pointer becomes dark.
-pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options) -> Front
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes } fails { mac.Error } {
+pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, names: [u32]) -> Front
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.sys.Env, std.sys.Fs,
+        std.os.Libc }
+    fails { Failure, mac.Error } {
     let shelf = wall.shelf
     let whole = raster.Rect { left: 0i64, top: 0i64, right: shelf.width, bottom: shelf.height }
     let monitors: Vec<raster.Rect> = []
     for i in 0u64..shelf.count { monitors.push(area_of(shelf.stands[i])) }
     let (x, y) = wall.pointer()?
+    let preset = preset_of(shelf, shelf.find(x, y) ?? 0u64, o, names)?
+    // The selector works on the display of this place.
+    if preset is .Some(box) {
+        x = box.left
+        y = box.top
+    }
     let start = select.Start {
         scale: shelf.scale(shelf.find(x, y) ?? 0u64), monitors: move monitors,
         at: overlay.Place { x: x, y: y }, output: has_wish(o) || o.pin,
-        hasty: false, sizes: o.sizes, colour: o.colour, preset: .None, font: o.font.clone(),
+        hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
     }
     let inner = select.Selector.new(move start, whole)
     for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }
@@ -56,6 +64,32 @@ pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options) -> Front
         plain: std.Vec.filled<u8>(mac.CELL_SIZE, 0u8), started_ns: std.perf.now_ns(),
         shape: .None, clear: .None, trace: Trace.new(),
     }
+}
+
+/// What is selected from the start: a part of the display with the pointer, or what was selected
+/// last, if its display is still there.
+priv fn preset_of(shelf: mac.Shelf, pointed: u64, o: Options, names: [u32]) -> Option<raster.Rect>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Failure } {
+    assert pointed < shelf.count
+    let on = pointed
+    let wanted = o.cut
+    if o.again && files.read_last() is .Some(last) {
+        for i in 0u64..shelf.count {
+            if names[i].to_u64() != last.display { continue }
+            on = i
+            wanted = .Some(last.cut)
+        }
+    }
+    let .Some(cut) = wanted else { return .None }
+    let stand = shelf.stands[on]
+    let .Some(r) = cut.within(stand.width, stand.height) else {
+        if o.again { return .None }
+        fail Failure.Outside
+    }
+    let left = stand.left + r.left
+    let top = stand.top + r.top
+    assert r.width > 0i64
+    .Some(raster.Rect { left: left, top: top, right: left + r.width, bottom: top + r.height })
 }
 
 /// The display that the picture comes from.
@@ -74,7 +108,7 @@ pub fn Front.run(mut f: Front) -> select.Verdict
         std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe, std.sys.Env, std.sys.Stdio,
         std.os.Libc }
     fails { mac.Error, store.Error } {
-    let verdict = select.Verdict.Open
+    let verdict = f.inner.first_verdict()
     let is_seen = false
     let practice = Practice.new()
     while verdict == select.Verdict.Open {

@@ -11,11 +11,11 @@ const KNOB_COLOUR: raster.Colour =
 const DIM: u32 = 65u32
 const LETTER_SIZE: i64 = 13i64
 
-const TIPS: [str; 18] = [
+const TIPS: [str; 19] = [
     "Pencil (P)", "Line (D)", "Arrow (A)", "Box outline (S)", "Filled box (R)", "Ellipse (C)",
-    "Marker (M)", "Text (T)", "Counter", "Pixelate (B)", "Invert (I)", "Undo (Ctrl+Z)",
-    "Redo (Ctrl+Shift+Z)", "Copy (Ctrl+C)", "Save (Ctrl+S)", "Exit (Ctrl+Q)", "Pin to the desktop",
-    "Accept (Enter)",
+    "Marker (M)", "Text (T)", "Counter", "Pixelate (B)", "Invert (I)",
+    "Move the selection (Ctrl+M)", "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", "Copy (Ctrl+C)",
+    "Save (Ctrl+S)", "Exit (Ctrl+Q)", "Pin to the desktop", "Accept (Enter)",
 ]
 
 const HELP_LINES: u64 = 6u64
@@ -413,7 +413,7 @@ priv fn paint_bar(
 }
 
 priv fn tip_of(look: Look, b: Button) -> str {
-    assert TIPS.len() == 18u64
+    assert TIPS.len() == 19u64
     if b == Button.Text && look.no_text { return "Text needs HarfBuzz 7 and a font" }
     TIPS[b.icon()]
 }

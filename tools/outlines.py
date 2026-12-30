@@ -11,9 +11,16 @@ from fontTools.svgLib.path import parse_path
 from fontTools.ttLib import TTFont
 source, fonts = sys.argv[1:3]
 ICONS = ["pencil", "line", "arrow-bottom-left", "square-outline", "square", "circle-outline",
-         "marker", "format-text", "circlecount-outline", "pixelate", "invert", "undo-variant",
-         "redo-variant", "content-copy", "content-save", "close", "pin",
+         "marker", "format-text", "circlecount-outline", "pixelate", "invert", "cursor-move",
+         "undo-variant", "redo-variant", "content-copy", "content-save", "close", "pin",
          "accept"]
+# From the same Material icons, but not in Flameshot's folder.
+MORE = {
+    "cursor-move": "M13,6V11H18V7.75L22.25,12L18,16.25V13H13V18H16.25L12,22.25L7.75,18H11V13H6V16.25"
+                   "L1.75,12L6,7.75V11H11V6H7.75L12,1.75L16.25,6H13Z",
+    "open-in-new": "M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5"
+                   "A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z",
+}
 data, index, widths = bytearray(), [], []
 
 def point(p):
@@ -59,6 +66,10 @@ for code in range(48, 58):
     add(*letter(bold, code, flip))
 for name in ICONS:
     out, pen = pens(Transform(100, 0, 0, 100, 0, 0))
+    if name in MORE:
+        parse_path(MORE[name], pen)
+        add(out.value, 2400)
+        continue
     root = E.parse(f"{source}/data/img/material/black/{name}.svg").getroot()
     view = [float(v) for v in (root.get("viewBox") or "0 0 24 24").split()]
     assert view == [0, 0, 24, 24], (name, view)

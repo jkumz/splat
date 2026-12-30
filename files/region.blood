@@ -1,0 +1,93 @@
+/// A part of a display as text, and the one that was used last.
+namespace files
+
+const DIGITS_MAX: u64 = 5u64
+const LAST_SIZE_MAX: u64 = 64u64
+const PLUS: u8 = 43u8
+const LETTER_X: u8 = 120u8
+
+/// In pixels, from the display's upper left corner.
+@derive(Copy, Eq)
+pub struct Region { pub width: i64, pub height: i64, pub left: i64, pub top: i64 }
+
+/// `display` is whatever number tells the program which one it was.
+@derive(Copy, Eq)
+pub struct Last { pub cut: Region, pub display: u64 }
+
+/// Reads `WxH+X+Y`.
+pub fn read_region(text: str) -> Option<Region> {
+    let values: [i64; 4] = [0i64; 4]
+    let part: u64 = 0u64
+    let digits: u64 = 0u64
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        let border = if part == 0u64 { LETTER_X } else { PLUS }
+        if c == border && digits > 0u64 && part < 3u64 {
+            part += 1u64
+            digits = 0u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 || digits == DIGITS_MAX { return .None }
+        values[part] = values[part] * 10i64 + (c - 48u8).to_i64()
+        digits += 1u64
+    }
+    if part < 3u64 || digits == 0u64 { return .None }
+    let r = Region {
+        width: values[0u64], height: values[1u64], left: values[2u64], top: values[3u64],
+    }
+    if r.width == 0i64 || r.height == 0i64 { return .None }
+    assert r.width > 0i64 && r.height > 0i64
+    assert r.left >= 0i64 && r.top >= 0i64
+    .Some(r)
+}
+
+/// What is left of it on a display of this size, if anything.
+pub fn Region.within(r: Region, width: i64, height: i64) -> Option<Region> {
+    assert width > 0i64
+    assert height > 0i64
+    if r.left >= width || r.top >= height { return .None }
+    .Some(Region {
+        width: std.num.min(r.width, width - r.left), height: std.num.min(r.height, height - r.top),
+        left: r.left, top: r.top,
+    })
+}
+
+/// The folder for what may be lost, as the system names it.
+priv fn cache_folder() -> str needs { std.sys.Env, std.os.Libc } {
+    let own = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if own.starts_with("/") { return own }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let apple = "${home}/Library/Caches"
+    assert apple.len() > home.len()
+    if is_folder(apple) { apple } else { "${home}/.cache" }
+}
+
+/// Remembers a region for the next time. If that fails, nothing is lost but the comfort.
+pub fn keep_last(last: Last) needs { std.sys.Env, std.os.Libc } {
+    let r = last.cut
+    assert r.width > 0i64
+    assert r.height > 0i64
+    let folder = cache_folder()
+    let own = "${folder}/splat"
+    // They may exist already.
+    for path in [folder, own.clone()] { std.os.mkdir(path, 448u32) catch { _ => () } }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
+    let file = std.os.open_bytes("${own}/region", flags, 384u32) catch { _ => return }
+    let text = std.bytes.of_str("${r.width}x${r.height}+${r.left}+${r.top} ${last.display}\n")
+    std.os.write_raw_all(file.borrow().raw_fd(), text.view_of()) catch { _ => () }
+    try { std.os.close(move file)? } catch { _ => () }
+}
+
+pub fn read_last() -> Option<Last> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let path = "${cache_folder()}/splat/region"
+    assert path.len() > 0u64
+    let data = std.sys.Fs.read_regular_bounded(path, LAST_SIZE_MAX) catch { _ => return .None }
+    let text = std.bytes.to_str(data.view_of()) catch { _ => return .None }
+    let gap = text.find(" ") catch { _ => return .None }
+    let .Some(cut) = read_region(text[0u64..gap].clone()) else { return .None }
+    let end = if text.ends_with("\n") { text.len() - 1u64 } else { text.len() }
+    if end <= gap { return .None }
+    let display = std.text.parse_u64(text[gap + 1u64..end]) catch { _ => return .None }
+    assert cut.width > 0i64
+    .Some(Last { cut: cut, display: display })
+}

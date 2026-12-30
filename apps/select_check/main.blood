@@ -338,7 +338,7 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
     }
     let start = select.Start {
         scale: scales[0u64], monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
-        output: true, hasty: false, sizes: [0u32; 12], colour: .None, preset: .None, font: "",
+        output: true, hasty: false, sizes: [0u32; 13], colour: .None, preset: .None, font: "",
     }
     let size = raster.Rect {
         left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),

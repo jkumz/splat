@@ -9,9 +9,9 @@ pub service Rows {
     fn read_row(y: u64, mut pixels: [u8])
 }
 
-/// The display as it was.
-layer Whole: Rows needs { core.Original } {
-    fn read_row(y: u64, mut pixels: [u8]) { core.Original.read(0u64, y, mut pixels) }
+/// The display as it was, from this pixel on.
+layer Whole(left: u64, top: u64): Rows needs { core.Original } {
+    fn read_row(y: u64, mut pixels: [u8]) { core.Original.read(left, top + y, mut pixels) }
 }
 
 /// The selected part with what was drawn on it.

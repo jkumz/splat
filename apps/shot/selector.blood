@@ -71,8 +71,8 @@ pub fn scale_of(dpi: Option<u64>) -> f64 {
 /// Copies the desktop, then covers every monitor with a window that shows the copy.
 pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Options)
     -> (Front, Desktop)
-    needs { host.Sys, x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Random,
-        std.sys.Clock }
+    needs { host.Sys, x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        std.sys.Random, std.sys.Clock }
     fails { Failure, x11.Error, std.os.Errno } {
     let dpi = link.text_dpi()?
     assert o.gui
@@ -108,21 +108,33 @@ pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Optio
 
 priv fn whole_desktop() -> Options {
     Options {
-        gui: true, geometry: false, hasty: false, whole: true, monitor: .None, path: "",
-        raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false, hold: false,
+        gui: true, geometry: false, hasty: false, again: false, whole: true, monitor: .None,
+        path: "", raw: false, delay_ms: 0u64, crop: .None, help: false, font: "", copy: false,
+        hold: false,
         pins: false, pack: false, pin: false, stay: false, hotkey: .None, tray: false,
         notices: false, tell: false, folder: "",
-        sizes: [0u32; 12], colour: .None, smooth: true,
+        sizes: [0u32; 13], colour: .None, smooth: true,
         style: files.usual_style(),
     }
 }
 
 /// Puts the command line and the settings into the selector's words.
 pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overlay.Place)
-    -> select.Start fails { Failure } {
+    -> select.Start needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Failure } {
     assert monitors.len() > 0u64
     let area = select.monitor_at(monitors.view_of(), at)
     let preset: Option<raster.Rect> = .None
+    let from = at
+    if o.again && files.read_last() is .Some(last) && last.display < monitors.len() {
+        let on = monitors[last.display]
+        if last.cut.within(on.right - on.left, on.bottom - on.top) is .Some(r) {
+            // The selector works on the monitor of this place.
+            from = overlay.Place { x: on.left + r.left, y: on.top + r.top }
+            preset = .Some(raster.Rect {
+                left: from.x, top: from.y, right: from.x + r.width, bottom: from.y + r.height,
+            })
+        }
+    }
     if o.crop is .Some(r) {
         let box = raster.Rect {
             left: area.left + r.left, top: area.top + r.top,
@@ -133,7 +145,7 @@ pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overla
     }
     assert scale >= 1.0
     select.Start {
-        scale: scale, monitors: move monitors, at: at,
+        scale: scale, monitors: move monitors, at: from,
         output: o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin,
         hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
     }
@@ -153,7 +165,7 @@ pub fn Front.run(mut s: Front) -> select.Verdict
     fails { Failure, x11.Error, store.Error, std.os.Errno } {
     assert s.held
     assert !s.covered
-    let verdict = select.Verdict.Open
+    let verdict = s.inner.first_verdict()
     while verdict == select.Verdict.Open {
         x11.keep_alive(ALIVE_SECONDS)
         let done = s.inner.work(s.now_ms())?

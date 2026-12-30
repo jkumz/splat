@@ -39,7 +39,7 @@ pub struct Cover {
 
 /// Takes the pictures, then covers every monitor with its own.
 fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
-    needs { host.Sys, std.os.Libc, std.sys.Random }
+    needs { host.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random }
     fails { Failure, way.Error, std.os.Errno } {
     assert o.gui
     let d = way.Desk.new(socket)
@@ -86,7 +86,7 @@ pub fn Cover.run(mut s: Cover) -> select.Verdict
     needs { host.Sys, x11.Kernel, core.Original, store.Disk, std.os.FdAtSys, typeset.Dl,
         typeset.Hb, std.Unsafe, std.sys.Env, std.os.Libc }
     fails { way.Error, store.Error, std.os.Errno } {
-    let verdict = select.Verdict.Open
+    let verdict = s.inner.first_verdict()
     assert s.lit is .None
     while verdict == select.Verdict.Open {
         x11.keep_alive(ALIVE_SECONDS)

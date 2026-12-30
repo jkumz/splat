@@ -13,7 +13,7 @@ const ALARM_SECONDS: u32 = 60u32
 const APP_PART: str = ".app/Contents/MacOS/"
 
 pub enum Failure {
-    Permission, Several, Missing { count: u64 }, Cancelled
+    Permission, Several, Outside, Missing { count: u64 }, Cancelled
     /// Where the picture was saved instead.
     NotCopied { path: str }
 }
@@ -27,12 +27,22 @@ priv fn shoot(number: u32, o: Options) -> str
     let surface = mac.capture(number, 1i64)?
     defer { surface.drop() }
     let size = Size { width: surface.width, height: surface.height }
+    let left: u64 = 0u64
+    let top: u64 = 0u64
+    if o.cut is .Some(wanted) {
+        let .Some(r) = wanted.within(size.width.to_i64(), size.height.to_i64()) else {
+            fail Failure.Outside
+        }
+        size = Size { width: r.width.to_u64(), height: r.height.to_u64() }
+        left = r.left.to_u64()
+        top = r.top.to_u64()
+    }
     let profile = mac.profile_of(number)?
     let from = surface.lock()?
     provide { Frozen(row_of(surface, from)) } {
-        provide { Whole } {
+        provide { Whole(left, top) } {
             let note = Note {
-                left: 0u64, top: 0u64, display: number, display_width: size.width,
+                left: left, top: top, display: number, display_width: surface.width,
                 size: pin.Size { width: size.width, height: size.height },
             }
             let pinned = o.pin && pin_it(note)
@@ -80,8 +90,8 @@ priv fn try_capture(all: mac.Displays, i: u64) -> Option<mac.Surface>
 priv fn draw(o: Options) -> str
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
-        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock,
-        std.sys.Random, std.sys.Stdio }
+        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
     assert o.gui
@@ -100,7 +110,7 @@ priv fn draw(o: Options) -> str
     let scratch = store.open_scratch(std.sys.Env.var("TMPDIR") ?? "/tmp")?
     defer { try { std.os.close(move scratch)? } catch { _ => () } }
     provide { Frozen(row), store.Disk.File(scratch.borrow().raw_fd()) } {
-        let f = open_front(move wall, app, o)?
+        let f = open_front(move wall, app, o, names)?
         let verdict = f.run()?
         assert verdict != select.Verdict.Open
         let _ = mac.System.alarm(ALARM_SECONDS)
@@ -124,6 +134,13 @@ priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict
     assert area.meet(area_of(stand)) == area
     let size = Size {
         width: (area.right - area.left).to_u64(), height: (area.bottom - area.top).to_u64(),
+    }
+    if f.inner.place() is .Some(found) {
+        let r = found.0
+        let cut = files.Region {
+            width: r.right - r.left, height: r.bottom - r.top, left: r.left, top: r.top,
+        }
+        files.keep_last(files.Last { cut: cut, display: number.to_u64() })
     }
     let to_pin = verdict == select.Verdict.Pin || verdict == select.Verdict.Accept && o.pin
     let pinned = to_pin && pin_part(f.inner, area, stand, number)
@@ -161,8 +178,8 @@ priv fn say_footprint() needs { mac.System, std.sys.Stdio } {
 priv fn run(o: Options)
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
-        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock,
-        std.sys.Random, std.sys.Stdio }
+        typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
     assert o.delay_ms <= DELAY_MAX
@@ -299,6 +316,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
                 store.Error.Disk | store.Error.Corrupt => return stop("the disk failed"),
                 std.os.Errno { code } => return stop("no temporary file, error ${code}"),
                 Failure.Several => return stop("-r takes one display, use screen"),
+                Failure.Outside => return stop("the region lies outside the display"),
                 Failure.Missing { count } => return stop("there are ${count} displays, from 0 on"),
                 files.Error.Suffix => return stop(BAD_SUFFIX),
                 files.Error.Open(code) => return stop("cannot make the file, error ${code}"),

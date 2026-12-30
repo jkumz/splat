@@ -23,7 +23,7 @@ pub struct Start {
     /// Letting go of the button finishes at once.
     pub hasty: bool
     /// Tool sizes from the settings, 0 for none.
-    pub sizes: [u32; 12]
+    pub sizes: [u32; 13]
     pub colour: Option<raster.Colour>
     /// Selected from the start, inside the desktop.
     pub preset: Option<raster.Rect>
@@ -88,6 +88,14 @@ pub fn Selector.new(move start: Start, size: raster.Rect) -> Selector {
         writer: Writer.new(start.font.clone()), wants_paste: false, tile: raster.Tile.new(),
         shown: look, next: (0u64, 0i64, 0i64), active_ms: 0u64,
     }
+}
+
+/// What is decided before the user does anything: with a selection from the start there may be
+/// nothing left to do.
+pub fn Selector.first_verdict(s: Selector) -> Verdict {
+    assert !s.session.locked
+    assert !s.session.typing
+    if s.session.hasty && s.session.look.selected { Verdict.Accept } else { Verdict.Open }
 }
 
 /// The monitor at a place. Places between monitors belong to the first one.
@@ -408,6 +416,22 @@ pub fn Selector.result(s: Selector) -> raster.Rect {
     assert !r.is_empty()
     assert r.meet(s.size) == r
     r
+}
+
+/// The selection within its monitor, and which monitor that is. None if nothing was selected.
+pub fn Selector.place(s: Selector) -> Option<(raster.Rect, u64)> {
+    if !s.session.look.selected { return .None }
+    let area = s.session.look.area
+    let r = s.result()
+    assert r.meet(area) == r
+    for i in 0u64..s.monitors.len() {
+        if s.monitors[i] != area { continue }
+        return .Some((raster.Rect {
+            left: r.left - area.left, top: r.top - area.top,
+            right: r.right - area.left, bottom: r.bottom - area.top,
+        }, i))
+    }
+    assert false
 }
 
 /// The selection as stock prints it, relative to its monitor.

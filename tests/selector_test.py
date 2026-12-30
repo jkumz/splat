@@ -16,6 +16,7 @@ if WAYLAND:
 else:
     from xclient import Client
 os.makedirs(work, exist_ok=True)
+os.environ["XDG_CACHE_HOME"] = os.path.abspath(work)
 for name in os.listdir(work):
     if name.endswith(".png"):
         os.remove(f"{work}/{name}")
@@ -188,7 +189,36 @@ def check_adjusting():
     assert got == (whole[2] - 100, whole[3] - 80, 100, 80), got
     assert result(make, lambda: x.key(BACKSPACE, "control")) == whole
     assert result(args=("--region", "50x40+7+9")) == (7, 9, 50, 40)
-    print("ok moving, pulling, keys, --region")
+    # What was selected last comes back, on its own monitor. Nothing is needed for -s to take it.
+    make_far = lambda: x.drag((mx + 20, my + 30), (mx + 30, my + 30), (mx + 219, my + 129))
+    assert result(make_far) == (20, 30, 200, 100)
+    assert result(args=("--last-region",)) == (20, 30, 200, 100)
+    p = start("--last-region")
+    x.key(ESCAPE)
+    end(p, 2)
+    for more in (["--region", "50x40+7+9"], ["--last-region"]):
+        r = subprocess.run([shot, "gui", "-s", "-g", "-r", *more], capture_output=True, timeout=20)
+        assert r.returncode == 0, r.stderr
+        raw = f"{work}/again.png"
+        with open(raw, "wb") as f:
+            f.write(r.stdout)
+        equal(load(raw), crop(desktop, (mx + 7, my + 9, mx + 57, my + 49)), f"-s {more}")
+    assert subprocess.run([shot, "gui", "--region", "5x5+99999+0"], timeout=20, capture_output=True).returncode == 1
+    cache = os.path.join(os.environ["XDG_CACHE_HOME"], "splat/region")
+    with open(cache) as f:
+        assert f.read().startswith("50x40+7+9 ")
+    for bad in ("", "50x40+7+9", "5x5+99999+0 0\n", "50x40+7+9 99\n", "50x40+7+9 x\n", "0x4+7+9 0", "50x40+7 0"):
+        with open(cache, "w") as f:
+            f.write(bad)
+        assert result(args=("--last-region",)) == whole, bad
+    # With the tool every drag moves the selection, and the wheel means nothing.
+    move = lambda: x.key("m", "control")
+    drag = lambda: x.drag((mx + 20, my + 20), (mx + 25, my + 20), (mx + 60, my + 5))
+    assert result(make, move, drag) == (340, 185, 300, 200)
+    assert result(make, move, move, lambda: x.drag((mx + 310, my + 210), (mx + 320, my + 210), (mx + 320, my + 220))) \
+        == (310, 210, 300, 200), "and without it a drag inside does"
+    assert result(move, make) == (300, 200, 300, 200), "nothing to move yet"
+    print("ok moving, pulling, keys, --region, --last-region")
 
 def check_modes():
     p = start("-s", "-r")

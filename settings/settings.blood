@@ -2,8 +2,9 @@
 /// has the same words and goes before it. What the command line says goes before both.
 namespace settings
 
-/// Which tools share each size, by their place on the bar. Place 11 is no tool at all.
-const THICKNESS: u32 = 0b1100_0010_1111u32
+/// Which tools share each size, by their place on the bar. Place 11 has no size, and
+/// place 12 is no tool at all.
+const THICKNESS: u32 = 0b1_0100_0010_1111u32
 const RECTANGLE: u32 = 1u32 << 4u32
 const MARKER: u32 = 1u32 << 6u32
 const FONT: u32 = 1u32 << 7u32
@@ -21,8 +22,10 @@ pub struct Settings {
     pub tray: bool
     /// Zoomed pins are smooth.
     pub smooth: bool
+    /// Selecting starts with what was selected last.
+    pub again: bool
     pub colour: Option<raster.Colour>
-    pub sizes: [u32; 12]
+    pub sizes: [u32; 13]
     /// How files are called, and their kind.
     pub style: files.Style
     /// The key for a screenshot as Qt writes it, or empty.
@@ -31,8 +34,8 @@ pub struct Settings {
 
 pub fn usual() -> Settings {
     let s = Settings {
-        folder: "", font: "", notices: true, tray: true, smooth: true, colour: .None,
-        sizes: [0u32; 12], hotkey: "",
+        folder: "", font: "", notices: true, tray: true, smooth: true, again: false, colour: .None,
+        sizes: [0u32; 13], hotkey: "",
         style: files.usual_style(),
     }
     assert s.folder.len() == 0u64
@@ -76,6 +79,7 @@ priv fn Settings.take(mut s: Settings, b: [u8]) needs { std.os.Libc } {
     s.notices = switch_in(b, "showDesktopNotification", s.notices)
     s.tray = !switch_in(b, "disabledTrayIcon", !s.tray)
     s.smooth = switch_in(b, "antialiasingPinZoom", s.smooth)
+    s.again = switch_in(b, "saveLastRegion", s.again)
     if ini.find(b, "drawColor") is .Some(name) {
         if colour_of(name) is .Some(colour) { s.colour = .Some(colour) }
     }
@@ -108,11 +112,11 @@ priv fn switch_in(b: [u8], key: str, now: bool) -> bool {
 
 priv fn set_sizes(mut s: Settings, tools: u32, text: Option<str>) {
     assert tools > 0u32
-    assert tools < 1u32 << 12u32
+    assert tools < 1u32 << 13u32
     let .Some(digits) = text else { return }
     let size = std.text.parse_u64(digits) catch { _ => return }
     if size == 0u64 || size > 0x7FFF_FFFFu64 { return }
-    for i in 0u32..12u32 {
+    for i in 0u32..13u32 {
         if ((tools >> i) & 1u32) == 1u32 { s.sizes[i.to_u64()] = size.to_u32() }
     }
 }
@@ -155,6 +159,8 @@ const TEMPLATE: str = "; Settings of Splat, in the words of Flameshot. They go b
 ;drawFontSize=8
 ;fontFamily=Helvetica Neue
 ;antialiasingPinZoom=false
+; Start with what was selected last.
+;saveLastRegion=true
 
 [Shortcuts]
 ; Ctrl is Command, Meta is Control, Alt is Option.

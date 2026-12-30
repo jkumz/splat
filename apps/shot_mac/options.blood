@@ -6,9 +6,11 @@ pub const HELP: str = "Take a screenshot on macOS.
 usage: splat [stay] [--hotkey KEY] [--no-tray]
        splat login  [--hotkey KEY | --off]
        splat settings | folder
-       splat gui    [-c] [--pin] [-p PATH] [-r] [-g] [-d MS]
+       splat gui    [-c] [--pin] [-p PATH] [-r] [-g] [-s] [-d MS]
+                       [--region WxH+X+Y | --last-region]
        splat full   [-p PATH] [-r] [-d MS]
        splat screen [-n NUMBER] [-c] [--pin] [-p PATH] [-r] [-d MS]
+                       [--region WxH+X+Y]
 
   stay             stay in the background and start gui with a hotkey, the same as no command
   --hotkey KEY     such as Cmd+Shift+X (the default), Ctrl+Alt+S or F13. Letters are
@@ -25,6 +27,10 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   -c, --clipboard  copy the picture
   --pin            keep the picture on the screen, on top (gui, screen)
   -g, --print-geometry  print the selection as WxH+X+Y (gui)
+  -s, --accept-on-select  finish as soon as an area is selected (gui)
+  --region WxH+X+Y  only this part of the display, in pixels as -g prints them. With gui it is
+                   selected at the start, and with -s as well it is taken at once
+  --last-region    the same with what was selected last (gui)
   -p, --path PATH  folder, or a file that ends in .png, .jpg, .bmp, .ppm or .tiff
                    (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output (one display only)
@@ -61,7 +67,7 @@ pub struct Options {
     pub font: str
     pub smooth: bool
     pub colour: Option<raster.Colour>
-    pub sizes: [u32; 12]
+    pub sizes: [u32; 13]
     /// The key from the command line.
     pub hotkey: Option<mac.Chord>
     pub gui: bool
@@ -74,6 +80,11 @@ pub struct Options {
     pub pin: bool
     pub copy: bool
     pub geometry: bool
+    /// Ends as soon as something is selected.
+    pub hasty: bool
+    pub cut: Option<files.Region>
+    /// Start with what was selected last.
+    pub again: bool
     pub number: Option<u64>
     pub path: str
     pub raw: bool
@@ -122,11 +133,26 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     let s = settings.read()
     o.folder = s.folder.clone()
     o.style = s.style
+    if o.gui && s.again && o.cut is .None { o.again = true }
     o.font = s.font.clone()
     o.smooth = s.smooth
     o.colour = s.colour
     o.sizes = s.sizes
-    assert o.sizes.len == 12u64
+    assert o.sizes.len == 13u64
+}
+
+/// Refuses options that do not go together.
+priv fn check(o: Options) fails { Usage } {
+    assert !o.stay
+    assert o.login == Login.None
+    if (o.full || o.gui) && o.number is .Some(_) { fail Usage.Bad("-n goes with screen") }
+    if (o.geometry || o.hasty || o.again) && !o.gui {
+        fail Usage.Bad("-g, -s and --last-region go with gui")
+    }
+    if o.cut is .Some(_) && (o.full || o.again) {
+        fail Usage.Bad("--region goes with screen and gui, and not with --last-region")
+    }
+    if (o.copy || o.pin) && o.full { fail Usage.Bad("-c and --pin take one display, use screen") }
 }
 
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
@@ -134,9 +160,11 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         login: Login.None, key_text: "", hotkey: .None, stay: false, no_tray: false,
         edit: false, show_folder: false, folder: "", style: files.usual_style(),
         font: "", smooth: true, colour: .None,
-        sizes: [0u32; 12], gui: false, pins: false,
+        sizes: [0u32; 13], gui: false, pins: false,
         pack: false, pin: false, full: false, copy: false,
-        geometry: false, number: .None, path: "", raw: false, delay_ms: 0u64, help: false,
+        geometry: false, hasty: false, cut: .None, again: false, number: .None, path: "",
+        raw: false,
+        delay_ms: 0u64, help: false,
     }
     let login = args.len() > 0u64 && args[0u64] == "login"
     if login { o.login = Login.On }
@@ -165,6 +193,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
             "-c" | "--clipboard" => { o.copy = true; true }
             "--pin" => { o.pin = true; true }
             "-g" | "--print-geometry" => { o.geometry = true; true }
+            "-s" | "--accept-on-select" => { o.hasty = true; true }
+            "--last-region" => { o.again = true; true }
             "-h" | "--help" => { o.help = true; true }
             _ => false,
         }
@@ -176,12 +206,16 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
             "-p" | "--path" => { o.path = value.clone() }
             "-d" | "--delay" => { o.delay_ms = number_from(value, DELAY_MAX)? }
             "-n" | "--number" => { o.number = .Some(number_from(value, 1_000u64)?) }
+            "--region" => {
+                o.cut = files.read_region(value)
+                if o.cut is .None {
+                    fail Usage.Bad("--region must look like 800x600+10+20, not ${value}")
+                }
+            }
             _ => fail Usage.Bad("unknown option ${name}"),
         }
     }
-    if (o.full || o.gui) && o.number is .Some(_) { fail Usage.Bad("-n goes with screen") }
-    if o.geometry && !o.gui { fail Usage.Bad("-g goes with gui") }
-    if (o.copy || o.pin) && o.full { fail Usage.Bad("-c and --pin take one display, use screen") }
+    check(o)?
     assert o.delay_ms <= DELAY_MAX
     o
 }

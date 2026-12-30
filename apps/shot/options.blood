@@ -26,7 +26,9 @@ usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
   -g, --print-geometry  print the selection as WxH+X+Y (gui)
   -s, --accept-on-select  finish as soon as an area is selected (gui)
   --font FAMILY    font for typed text, such as 'Noto Serif' (gui)
-  --region WxH+X+Y keep only this part of the picture
+  --region WxH+X+Y keep only this part of the picture. With gui it is selected at the start,
+                   and with -s as well it is taken at once
+  --last-region    the same with what was selected last (gui)
   -h, --help       show this text
 
 Exit status: 0 done, 1 error, 2 cancelled, 3 a selector is open already"
@@ -34,19 +36,18 @@ Exit status: 0 done, 1 error, 2 cancelled, 3 a selector is open already"
 const DELAY_MAX: u64 = 3_600_000u64
 const NUMBER_MAX: u64 = 999_999_999u64
 
-@derive(Copy)
-pub struct Region { pub width: i64, pub height: i64, pub left: i64, pub top: i64 }
-
 pub struct Options {
     pub gui: bool
     pub geometry: bool
     pub hasty: bool
+    /// Start with what was selected last.
+    pub again: bool
     pub whole: bool
     pub monitor: Option<u64>
     pub path: str
     pub raw: bool
     pub delay_ms: u64
-    pub crop: Option<Region>
+    pub crop: Option<files.Region>
     pub help: bool
     pub font: str
     pub copy: bool
@@ -70,7 +71,7 @@ pub struct Options {
     pub folder: str
     /// How files are called, and their kind.
     pub style: files.Style
-    pub sizes: [u32; 12]
+    pub sizes: [u32; 13]
     pub colour: Option<raster.Colour>
     /// Zoomed pins are smooth.
     pub smooth: bool
@@ -89,32 +90,13 @@ priv fn number(text: str, what: str) -> u64 fails { Usage } {
     value
 }
 
-/// Reads `WxH+X+Y`.
-priv fn read_crop(text: str) -> Region fails { Usage } {
-    let values: [i64; 4] = [0i64; 4]
-    let part: u64 = 0u64
-    let digits: u64 = 0u64
-    for i in 0u64..text.len() {
-        let c = text.byte(i)
-        let border = if part == 0u64 { 120u8 } else { 43u8 }
-        if c == border && digits > 0u64 && part < 3u64 {
-            part += 1u64
-            digits = 0u64
-            continue
-        }
-        if c < 48u8 || c > 57u8 || digits == 5u64 { break }
-        values[part] = values[part] * 10i64 + (c - 48u8).to_i64()
-        digits += 1u64
-        if part == 3u64 && i + 1u64 == text.len() {
-            if values[0u64] == 0i64 || values[1u64] == 0i64 { break }
-            assert values[0u64] > 0i64
-            assert values[1u64] > 0i64
-            return Region {
-                width: values[0u64], height: values[1u64], left: values[2u64], top: values[3u64],
-            }
-        }
+priv fn read_crop(text: str) -> files.Region fails { Usage } {
+    let .Some(cut) = files.read_region(text) else {
+        fail Usage.Bad("--region must look like 800x600+10+20, not '${text}'")
     }
-    fail Usage.Bad("--region must look like 800x600+10+20, not '${text}'")
+    assert cut.width > 0i64
+    assert cut.height > 0i64
+    cut
 }
 
 /// The options of the program that stays.
@@ -149,6 +131,7 @@ priv fn Options.set_switch(mut o: Options, name: str) -> bool {
         "-c" | "--clipboard" => { o.copy = true }
         "-g" | "--print-geometry" => { o.geometry = true }
         "-s" | "--accept-on-select" => { o.hasty = true }
+        "--last-region" => { o.again = true }
         "-h" | "--help" => { o.help = true }
         "--pin" => { o.pin = true }
         "--tell" => { o.tell = true }
@@ -160,13 +143,13 @@ priv fn Options.set_switch(mut o: Options, name: str) -> bool {
 
 pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {
-        gui: false, geometry: false, hasty: false,
+        gui: false, geometry: false, hasty: false, again: false,
         whole: false, monitor: .None, path: "", raw: false, delay_ms: 0u64, crop: .None,
         help: false, font: "", copy: false,
         hold: false, pins: false, pack: false, pin: false, stay: false, hotkey: .None,
         tray: true, notices: true, tell: false,
         folder: "", style: files.usual_style(),
-        sizes: [0u32; 12], colour: .None, smooth: true,
+        sizes: [0u32; 13], colour: .None, smooth: true,
     }
     if args.len() == 0u64 || args[0u64].starts_with("--") && args[0u64] != "--help" {
         parse_resident(args, mut o)?
@@ -208,7 +191,10 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     if !o.gui && o.font.len() > 0u64 || o.font.len() > 255u64 {
         fail Usage.Bad("--font works with gui and takes a short family name")
     }
-    if !o.gui && (o.geometry || o.hasty) { fail Usage.Bad("-g and -s only work with gui") }
+    if !o.gui && (o.geometry || o.hasty || o.again) {
+        fail Usage.Bad("-g, -s and --last-region only work with gui")
+    }
+    if o.again && o.crop is .Some(_) { fail Usage.Bad("use either --region or --last-region") }
     if o.whole && o.pin { fail Usage.Bad("--pin works with gui and screen") }
     if o.raw && o.path.len() > 0u64 { fail Usage.Bad("use either -r or -p, not both") }
     assert i >= args.len()
@@ -222,11 +208,12 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     let s = settings.read()
     o.folder = s.folder.clone()
     o.style = s.style
+    if o.gui && s.again && o.crop is .None { o.again = true }
     if o.gui && o.font.len() == 0u64 { o.font = s.font.clone() }
     if !s.notices { o.notices = false }
     if !s.tray { o.tray = false }
     o.smooth = s.smooth
     o.colour = s.colour
     o.sizes = s.sizes
-    assert o.sizes.len == 12u64
+    assert o.sizes.len == 13u64
 }

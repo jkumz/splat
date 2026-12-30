@@ -33,7 +33,7 @@ priv fn write_surface(size: pin.Size, from: mac.Surface, file: i32)
     let at = from.lock()?
     let full = false
     provide { Frozen(row_of(from, at)), mac.SharedDisk(file) } {
-        provide { Whole } { write_tiles(size) catch { _ => { full = true } } }
+        provide { Whole(0u64, 0u64) } { write_tiles(size) catch { _ => { full = true } } }
     }
     from.unlock()?
     if full { fail store.Error.NoSpace }
