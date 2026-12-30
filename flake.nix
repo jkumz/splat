@@ -9,11 +9,11 @@
       builds = {
         aarch64-darwin = {
           name = "splat-macos-arm64";
-          sha256 = "f0caef1a026c6a7c802cd995db158c23cb223268e6ea6d116ab181a415a4a033"; # macos
+          sha256 = "61b6462a252f57b18d55b907a76223e4098f53bb96f6e45277e88ca8d2e5b1d6"; # macos
         };
         x86_64-linux = {
           name = "splat-linux-x86_64";
-          sha256 = "14c658ab171afd72fcb0da09f401de17e09717f7a192a15e1ec2704264fc764d"; # linux
+          sha256 = "5adef827fc483654df7eb832a8dab164504f1cb6451327e52b9c5481a7bc6f11"; # linux
         };
       };
       package = system:

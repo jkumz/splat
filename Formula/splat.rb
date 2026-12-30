@@ -2,7 +2,7 @@ class Splat < Formula
   desc "Memory-efficient port of the Flameshot screenshot tool"
   homepage "https://github.com/jkumz/splat"
   url "https://github.com/jkumz/splat/releases/download/v0.1.0/splat-macos-arm64.tar.gz"
-  sha256 "f0caef1a026c6a7c802cd995db158c23cb223268e6ea6d116ab181a415a4a033"
+  sha256 "61b6462a252f57b18d55b907a76223e4098f53bb96f6e45277e88ca8d2e5b1d6"
   license "GPL-3.0-or-later"
 
   depends_on arch: :arm64

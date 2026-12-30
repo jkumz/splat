@@ -1,32 +1,39 @@
 """volume.py HYBRID OUT: takes the HFS+ volume out of an image that xorriso made with -hfsplus.
 
 macOS mounts a plain ISO image without a word: no window opens. An HFS+ volume can name a folder
-whose window the Finder opens. xorriso has no option that works for the top folder, and counts one
-block as used that belongs to nothing. It also gives every file the type "????", which codesign
+whose window the Finder opens. xorriso has no option that works for the top folder, and its list of
+used blocks can be off by one. It also gives every file the type "????", which codesign
 --strict refuses. All that is put right here; dmg.sh has fsck.hfsplus check it.
 """
 import struct
 import sys
 
-HEADER, TOP_FOLDER, STRAY_BLOCK = 1024, 2, 10
+HEADER, TOP_FOLDER = 1024, 2
+FORKS = 112  # in the header: bitmap, extents overflow, catalog, attributes and startup file
 data = open(sys.argv[1], "rb").read()
 start = next(i for i in range(0, len(data), 512)
              if data[i + HEADER:i + HEADER + 4] == b"H+\0\4")
-size, blocks, free = struct.unpack_from(">3I", data, start + HEADER + 40)
+size, blocks = struct.unpack_from(">2I", data, start + HEADER + 40)
 volume = bytearray(data[start:start + size * blocks])
 assert len(volume) == size * blocks, "the volume is cut off"
-assert free == 0, "xorriso counts differently now"
-bitmap = size * struct.unpack_from(">I", volume, HEADER + 112 + 16)[0]
-volume[bitmap + STRAY_BLOCK // 8] &= ~(0x80 >> STRAY_BLOCK % 8)
-for header in (HEADER, len(volume) - HEADER):  # the second one is a spare copy
-    assert volume[header:header + 4] == b"H+\0\4"
-    struct.pack_into(">I", volume, header + 48, 1)  # free blocks
-    struct.pack_into(">I", volume, header + 80 + 8, TOP_FOLDER)  # the window to open
+assert size >= 2048
+
+
+def pieces(fork):
+    """Where a file lies, as (first block, count). It has room for eight pieces."""
+    return [struct.unpack_from(">2I", volume, fork + 16 + 8 * i) for i in range(8)]
+
+
+# The first block holds the header, the last one its spare copy.
+used = {0, blocks - 1}
+for i in range(5):
+    for first, count in pieces(HEADER + FORKS + 80 * i):
+        used.update(range(first, first + count))
 
 # The files are in the leaves of the catalog, which is a B-tree in one piece.
-catalog, pieces = HEADER + 112 + 160, struct.Struct(">2I")
-first, length = pieces.unpack_from(volume, catalog + 16)
-assert pieces.unpack_from(volume, catalog + 24) == (0, 0), "the catalog is in pieces"
+catalog = pieces(HEADER + FORKS + 160)
+first, length = catalog[0]
+assert catalog[1] == (0, 0), "the catalog is in pieces"
 node_size = struct.unpack_from(">H", volume, first * size + 32)[0]
 for node in range(first * size, (first + length) * size, node_size):
     if volume[node + 8] != 0xFF:  # not a leaf
@@ -37,4 +44,20 @@ for node in range(first * size, (first + length) * size, node_size):
         if volume[record:record + 2] == b"\0\2":  # a file
             assert volume[record + 48:record + 56] == b"????????"
             volume[record + 48:record + 56] = bytes(8)
+            for fork in (record + 88, record + 168):
+                for begin, count in pieces(fork):
+                    used.update(range(begin, begin + count))
+
+assert max(used) < blocks
+bitmap = size * pieces(HEADER + FORKS)[0][0]
+for block in range(blocks):
+    bit = 0x80 >> block % 8
+    if block in used:
+        volume[bitmap + block // 8] |= bit
+    else:
+        volume[bitmap + block // 8] &= ~bit
+for header in (HEADER, len(volume) - HEADER):
+    assert volume[header:header + 4] == b"H+\0\4"
+    struct.pack_into(">I", volume, header + 48, blocks - len(used))
+    struct.pack_into(">I", volume, header + 80 + 8, TOP_FOLDER)  # the window to open
 open(sys.argv[2], "wb").write(volume)
