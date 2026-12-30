@@ -65,8 +65,9 @@ pub fn Bus.close(mut b: Bus) needs { std.os.Libc } {
     assert !b.is_open()
 }
 
-/// Connects and logs in as `user`. This may take a few seconds with a bus that hangs.
-pub fn Bus.join(mut b: Bus, path: str, user: u32)
+/// Connects and logs in as `user`, with the right to send open files if `files` says so. This may
+/// take a few seconds with a bus that hangs.
+pub fn Bus.join(mut b: Bus, path: str, user: u32, files: bool)
     needs { host.Sys, std.os.Libc } fails { bus.Error } {
     assert !b.is_open()
     assert b.out.is_empty()
@@ -83,7 +84,12 @@ pub fn Bus.join(mut b: Bus, path: str, user: u32)
         b.out.put8(letters.byte((id.byte(i) & 15u8).to_u64()))
     }
     b.say("\r\n")?
-    if !b.hear_ok()? { fail bus.Error.Lost }
+    // "OK", and "AGREE_UNIX_FD".
+    if !b.hears(79u8, 75u8)? { fail bus.Error.Lost }
+    if files {
+        b.say("NEGOTIATE_UNIX_FD\r\n")?
+        if !b.hears(65u8, 71u8)? { fail bus.Error.Lost }
+    }
     b.say("BEGIN\r\n")?
     b.out.message(CALL, 0u8, DAEMON, "Hello", "")
     let serial = b.out.end()
@@ -92,8 +98,9 @@ pub fn Bus.join(mut b: Bus, path: str, user: u32)
     assert b.name_size > 1u64
 }
 
-/// The first line of the bus' answer to the login.
-priv fn Bus.hear_ok(mut b: Bus) -> bool needs { host.Sys } fails { bus.Error } {
+/// Reads the next line of the bus during the login. Says if it starts with these letters.
+priv fn Bus.hears(mut b: Bus, first: u8, second: u8) -> bool
+    needs { host.Sys } fails { bus.Error } {
     assert LINE_MAX <= MESSAGE_MAX
     assert b.in.have == 0u64
     b.flush()?
@@ -103,7 +110,7 @@ priv fn Bus.hear_ok(mut b: Bus) -> bool needs { host.Sys } fails { bus.Error } {
         }
         if got != .Some(1u64) { fail bus.Error.Lost }
         if b.in.bytes[i] != 10u8 { continue }
-        return i > 3u64 && b.in.bytes[0u64] == 79u8 && b.in.bytes[1u64] == 75u8
+        return i > 3u64 && b.in.bytes[0u64] == first && b.in.bytes[1u64] == second
     }
     false
 }
@@ -147,6 +154,20 @@ pub fn Bus.flush(mut b: Bus) needs { host.Sys } fails { bus.Error } {
         b.out.at = 0u64
         b.out.start = 0u64
     }
+}
+
+/// Sends the message that was built last together with an open file, which stays ours. All that
+/// came before must have left already.
+pub fn Bus.flush_with(mut b: Bus, file: i32) needs { host.Sys } fails { bus.Error } {
+    assert b.is_open() && file >= 0i32
+    assert b.out.sent == 0u64 && b.out.at > HEAD_SIZE
+    let stream = host.Stream.new(b.fd)
+    // The file belongs to the message whose first byte it comes with.
+    b.out.sent = stream.write(b.out.bytes[0u64..std.num.min(b.out.at, 64u64)], file) catch {
+        _ => fail bus.Error.Lost
+    }
+    if b.out.sent == 0u64 { fail bus.Error.Lost }
+    b.flush()?
 }
 
 /// Reads one message, if a whole one is there. Its header is in `in`, and the reader stands at

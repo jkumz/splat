@@ -114,7 +114,7 @@ priv fn whole_desktop() -> Options {
         pins: false, pack: false, pin: false, stay: false, hotkey: .None, tray: false,
         notices: false, tell: false, folder: "",
         sizes: [0u32; 13], colour: .None, smooth: true,
-        style: files.usual_style(),
+        style: files.usual_style(), ask: false,
     }
 }
 
@@ -147,7 +147,7 @@ pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overla
     select.Start {
         scale: scale, monitors: move monitors, at: from,
         output: o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin,
-        panels: false,
+        panels: true,
         hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
     }
 }

@@ -1,0 +1,329 @@
+/// The desktop's own dialogs, asked for over the session bus: where to save, which folder, and
+/// which program opens a file. Not every desktop has them, so every caller has a way without.
+///
+/// The interfaces are those of xdg-desktop-portal: `FileChooser`, `OpenURI` and `Request`.
+namespace shot
+
+const PORTAL: str = "org.freedesktop.portal.Desktop"
+const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+const CHOOSER: str = "org.freedesktop.portal.FileChooser"
+const OPENER: str = "org.freedesktop.portal.OpenURI"
+const REQUEST: str = "org.freedesktop.portal.Request"
+const ANSWERS: str = "type='signal',interface='org.freedesktop.portal.Request',member='Response'"
+const LEAVING: str = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',"
+/// The first dialog after the login starts one or two programs.
+const PORTAL_START_MS: u64 = 15_000u64
+/// The user may think for as long as they like, but a forgotten dialog must end some day.
+const THINKING_MS: u64 = 86_400_000u64
+/// The program on the bus is looked at this often.
+const PORTAL_LOOK_MS: u64 = 1_000u64
+/// Nobody reads and closes a dialog in this time.
+const NOBODY_MS: u64 = 400u64
+const URI_MAX: u64 = 12_288u64
+
+const OFFERED: [formats.Kind; 6] = [
+    formats.Kind.Png, formats.Kind.Jpeg, formats.Kind.Webp, formats.Kind.Bmp, formats.Kind.Ppm,
+    formats.Kind.Tiff,
+]
+
+/// What came of a dialog. `Missing` means that there was none, or that it broke.
+pub enum Answer { Chosen { path: str }, Cancelled, Missing }
+
+/// One connection for one dialog.
+pub struct Portal {
+    priv link: bus.Bus
+    /// Where the answer comes: a path made of our name on the bus and our word.
+    priv place: str
+}
+
+/// The place of the answer, as the portal's documentation gives it.
+priv fn answer_place(own_name: [u8]) -> str {
+    assert own_name.len > 1u64
+    assert own_name[0u64] == 58u8
+    let place = "/org/freedesktop/portal/desktop/request/"
+    for i in 1u64..own_name.len {
+        let c = own_name[i]
+        std.text.push_byte(mut place, if c == 46u8 { 95u8 } else { c })
+    }
+    place.push("/splat")
+    place
+}
+
+/// Logs in and asks for the news we need.
+priv fn open_portal(files: bool) -> Portal
+    needs { host.Sys, std.os.Libc, std.sys.Env } fails { bus.Error } {
+    let place = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let list = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=${place}/bus"
+    let .Some(address) = bus.socket_of(list) else { fail bus.Error.Lost }
+    let link = bus.Bus.new()
+    link.join(address, user(), files)?
+    assert link.is_open()
+    errdefer { link.close() }
+    host.limit(link.fd, PORTAL_LOOK_MS) catch { _ => fail bus.Error.Lost }
+    let rules: [str; 2] = [ANSWERS, "${LEAVING}arg0='${PORTAL}'"]
+    for rule in rules {
+        link.out.message(bus.CALL, bus.NO_REPLY, bus.DAEMON, "AddMatch", "s")
+        link.out.put_text(rule)
+        let sent = link.out.end()
+        assert sent is .Some(_)
+    }
+    link.flush()?
+    let answers = answer_place(link.own_name())
+    Portal { link: move link, place: answers }
+}
+
+/// Starts the call that shows the dialog. `end_call` sends it.
+priv fn Portal.begin_call(mut p: Portal, interface: str, member: str, signature: str) {
+    let to = bus.Target { to: PORTAL, path: PORTAL_PATH, interface: interface.clone() }
+    assert p.link.out.is_empty()
+    assert signature.starts_with("s")
+    p.link.out.message(bus.CALL, 0u8, to, member, signature)
+    // No window of ours is left that the dialog could belong to.
+    p.link.out.put_text("")
+}
+
+/// A folder's name is bytes with a zero at the end, because it need not be text.
+priv fn Portal.put_folder(mut p: Portal, folder: str) {
+    assert folder.len() < 4_096u64
+    p.link.out.entry("current_folder", "ay")
+    let bytes = p.link.out.open(1u64)
+    p.link.out.put_bytes(std.bytes.of_str(folder).view_of())
+    p.link.out.put8(0u8)
+    p.link.out.close(bytes)
+    assert !p.link.out.is_empty()
+}
+
+/// A kind of file, as the dialog's list shows it.
+priv fn Portal.put_filter(mut p: Portal, kind: formats.Kind) {
+    p.link.out.align(8u64)
+    let suffix = kind.suffix()
+    assert suffix.len() > 0u64
+    p.link.out.put_text(match kind {
+        .Png => "PNG", .Jpeg => "JPEG", .Webp => "WebP", .Heic => "HEIC", .Bmp => "BMP",
+        .Ppm => "PPM", .Tiff => "TIFF",
+    })
+    let globs = p.link.out.open(8u64)
+    p.link.out.align(8u64)
+    p.link.out.put32(0u32)
+    p.link.out.put_text("*.${suffix}")
+    p.link.out.close(globs)
+    assert !p.link.out.is_empty()
+}
+
+/// Asks where to save. The user's usual kind comes first, and desktops that change the name with
+/// the kind start with it.
+priv fn Portal.ask_where(mut p: Portal, folder: str, name: str, usual: formats.Kind) -> Answer
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    assert name.len() > 0u64
+    assert name.ends_with(usual.suffix())
+    p.begin_call(CHOOSER, "SaveFile", "ssa{sv}")
+    p.link.out.put_text("Save Screenshot")
+    let list = p.link.out.open(8u64)
+    p.link.out.entry_text("handle_token", "s", "splat")
+    p.link.out.entry_text("current_name", "s", name)
+    p.put_folder(folder)
+    p.link.out.entry("filters", "a(sa(us))")
+    let filters = p.link.out.open(8u64)
+    p.put_filter(usual)
+    for kind in OFFERED { if kind != usual { p.put_filter(kind) } }
+    p.link.out.close(filters)
+    p.link.out.entry("current_filter", "(sa(us))")
+    p.put_filter(usual)
+    p.link.out.close(list)
+    p.end_call(-1i32)?
+}
+
+priv fn Portal.ask_folder(mut p: Portal, now: str) -> Answer
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    p.begin_call(CHOOSER, "OpenFile", "ssa{sv}")
+    p.link.out.put_text("Folder for Screenshots")
+    let list = p.link.out.open(8u64)
+    p.link.out.entry_text("handle_token", "s", "splat")
+    p.link.out.entry("directory", "b")
+    p.link.out.put_flag(true)
+    p.put_folder(now)
+    p.link.out.close(list)
+    assert !p.link.out.is_empty()
+    p.end_call(-1i32)?
+}
+
+/// Lets the user choose a program for the open `file`, which the portal starts.
+priv fn Portal.ask_program(mut p: Portal, file: i32) -> Answer
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    assert file >= 0i32
+    p.begin_call(OPENER, "OpenFile", "sha{sv}")
+    // The first of the files that come with the message.
+    p.link.out.put32(0u32)
+    let list = p.link.out.open(8u64)
+    p.link.out.entry_text("handle_token", "s", "splat")
+    p.link.out.entry("ask", "b")
+    p.link.out.put_flag(true)
+    p.link.out.close(list)
+    assert !p.link.out.is_empty()
+    p.end_call(file)?
+}
+
+/// Sends the call and waits for the user.
+priv fn Portal.end_call(mut p: Portal, file: i32) -> Answer
+    needs { host.Sys, std.os.Libc } fails { bus.Error } {
+    let .Some(serial) = p.link.out.end() else { return Answer.Missing }
+    if file >= 0i32 { p.link.flush_with(file)? } else { p.link.flush()? }
+    let since = now_ms()
+    let shown = false
+    // Every message is one round, and so is every second without one.
+    for _ in 0u64..THINKING_MS / PORTAL_LOOK_MS * 2u64 {
+        let limit = if shown { THINKING_MS } else { PORTAL_START_MS }
+        if now_ms() - since > limit { return Answer.Missing }
+        if !p.link.next(true)? { continue }
+        if p.link.in.kind == bus.ERROR && p.link.in.reply_to == serial { return Answer.Missing }
+        if p.link.in.kind == bus.REPLY && p.link.in.reply_to == serial {
+            // Old versions choose the place themselves.
+            let place = p.link.in.get_text()?
+            p.place = text_from(p.link.in.view(place)) ?? ""
+            shown = true
+            continue
+        }
+        if p.link.in.kind != bus.SIGNAL { continue }
+        if p.link.in.is(p.link.in.member, "NameOwnerChanged") && p.has_left()? {
+            return Answer.Missing
+        }
+        if p.is_answer() { return p.read_answer(now_ms() - since < NOBODY_MS)? }
+    }
+    Answer.Missing
+}
+
+/// Whether the portal has ended, and the dialog with it.
+priv fn Portal.has_left(mut p: Portal) -> bool fails { bus.Error } {
+    assert p.link.in.kind == bus.SIGNAL
+    let _ = p.link.in.get_text()?
+    let _ = p.link.in.get_text()?
+    let next = p.link.in.get_text()?
+    p.link.in.view(next).len == 0u64
+}
+
+priv fn Portal.is_answer(p: Portal) -> bool {
+    assert p.link.in.kind == bus.SIGNAL
+    p.link.in.is(p.link.in.member, "Response") && p.link.in.is(p.link.in.interface, REQUEST)
+        && p.link.in.is(p.link.in.path, p.place)
+}
+
+/// 0 means that the user is done, 1 that they changed their mind, and 2 any other end. GTK says 2
+/// when a dialog is closed with Escape, but also when it could not be shown. Only the second comes
+/// `at_once`.
+priv fn Portal.read_answer(mut p: Portal, at_once: bool) -> Answer fails { bus.Error } {
+    if !p.link.in.is(p.link.in.signature, "ua{sv}") { return Answer.Missing }
+    let code = p.link.in.get32()?
+    if code == 1u32 { return Answer.Cancelled }
+    if code != 0u32 { return if at_once { Answer.Missing } else { Answer.Cancelled } }
+    let .Some(text) = p.link.in.find_list("uris")? else { return Answer.Chosen { path: "" } }
+    let .Some(path) = path_of(p.link.in.view(text)) else { return Answer.Missing }
+    assert path.starts_with("/")
+    Answer.Chosen { path: path }
+}
+
+priv fn text_from(bytes: [u8]) -> Option<str> {
+    let copy = std.Vec.filled<u8>(bytes.len, 0u8)
+    copy.copy_from_slice(0u64, bytes, 0u64, bytes.len)
+    assert copy.len() == bytes.len
+    .Some(std.text.from_utf8(copy) catch { _ => return .None })
+}
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    let low = c | 32u8
+    if c >= 48u8 && c <= 57u8 { return .Some(c - 48u8) }
+    if low < 97u8 || low > 102u8 { return .None }
+    assert low - 87u8 < 16u8
+    .Some(low - 87u8)
+}
+
+/// The path in `file:///home/me/a%20b.png`, if it is one on this computer.
+priv fn path_of(uri: [u8]) -> Option<str> {
+    let start = "file://"
+    if uri.len <= start.len() || uri.len > URI_MAX { return .None }
+    for i in 0u64..start.len() { if uri[i] != start.byte(i) { return .None } }
+    let at = start.len()
+    if uri[at] != 47u8 { return .None }
+    let path = std.Vec.with_capacity<u8>(uri.len)
+    while at < uri.len {
+        let c = uri[at]
+        at += 1u64
+        if c == 37u8 {
+            if uri.len - at < 2u64 { return .None }
+            let .Some(high) = hex_digit(uri[at]) else { return .None }
+            let .Some(low) = hex_digit(uri[at + 1u64]) else { return .None }
+            c = high * 16u8 + low
+            at += 2u64
+        }
+        if c == 0u8 { return .None }
+        path.push(c)
+    }
+    assert path.len() < uri.len
+    .Some(std.text.from_utf8(path) catch { _ => return .None })
+}
+
+/// Asks where the picture goes. An empty path means the usual place, because there is no dialog.
+pub fn ask_for_path(o: Options) -> str
+    needs { host.Sys, std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let now = std.time.local(std.sys.Clock.wall())?
+    let folder = files.usual_folder(o.folder, std.sys.Env.var("HOME") ?? "")
+    let name = "${files.name_of(o.style.pattern, now)}.${o.style.format.kind.suffix()}"
+    x11.stop_alarm()
+    let answer = try {
+        let p = open_portal(false)?
+        defer { p.link.close() }
+        p.ask_where(folder, name, o.style.format.kind)?
+    } catch { _ => Answer.Missing }
+    x11.keep_alive(WRITE_SECONDS)
+    match answer {
+        .Chosen { path } if path.len() > 0u64 => path,
+        .Cancelled => fail Failure.Cancelled,
+        _ => {
+            std.sys.Stdio.eprintln(
+                "splat: this desktop has no dialog for saving, so the usual folder is taken")
+            ""
+        }
+    }
+}
+
+/// Asks for a folder. None if nothing was chosen.
+pub fn ask_for_folder(now: str) -> Option<str>
+    needs { host.Sys, std.os.Libc, std.sys.Env } {
+    let answer = try {
+        let p = open_portal(false)?
+        defer { p.link.close() }
+        p.ask_folder(now)?
+    } catch { _ => Answer.Missing }
+    if answer is .Chosen { path } && path.len() > 0u64 { return .Some(path) }
+    .None
+}
+
+/// Lets the user choose a program that opens the saved picture. Without a dialog the usual
+/// program opens it.
+pub fn open_with(path: str)
+    needs { host.Sys, host.Spawn, std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Fs,
+        std.sys.Stdio } {
+    assert path.len() > 0u64
+    x11.stop_alarm()
+    let answer = try {
+        let file = std.os.open_bytes(path, std.os.O_RDONLY, 0u32) catch {
+            _ => fail bus.Error.Lost
+        }
+        defer { try { std.os.close(move file)? } catch { _ => () } }
+        let p = open_portal(true)?
+        defer { p.link.close() }
+        p.ask_program(file.borrow().raw_fd())?
+    } catch { _ => Answer.Missing }
+    if answer is .Missing {
+        let words: [str; 1] = [path.clone()]
+        let program = host.Program.new_other("xdg-open", words, environment())
+        program.silence()
+        let _ = program.start_other() catch {
+            _ => {
+                std.sys.Stdio.eprintln("splat: no program could be started for ${path}")
+                -1i32
+            }
+        }
+    }
+    x11.keep_alive(WRITE_SECONDS)
+}

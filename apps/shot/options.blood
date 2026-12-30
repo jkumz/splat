@@ -31,6 +31,9 @@ usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
   --last-region    the same with what was selected last (gui)
   -h, --help       show this text
 
+In the selector Ctrl+S saves, Ctrl+Shift+S asks for the name and the folder first, and Ctrl+O
+saves and lets you choose a program that opens the picture. Space shows more settings.
+
 Exit status: 0 done, 1 error, 2 cancelled, 3 a selector is open already"
 
 const DELAY_MAX: u64 = 3_600_000u64
@@ -71,6 +74,8 @@ pub struct Options {
     pub folder: str
     /// How files are called, and their kind.
     pub style: files.Style
+    /// Saving asks for the name and the folder.
+    pub ask: bool
     pub sizes: [u32; 13]
     pub colour: Option<raster.Colour>
     /// Zoomed pins are smooth.
@@ -148,7 +153,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         help: false, font: "", copy: false,
         hold: false, pins: false, pack: false, pin: false, stay: false, hotkey: .None,
         tray: true, notices: true, tell: false,
-        folder: "", style: files.usual_style(),
+        folder: "", style: files.usual_style(), ask: false,
         sizes: [0u32; 13], colour: .None, smooth: true,
     }
     if args.len() == 0u64 || args[0u64].starts_with("--") && args[0u64] != "--help" {
@@ -208,6 +213,7 @@ pub fn use_settings(mut o: Options) needs { std.sys.Env, std.sys.Fs, std.os.Libc
     let s = settings.read()
     o.folder = s.folder.clone()
     o.style = s.style
+    o.ask = s.ask
     if o.gui && s.again && o.crop is .None { o.again = true }
     if o.gui && o.font.len() == 0u64 { o.font = s.font.clone() }
     if !s.notices { o.notices = false }

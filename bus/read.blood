@@ -13,6 +13,9 @@ pub enum Error {
 @derive(Copy)
 pub struct Text { at: u64, size: u64 }
 
+/// More entries than this in one dictionary are not looked at.
+const ENTRIES_MAX: u64 = 64u64
+
 const NOTHING: Text = Text { at: 0u64, size: 0u64 }
 
 /// The message that was read last.
@@ -123,6 +126,93 @@ pub fn Reader.open32(mut r: Reader) -> u64 fails { bus.Error } {
     assert r.at <= r.end
     if size > r.end - r.at || size % 4u64 != 0u64 { fail bus.Error.Malformed }
     size / 4u64
+}
+
+/// The first text of the list called `key` in the `a{sv}` that comes next, or none. What comes
+/// before it is skipped.
+pub fn Reader.find_list(mut r: Reader, key: str) -> Option<Text> fails { bus.Error } {
+    let size = r.get32()?.to_u64()
+    r.align(8u64)?
+    if size > r.end - r.at { fail bus.Error.Malformed }
+    let end = r.at + size
+    for _ in 0u64..ENTRIES_MAX {
+        if r.at >= end { return .None }
+        r.align(8u64)?
+        let name = r.get_text()?
+        let kind = r.get_signature()?
+        if !r.is(name, key) {
+            r.skip(kind)?
+            continue
+        }
+        if !r.is(kind, "as") { fail bus.Error.Malformed }
+        if r.get32()? == 0u32 { return .None }
+        return .Some(r.get_text()?)
+    }
+    fail bus.Error.Malformed
+}
+
+/// Goes over one value of this type. Values that carry their own type inside are refused.
+priv fn Reader.skip(mut r: Reader, kind: Text) fails { bus.Error } {
+    assert kind.at + kind.size <= r.at
+    let i: u64 = 0u64
+    while i < kind.size {
+        let c = r.bytes[kind.at + i]
+        i += 1u64
+        match c {
+            // y, then b i u h, then x t d.
+            121u8 => { let _ = r.get8()? }
+            98u8 | 105u8 | 117u8 | 104u8 => { let _ = r.get32()? }
+            120u8 | 116u8 | 100u8 => {
+                r.align(8u64)?
+                let _ = r.get32()?
+                let _ = r.get32()?
+            }
+            115u8 | 111u8 => { let _ = r.get_text()? }
+            103u8 => { let _ = r.get_signature()? }
+            40u8 => r.align(8u64)?,
+            41u8 => {}
+            97u8 => {
+                r.skip_array(kind, i)?
+                i = r.type_end(kind, i)?
+            }
+            _ => fail bus.Error.Malformed,
+        }
+    }
+    assert r.at <= r.end
+}
+
+/// Goes over an array whose elements have the type that starts at `i` in `kind`.
+priv fn Reader.skip_array(mut r: Reader, kind: Text, i: u64) fails { bus.Error } {
+    if i >= kind.size { fail bus.Error.Malformed }
+    let size = r.get32()?.to_u64()
+    match r.bytes[kind.at + i] {
+        // ( { x t d
+        40u8 | 123u8 | 120u8 | 116u8 | 100u8 => r.align(8u64)?,
+        // n q would need 2. Nobody sends them.
+        110u8 | 113u8 => fail bus.Error.Malformed,
+        121u8 | 103u8 | 118u8 => {}
+        _ => r.align(4u64)?,
+    }
+    assert r.at <= r.end
+    if size > r.end - r.at { fail bus.Error.Malformed }
+    r.at += size
+}
+
+/// Where the type that starts at `i` in `kind` ends.
+priv fn Reader.type_end(r: Reader, kind: Text, i: u64) -> u64 fails { bus.Error } {
+    assert kind.size <= 255u64
+    let depth: u64 = 0u64
+    for j in i..kind.size {
+        let c = r.bytes[kind.at + j]
+        if c == 40u8 || c == 123u8 { depth += 1u64 }
+        if c == 41u8 || c == 125u8 {
+            if depth == 0u64 { fail bus.Error.Malformed }
+            depth -= 1u64
+        }
+        // An "a" always goes on.
+        if depth == 0u64 && c != 97u8 { return j + 1u64 }
+    }
+    fail bus.Error.Malformed
 }
 
 /// Looks at the first bytes. Gives the size of the message, and whether we can keep it.

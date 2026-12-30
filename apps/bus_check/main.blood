@@ -106,7 +106,7 @@ pub fn main() needs { std.sys.Env, std.os.Libc, std.sys.Stdio } {
     provide { host.Sys } {
         let b = bus.Bus.new()
         try {
-            b.join(path, std.os.current_euid() ?? 0u32)?
+            b.join(path, std.os.current_euid() ?? 0u32, false)?
             say("name ${words(b.own_name())}")
             talk(mut b, if args.len() > 1u64 { args[1u64] } else { "" })?
         } catch {

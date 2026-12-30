@@ -68,7 +68,7 @@ pub fn Desk.connect(mut d: Desk, now: u64) -> bool needs { host.Sys, std.os.Libc
     if d.address.len() == 0u64 || !d.tray && !d.notices || now < d.retry_at { return false }
     assert d.retry_wait >= RETRY_FIRST_MS
     assert d.retry_wait <= RETRY_MAX_MS
-    d.link.join(d.address, d.user) catch {
+    d.link.join(d.address, d.user, false) catch {
         _ => {
             d.retry_at = now + d.retry_wait
             d.retry_wait = std.num.min(d.retry_wait * 2u64, RETRY_MAX_MS)

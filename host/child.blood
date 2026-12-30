@@ -5,6 +5,10 @@ pub shareable extern service Spawn {
     fn posix_spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr actions: [u64],
         @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
         = "posix_spawn";
+    /// The same with the program looked for in PATH, by a name of ours.
+    fn posix_spawnp(@ptr mut pid: [i32], name: u64, @ptr actions: [u64],
+        @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
+        = "posix_spawnp";
     fn attributes_init(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_init";
     fn attributes_flags(@ptr mut a: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags";
     fn attributes_mask(@ptr mut a: [u64], @ptr set: [u64]) -> i32
@@ -29,7 +33,7 @@ const SET_WORDS: u64 = 16u64
 /// New session, empty signal mask, all signals to their defaults.
 const FLAGS: i16 = 0x8Ci16
 const WORDS_MAX: u64 = 8u64
-const TEXT_MAX: u64 = 512u64
+const TEXT_MAX: u64 = 8_192u64
 
 /// The words and the environment of a program, laid out for the kernel once.
 pub struct Program {
@@ -54,19 +58,28 @@ priv fn start_of(mut v: Vec<u8>) -> u64 needs { host.Sys } {
 /// texts, each ended by a zero, as in /proc/self/environ.
 pub fn Program.new(words: [str], move environment: Vec<u8>) -> Program
     needs { host.Sys, host.Spawn } {
-    assert words.len > 0u64 && words.len < WORDS_MAX
+    assert words.len > 0u64
+    Program.new_other("splat", words, move environment)
+}
+
+/// The same for another program, which `start_other` looks for.
+pub fn Program.new_other(name: str, words: [str], move environment: Vec<u8>) -> Program
+    needs { host.Sys, host.Spawn } {
+    assert words.len < WORDS_MAX
+    let size = name.len() + 1u64
+    for one in words { size += one.len() + 1u64 }
+    assert size <= TEXT_MAX
     let p = Program {
-        text: std.Vec.filled<u8>(TEXT_MAX, 0u8), words: std.Vec.filled<u64>(WORDS_MAX + 2u64, 0u64),
+        text: std.Vec.filled<u8>(size, 0u8), words: std.Vec.filled<u64>(WORDS_MAX + 2u64, 0u64),
         environment: move environment, variables: [],
         attributes: std.Vec.filled<u64>(ATTRIBUTE_WORDS, 0u64),
         actions: std.Vec.filled<u64>(ACTION_WORDS, 0u64),
     }
     let base = start_of(mut p.text)
     let at: u64 = 0u64
-    let name = "splat"
     for i in 0u64..words.len + 1u64 {
         let word = if i == 0u64 { name } else { words[i - 1u64] }
-        assert at + word.len() < TEXT_MAX
+        assert at + word.len() < size
         p.words[i] = base + at
         for k in 0u64..word.len() { p.text[at + k] = word.byte(k) }
         at += word.len() + 1u64
@@ -113,16 +126,23 @@ priv fn Program.prepare(mut p: Program) needs { host.Spawn } {
     assert made == 0i32
 }
 
-/// The program gets `file` as number 3 and nothing else: its input and outputs lead nowhere, so
-/// that whoever waits for ours to close does not wait for its end.
-pub fn Program.detach(mut p: Program, file: i32) needs { host.Spawn } {
-    assert file > 2i32
+/// Its input and outputs lead nowhere.
+pub fn Program.silence(mut p: Program) needs { host.Spawn } {
     let a = p.actions.slice_mut(0u64, ACTION_WORDS)
     let wrong: i32 = 0i32
     for fd in 0i32..3i32 {
         wrong |= host.Spawn.actions_open(mut a, fd, c"/dev/null", std.os.O_RDWR, 0u32)
     }
-    wrong |= host.Spawn.actions_dup(mut a, file, 3i32)
+    assert wrong == 0i32
+}
+
+/// The program gets `file` as number 3 and nothing else: its input and outputs lead nowhere, so
+/// that whoever waits for ours to close does not wait for its end.
+pub fn Program.detach(mut p: Program, file: i32) needs { host.Spawn } {
+    assert file > 2i32
+    p.silence()
+    let a = p.actions.slice_mut(0u64, ACTION_WORDS)
+    let wrong = host.Spawn.actions_dup(mut a, file, 3i32)
     assert wrong == 0i32
 }
 
@@ -136,7 +156,22 @@ pub fn Program.start(mut p: Program) -> i32 needs { host.Spawn } fails { std.os.
         p.words.view_of(), p.variables.view_of(),
     )
     // Naming the texts after the call keeps them in place while the kernel reads them.
-    assert p.text.len() == TEXT_MAX && p.environment.len() > 0u64
+    assert p.text.len() > 0u64 && p.environment.len() > 0u64
+    if code != 0i32 { fail std.os.Errno { code: code } }
+    assert pid[0u64] > 1i32
+    pid[0u64]
+}
+
+/// Starts the other program that `new_other` named.
+pub fn Program.start_other(mut p: Program) -> i32
+    needs { host.Spawn } fails { std.os.Errno } {
+    let pid: [i32; 1] = [0i32]
+    assert p.words[0u64] != 0u64
+    let code = host.Spawn.posix_spawnp(
+        mut pid, p.words[0u64], p.actions.view_of(), p.attributes.view_of(),
+        p.words.view_of(), p.variables.view_of(),
+    )
+    assert p.text.len() > 0u64 && p.environment.len() > 0u64
     if code != 0i32 { fail std.os.Errno { code: code } }
     assert pid[0u64] > 1i32
     pid[0u64]

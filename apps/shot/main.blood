@@ -210,11 +210,12 @@ pub fn encode_edited(s: select.Selector, format: formats.Format)
     assert row.len() == width * 4u64
 }
 
-/// Makes a new file with the edited picture and gives its path.
-priv fn save_edited(s: select.Selector, o: Options) -> str
+/// Makes a file with the edited picture and gives its path: the one that the user has chosen, or
+/// a new one in the usual place if `to` is empty.
+priv fn save_edited(s: select.Selector, o: Options, to: str) -> str
     needs { core.Original, std.os.Libc, std.sys.Env, std.sys.Clock }
     fails { png.Error, files.Error, std.sys.IoError } {
-    let target = new_target(o)?
+    let target = if to.len() > 0u64 { files.replace(to, o.style)? } else { new_target(o)? }
     let failed = false
     provide { png.Sink.File(target.file.borrow().raw_fd()) } {
         encode_edited(s, target.format) catch { _ => { failed = true } }
@@ -313,7 +314,7 @@ priv fn draw_wayland(o: Options, socket: i32) -> str
 /// Brings the edited picture to where the user wants it. Gives what to print.
 priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
     needs { core.Original, host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, x11.Kernel,
-        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Failure, files.Error, png.Error, std.sys.IoError } {
     if s.place() is .Some(found) {
         let r = found.0
@@ -326,17 +327,23 @@ priv fn deliver(s: select.Selector, verdict: select.Verdict, o: Options) -> str
     let copying = verdict == select.Verdict.Copy || o.copy
     let pinning = verdict == select.Verdict.Pin || o.pin
     let other = o.raw || o.geometry || copying || pinning
-    let saving = verdict == select.Verdict.Save || o.path.len() > 0u64 || !other
-    let path = if saving { save_edited(s, o)? } else { "" }
+    let saving = verdict == select.Verdict.Save || verdict == select.Verdict.SaveAs
+        || verdict == select.Verdict.OpenWith || o.path.len() > 0u64 || !other
+    // A path on the command line has answered the question already.
+    let asks = verdict == select.Verdict.SaveAs
+        || verdict == select.Verdict.Save && o.ask && o.path.len() == 0u64
+    let to = if asks { ask_for_path(o)? } else { "" }
+    let path = if saving { save_edited(s, o, to)? } else { "" }
     assert saving == (path.len() > 0u64)
     let copied = !copying || copy_edited(s)
     let pinned = if pinning { pin_edited(s) } else { Pinned.Yes }
     if !copied || pinned != Pinned.Yes {
         // The drawing must not be lost, whatever is wrong with the clipboard and the pins.
-        if !saving { path = save_edited(s, o)? }
+        if !saving { path = save_edited(s, o, "")? }
         if !copied { fail Failure.NotCopied { path: path } }
         fail Failure.NotPinned { path: path, full: pinned == Pinned.Full }
     }
+    if verdict == select.Verdict.OpenWith { open_with(path) }
     if !o.geometry { return path }
     if saving { "${s.geometry()}\n${path}" } else { s.geometry() }
 }

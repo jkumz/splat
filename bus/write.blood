@@ -19,6 +19,7 @@ const FIELD_REPLY_TO: u8 = 5u8
 const FIELD_TO: u8 = 6u8
 const FIELD_FROM: u8 = 7u8
 const FIELD_SIGNATURE: u8 = 8u8
+const FIELD_FILES: u8 = 9u8
 
 /// One message to another program. An empty `to` is a signal to everybody.
 pub struct Target { pub to: str, pub path: str, pub interface: str }
@@ -167,7 +168,7 @@ pub fn Writer.field_text(mut w: Writer, code: u8, signature: str, text: str) {
 }
 
 pub fn Writer.field_number(mut w: Writer, code: u8, value: u32) {
-    assert code == FIELD_REPLY_TO
+    assert code == FIELD_REPLY_TO || code == FIELD_FILES
     w.align(8u64)
     w.put8(code)
     w.put_signature("u")
@@ -226,6 +227,8 @@ pub fn Writer.message(
     w.field_text(FIELD_INTERFACE, "s", target.interface)
     w.field_text(FIELD_MEMBER, "s", member)
     if target.to.len() > 0u64 { w.field_text(FIELD_TO, "s", target.to) }
+    // An "h" in the signature is one open file, as this program never sends two.
+    if signature.contains("h") { w.field_number(FIELD_FILES, 1u32) }
     w.begin_body(fields, signature)
 }
 
