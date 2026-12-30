@@ -31,8 +31,8 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   --region WxH+X+Y  only this part of the display, in pixels as -g prints them. With gui it is
                    selected at the start, and with -s as well it is taken at once
   --last-region    the same with what was selected last (gui)
-  -p, --path PATH  folder, or a file that ends in .png, .jpg, .bmp, .ppm or .tiff
-                   (default: ~/Pictures, or your home folder)
+  -p, --path PATH  folder, or a file that ends in .png, .jpg, .webp, .heic, .bmp,
+                   .ppm or .tiff                    (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output (one display only)
   -d, --delay MS   wait this many milliseconds first
   -h, --help       show this text

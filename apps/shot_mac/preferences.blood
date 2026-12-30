@@ -1,7 +1,7 @@
 /// The window for the settings. A program of its own, so that the waiting one stays small.
 namespace shot_mac
 
-const KINDS: [str; 5] = ["png", "jpg", "bmp", "ppm", "tiff"]
+const KINDS: [str; 7] = ["png", "jpg", "webp", "heic", "bmp", "ppm", "tiff"]
 /// Stock's sizes, which count when no file says anything.
 const USUAL_LINE: u32 = 3u32
 const USUAL_TEXT: u32 = 8u32
@@ -47,7 +47,7 @@ priv fn all_settings(s: settings.Settings) -> Vec<Setting> needs { std.os.Libc, 
             "filenamePattern"),
         setting("Format:", mac.Field.Choice(move kinds), format.kind.suffix(),
             "saveAsFileExtension"),
-        setting("JPEG quality, 0 to 100:", mac.Field.Words, quality, "jpegQuality"),
+        setting("JPEG and HEIC quality, 0 to 100:", mac.Field.Words, quality, "jpegQuality"),
         setting("Colour:", mac.Field.Colour, colour, "drawColor"),
         setting("Line thickness, 1 to 50:", mac.Field.Words,
             size_word(s.sizes[0u64], USUAL_LINE), "drawThickness"),
@@ -103,7 +103,7 @@ priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
             if mac.is_colour(value) { Checked.Good(value.clone()) }
             else { Checked.Wrong("The colour must look like #ff0000.") }
         }
-        "jpegQuality" => number_in(value, 0u64, 100u64, "The JPEG quality"),
+        "jpegQuality" => number_in(value, 0u64, 100u64, "The quality"),
         "drawThickness" => number_in(value, 1u64, 50u64, "The line thickness"),
         "drawFontSize" => number_in(value, 1u64, 50u64, "The text size"),
         "fontFamily" => Checked.Good(if value == mac.USUAL_FONT { "" } else { value.clone() }),

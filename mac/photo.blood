@@ -1,0 +1,132 @@
+/// HEIC files, which macOS writes itself.
+///
+/// It wants the whole picture at once. The rows are in a file without a name, and mapping that
+/// costs no memory of this program: the system can drop its pages and read them again.
+namespace mac
+
+const MAP_READ: i32 = 1i32
+
+@target(os: "macos")
+pub shareable extern service Photos {
+    @objc("numberWithDouble:") fn number(c: Object, value: f64) -> Object
+    @objc("dictionaryWithObject:forKey:") fn pair(c: Object, value: Object, key: Object) -> Object
+    @indirect fn provider(f: u64, info: u64, from: u64, size: std.ffi.CSize, release: u64)
+        -> Option<Object>
+    @indirect fn space_of(f: u64, profile: Object) -> Option<Object>
+    @indirect fn space(f: u64, name: Object) -> Option<Object>
+    @indirect fn image(f: u64, width: u64, height: u64, part_bits: u64, bits: u64, stride: u64,
+        space: Object, order: u32, provider: Object, decode: u64, smooth: bool, intent: i32)
+        -> Option<Object>
+    @indirect fn writer(f: u64, to: Object, kind: Object, count: u64, options: u64)
+        -> Option<Object>
+    @indirect fn add(f: u64, writer: Object, image: Object, how: Object)
+    @indirect fn finish(f: u64, writer: Object) -> bool
+}
+
+/// The rows of a picture in a file: red, green, blue and a byte that does not count, without gaps.
+@derive(Copy)
+pub struct Rows { pub file: i32, pub width: u64, pub height: u64 }
+
+priv fn Rows.size(r: Rows) -> u64 {
+    assert r.width > 0u64 && r.width <= SIDE_MAX
+    assert r.height > 0u64 && r.height <= SIDE_MAX
+    r.width * 4u64 * r.height
+}
+
+/// Gives the finished file. `quality` is from 0 to 100.
+pub fn heic_of(rows: Rows, profile: [u8], quality: u64) -> Bundle
+    needs { System, Memory, Shots, Kit, Pasteboard, Photos } fails { Error } {
+    assert rows.file >= 0i32
+    assert quality <= 100u64
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let whole = (rows.size() + MAP_STEP - 1u64) / MAP_STEP * MAP_STEP
+    let at = Memory.map(
+        0u64, std.ffi.CSize.from_u64(whole), MAP_READ, MAP_SHARED, rows.file, 0i64,
+    )
+    if at == MAP_FAILED || at == 0u64 { fail Error.Memory }
+    defer { let _ = Memory.unmap(at, std.ffi.CSize.from_u64(whole)) }
+    let image = picture_of(rows, at, profile)?
+    defer Shots.drop(image)
+    let out = Bundle.new()?
+    let good = write_heic(image, out, quality) catch { _ => false }
+    if good { return move out }
+    out.drop()
+    fail Error.BadPicture
+}
+
+/// A text that a framework keeps under a name.
+priv fn constant(lib: u64, name: std.ffi.CStr) -> Object needs { System } fails { Error } {
+    let at = symbol(lib, name)?
+    let word: [u8; 8] = [0u8; 8]
+    let _ = System.copy_out(mut word, at, std.ffi.CSize.from_u64(8u64))
+    let raw = std.bytes.load_u64_le(word, 0u64)
+    if raw == 0u64 { fail Error.NoSymbol }
+    assert raw != at
+    Object { raw: raw }
+}
+
+/// A picture over the mapped rows, in the display's colours or else in sRGB.
+priv fn picture_of(rows: Rows, at: u64, profile: [u8]) -> Object
+    needs { System, Shots, Kit, Pasteboard, Photos } fails { Error } {
+    let graphics = open_framework("CoreGraphics")?
+    assert at != 0u64
+    let .Some(provider) = Photos.provider(
+        symbol(graphics, c"CGDataProviderCreateWithData")?, 0u64, at,
+        std.ffi.CSize.from_u64(rows.size()), 0u64,
+    ) else { fail Error.Memory }
+    defer Shots.drop(provider)
+    let space: Option<Object> = .None
+    if profile.len > 0u64 {
+        let bytes = Bundle.new()?
+        bytes.add(profile)
+        let make = symbol(graphics, c"CGColorSpaceCreateWithICCData")?
+        space = Photos.space_of(make, bytes.data)
+        bytes.drop()
+    }
+    if space is .None {
+        let make = symbol(graphics, c"CGColorSpaceCreateWithName")?
+        space = Photos.space(make, constant(graphics, c"kCGColorSpaceSRGB")?)
+    }
+    let .Some(colours) = space else { fail Error.BadPicture }
+    defer Shots.drop(colours)
+    let .Some(image) = Photos.image(
+        symbol(graphics, c"CGImageCreate")?, rows.width, rows.height, 8u64, 32u64,
+        rows.width * 4u64, colours, RED_FIRST, provider, 0u64, false, 0i32,
+    ) else { fail Error.BadPicture }
+    assert image.raw != provider.raw
+    image
+}
+
+priv fn write_heic(image: Object, out: Bundle, quality: u64) -> bool
+    needs { System, Shots, Kit, Photos } fails { Error } {
+    let pictures = open_framework("ImageIO")?
+    let texts = class(c"NSString")?
+    assert image.raw != 0u64
+    let .Some(writer) = Photos.writer(
+        symbol(pictures, c"CGImageDestinationCreateWithData")?, out.data,
+        Kit.text(texts, c"public.heic"), 1u64, 0u64,
+    ) else { fail Error.NoAnswer }
+    defer Shots.drop(writer)
+    let how = Photos.pair(
+        class(c"NSDictionary")?,
+        Photos.number(class(c"NSNumber")?, quality.to_f64() / 100.0),
+        constant(pictures, c"kCGImageDestinationLossyCompressionQuality")?,
+    )
+    assert how.raw != 0u64
+    Photos.add(symbol(pictures, c"CGImageDestinationAddImage")?, writer, image, how)
+    Photos.finish(symbol(pictures, c"CGImageDestinationFinalize")?, writer)
+}
+
+pub fn Bundle.size(b: Bundle) -> u64 needs { Pasteboard } {
+    assert b.data.raw != 0u64
+    assert b.data.raw % 8u64 == 0u64
+    Pasteboard.size(b.data)
+}
+
+/// Copies a part of the bytes.
+pub fn Bundle.part(b: Bundle, at: u64, mut to: [u8]) needs { System, Pasteboard } {
+    assert to.len > 0u64
+    assert at + to.len <= b.size()
+    let _ = System.copy_out(mut to, Pasteboard.bytes(b.data) + at, std.ffi.CSize.from_u64(to.len))
+}

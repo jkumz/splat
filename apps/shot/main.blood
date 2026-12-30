@@ -2,7 +2,7 @@ namespace shot
 
 const EXIT_FAILED: u8 = 1u8
 const EXIT_USAGE: u8 = 1u8
-const BAD_SUFFIX: str = "the path must end in .png, .jpg, .bmp, .ppm or .tiff"
+const BAD_SUFFIX: str = "the path must end in .png, .jpg, .webp, .bmp, .ppm or .tiff"
 const EXIT_CANCELLED: u8 = 2u8
 /// Another selector is open on this display.
 const EXIT_OPEN: u8 = 3u8
@@ -115,12 +115,16 @@ pub fn encode(plan: Plan, picture: std.os.BorrowedFd, format: formats.Format)
     let writer = formats.Writer.new(width, format, .None)
     let from = std.Vec.filled<u8>(size, 0u8)
     let to = std.Vec.filled<u8>(size, 0u8)
-    writer.begin(width, (plan.area.bottom - plan.area.top).to_u64())?
-    for y in plan.area.top..plan.area.bottom {
-        read_row(picture, plan, y, mut from.slice_mut(0u64, size), mut to.slice_mut(0u64, size))?
-        writer.row(to[0u64..size])?
+    for _ in 0u64..writer.passes() {
+        writer.begin(width, (plan.area.bottom - plan.area.top).to_u64())?
+        for y in plan.area.top..plan.area.bottom {
+            read_row(
+                picture, plan, y, mut from.slice_mut(0u64, size), mut to.slice_mut(0u64, size),
+            )?
+            writer.row(to[0u64..size])?
+        }
+        writer.finish()?
     }
-    writer.finish()?
 }
 
 /// Copies the area into a new memory file, which is closed again on failure.
@@ -193,14 +197,16 @@ pub fn encode_edited(s: select.Selector, format: formats.Format)
     assert width > 0u64
     let writer = formats.Writer.new(width, format, .None)
     let row = std.Vec.filled<u8>(width * 4u64, 0u8)
-    writer.begin(width, (area.bottom - area.top).to_u64())?
-    for y in area.top.to_u64()..area.bottom.to_u64() {
-        s.editor.canvas.read_span(
-            area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
-        )
-        writer.row(row.view_of())?
+    for _ in 0u64..writer.passes() {
+        writer.begin(width, (area.bottom - area.top).to_u64())?
+        for y in area.top.to_u64()..area.bottom.to_u64() {
+            s.editor.canvas.read_span(
+                area.left.to_u64(), y, mut row.slice_mut(0u64, width * 4u64),
+            )
+            writer.row(row.view_of())?
+        }
+        writer.finish()?
     }
-    writer.finish()?
     assert row.len() == width * 4u64
 }
 

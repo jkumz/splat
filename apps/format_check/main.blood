@@ -18,6 +18,8 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
         for i in 0u64..read.len() { copy[i] = read.view_of()[i] }
         profile = .Some(move copy)
     }
+    // For the test of a picture that changes while it is written: in which pass.
+    let changes = std.text.parse_u64(std.sys.Env.var("CHANGES") ?? "0")?
     let writer = formats.Writer.new(png.WIDTH_MAX, format, move profile)
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC
     let out = std.os.open_bytes(args[3u64], flags, 384u32)?
@@ -25,12 +27,16 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     let allocations = std.perf.heap_allocs()
     let started = std.perf.now_ns()
     provide { png.Sink.File(out.borrow().raw_fd()) } {
-        writer.begin(width, height)?
-        // Rows that are missing in the file are refused by the writer.
-        for y in 0u64..pixels.len() / (width * 4u64) {
-            writer.row(pixels.view_of()[y * width * 4u64..(y + 1u64) * width * 4u64])?
+        for pass in 0u64..writer.passes() {
+            writer.begin(width, height)?
+            // Rows that are missing in the file are refused by the writer.
+            for y in 0u64..pixels.len() / (width * 4u64) {
+                let at = y * width * 4u64
+                if pass + 1u64 == changes && y == 0u64 { pixels.set(0u64, pixels.byte(0u64) ^ 255u8) }
+                writer.row(pixels.view_of()[at..at + width * 4u64])?
+            }
+            writer.finish()?
         }
-        writer.finish()?
     }
     let elapsed = (std.perf.now_ns() - started) / 1000u64
     std.sys.Stdio.eprintln("us=${elapsed} allocations=${std.perf.heap_allocs() - allocations}")

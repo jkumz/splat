@@ -1,0 +1,37 @@
+/// HEIC: the rows of a picture go into a file without a name, and macOS makes the picture from it.
+namespace shot_mac
+
+const HEIC_PIECE: u64 = 32_768u64
+
+fn open_rows() -> std.os.Fd
+    needs { std.os.Libc, std.sys.Env, std.sys.Random } fails { png.Error } {
+    let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    assert HEIC_PIECE > 0u64
+    if folder.len() == 0u64 { folder = "/tmp" }
+    store.open_scratch(folder) catch { _ => fail png.Error.Sink }
+}
+
+/// `rows` holds the finished rows of a picture of this size.
+fn write_heic(rows: i32, size: Size, profile: Option<Vec<u8>>, quality: u64)
+    needs { png.Sink, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard, mac.Photos }
+    fails { png.Error } {
+    assert rows >= 0i32
+    assert quality <= 100u64
+    let none: Vec<u8> = []
+    let colours = profile.clone().unwrap_or(move none)
+    let made = mac.heic_of(
+        mac.Rows { file: rows, width: size.width, height: size.height }, colours.view_of(),
+        quality,
+    ) catch { _ => fail png.Error.Sink }
+    defer { made.drop() }
+    let piece = std.Vec.filled<u8>(HEIC_PIECE, 0u8)
+    let all = made.size()
+    let at: u64 = 0u64
+    while at < all {
+        let count = std.num.min(all - at, HEIC_PIECE)
+        made.part(at, mut piece.slice_mut(0u64, count))
+        png.Sink.write(piece[0u64..count])?
+        at += count
+    }
+    assert at == all
+}

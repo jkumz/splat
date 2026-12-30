@@ -5,7 +5,7 @@ Settings, Privacy & Security, Screen & System Audio Recording, then run it again
 started from a terminal, the terminal needs the permission."
 /// Stock Flameshot's: Command, Shift and X.
 const DEFAULT_CHORD: mac.Chord = mac.Chord { key: 7u32, modifiers: 0x0300u32 }
-const BAD_SUFFIX: str = "the path must end in .png, .jpg, .bmp, .ppm or .tiff"
+const BAD_SUFFIX: str = "the path must end in .png, .jpg, .webp, .heic, .bmp, .ppm or .tiff"
 const EXIT_CANCELLED: u8 = 2u8
 /// Every part has its own limit. This one ends the program if the system hangs elsewhere.
 const ALARM_SECONDS: u32 = 60u32
@@ -24,8 +24,8 @@ pub enum Failure {
 /// Takes the displays one after another, each into its own file.
 priv fn shoot(number: u32, o: Options) -> str
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Pasteboard, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random }
-    fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
+        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random,
+        mac.Photos } fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
     assert number != 0u32
     let surface = mac.capture(number, 1i64)?
     defer { surface.drop() }
@@ -98,8 +98,7 @@ priv fn draw(o: Options) -> Rest
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
         mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
-        std.sys.Env, std.sys.Fs,
-        std.sys.Clock, std.sys.Random, std.sys.Stdio }
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, mac.Photos }
     fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
     assert o.gui
@@ -145,8 +144,9 @@ priv fn draw(o: Options) -> Rest
 /// and the file.
 priv fn deliver(f: Front, stand: mac.Stand, number: u32, verdict: select.Verdict, goal: Goal)
     -> (str, str)
-    needs { core.Original, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local,
-        mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random }
+    needs { core.Original, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard,
+        mac.Local, mac.Start, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Clock,
+        std.sys.Random, mac.Photos }
     fails { Failure, mac.Error, png.Error, files.Error, std.sys.IoError } {
     assert number != 0u32
     let o = goal.options.clone()
@@ -203,9 +203,8 @@ priv fn run(o: Options)
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
         mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
-        std.sys.Env, std.sys.Fs,
-        std.sys.Clock, std.sys.Random, std.sys.Stdio }
-    fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, mac.Photos }
+        fails { Failure, mac.Error, store.Error, png.Error, files.Error, std.sys.IoError,
         std.os.Errno } {
     assert o.delay_ms <= DELAY_MAX
     if o.delay_ms > 0u64 { std.time.sleep(std.time.millis(o.delay_ms.to_i64())) }
@@ -308,7 +307,7 @@ priv fn outcome_of(o: Options) -> u8
     needs { mac.System, mac.Memory, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Panes, mac.Layout, mac.Inputs, mac.Stage, mac.Menus, mac.Panels, mac.Pasteboard,
         mac.Local, mac.Start, typeset.Dl, typeset.Hb, std.Unsafe, std.os.Libc, std.os.FdAtSys,
-        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, mac.Photos } {
     assert !o.stay
     assert !o.pins
     run(o) catch {
@@ -346,8 +345,8 @@ priv fn outcome_of(o: Options) -> u8
     0u8
 }
 
-pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random,
-    std.sys.Stdio } {
+pub fn main() -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let o = parse(std.os.args()) catch {
         Usage.Bad(text) => return stop("${text} (see splat --help)")
     }
@@ -363,7 +362,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
             mac.Memory, mac.Keys, mac.Panes, mac.Menus, mac.Panels, files.Folders, std.os.FdAtSys,
-            mac.Forms, typeset.Dl, typeset.Hb,
+            mac.Forms, mac.Photos, typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }
             if is_opened() {

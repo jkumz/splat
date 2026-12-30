@@ -65,7 +65,8 @@ pub fn hear_packing(move line: mac.Line, mut letter: mac.Letter) -> bool
 /// The program that copies or saves one picture. Says if it worked.
 pub fn pack(o: Options) -> bool
     needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Local, mac.Start, mac.Memory,
-        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+        std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
+        std.sys.Random, mac.Photos } {
     assert o.pack
     let _ = mac.System.alarm(PACK_SECONDS)
     let line = mac.line_from(mac.FIRST_GUEST, STEP_MS) catch { _ => return false }
@@ -97,7 +98,7 @@ pub fn pack(o: Options) -> bool
 
 priv fn pack_note(note: Note, file: i32, o: Options) -> bool
     needs { mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Memory, std.os.Libc,
-        std.os.FdAtSys, std.sys.Env, std.sys.Clock }
+        std.os.FdAtSys, std.sys.Env, std.sys.Clock, std.sys.Random, mac.Photos }
     fails { mac.Error, files.Error, std.sys.IoError } {
     if note.left > 1u64 || note.top > 3u64 { return false }
     if !mac.is_large_enough(file, note.size.stored()) { return false }
@@ -124,7 +125,19 @@ priv fn pack_note(note: Note, file: i32, o: Options) -> bool
 
 priv fn encode_tiles(look: pin.Look, file: i32, format: formats.Format,
     move profile: Option<Vec<u8>>)
-    needs { png.Sink, mac.System, mac.Memory } fails { png.Error, store.Error } {
+    needs { png.Sink, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard, mac.Photos,
+        std.os.Libc, std.sys.Env, std.sys.Random } fails { png.Error, store.Error } {
     assert file >= 0i32
-    provide { mac.SharedDisk(file) } { pin.write_picture(look, format, move profile)? }
+    if format.kind != formats.Kind.Heic {
+        provide { mac.SharedDisk(file) } { pin.write_picture(look, format, move profile)? }
+        return
+    }
+    let rows = open_rows()?
+    defer { try { std.os.close(move rows)? } catch { _ => () } }
+    let fd = rows.borrow().raw_fd()
+    provide { mac.SharedDisk(file), png.Sink.File(fd) } {
+        pin.write_picture(look, format, .None)?
+    }
+    let size = Size { width: look.shown.width, height: look.shown.height }
+    write_heic(fd, size, profile, format.quality)?
 }

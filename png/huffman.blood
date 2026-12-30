@@ -107,7 +107,7 @@ priv fn distance_first(symbol: u64) -> u64 {
 
 /// Code lengths for `uses`, none above `bits_max`. Always gives at least two codes, because some
 /// decoders refuse a single one.
-priv fn build_lengths(
+pub fn build_lengths(
     uses: [u32], bits_max: u64, mut sorted: [u64], mut tree: [u64], mut bits: [u8],
 ) {
     assert uses.len <= bits.len
@@ -142,10 +142,10 @@ priv fn build_lengths(
     assert next == count
 }
 
-/// Insertion sort: at most 288 items that are often nearly in order, and no extra memory.
+/// Insertion sort: at most some hundred items that are often nearly in order, and no extra memory.
 priv fn sort(mut items: [u64], count: u64) {
     assert count <= items.len
-    assert count <= LITERALS
+    assert count <= 65_536u64
     for i in 1u64..count {
         let item = items[i]
         let to = i
@@ -234,7 +234,7 @@ priv fn limit_lengths(mut per_length: [u32; 16], bits_max: u64) {
 }
 
 /// Canonical codes for `bits`, already reversed because DEFLATE sends the high bit first.
-priv fn build_codes(bits: [u8], mut codes: [u16]) {
+pub fn build_codes(bits: [u8], mut codes: [u16]) {
     assert bits.len == codes.len
     let next = [0u32; 17]
     for symbol in 0u64..bits.len {

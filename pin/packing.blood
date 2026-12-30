@@ -11,22 +11,25 @@ pub fn write_picture(look: Look, format: formats.Format, move profile: Option<Ve
     let writer = formats.Writer.new(width, format, move profile)
     let rows = std.Vec.filled<u8>(stride * BLOCK_ROWS, 0u8)
     let line = std.Vec.filled<u8>(stride, 0u8)
-    writer.begin(width, look.shown.height)?
-    for band in 0u64..(look.shown.height + BLOCK_ROWS - 1u64) / BLOCK_ROWS {
-        let top = band * BLOCK_ROWS
-        let count = std.num.min(BLOCK_ROWS, look.shown.height - top)
-        for block in 0u64..(width + BLOCK - 1u64) / BLOCK {
-            let left = block * BLOCK
-            let area = raster.Rect {
-                left: left.to_i64(), top: top.to_i64(),
-                right: std.num.min(left + BLOCK, width).to_i64(), bottom: (top + count).to_i64(),
+    for _ in 0u64..writer.passes() {
+        writer.begin(width, look.shown.height)?
+        for band in 0u64..(look.shown.height + BLOCK_ROWS - 1u64) / BLOCK_ROWS {
+            let top = band * BLOCK_ROWS
+            let count = std.num.min(BLOCK_ROWS, look.shown.height - top)
+            for block in 0u64..(width + BLOCK - 1u64) / BLOCK {
+                let left = block * BLOCK
+                let area = raster.Rect {
+                    left: left.to_i64(), top: top.to_i64(),
+                    right: std.num.min(left + BLOCK, width).to_i64(),
+                    bottom: (top + count).to_i64(),
+                }
+                painter.paint(look, area, mut rows.slice_mut(left * 4u64, stride * count), stride)?
             }
-            painter.paint(look, area, mut rows.slice_mut(left * 4u64, stride * count), stride)?
+            for y in 0u64..count {
+                core.turn(rows[y * stride..(y + 1u64) * stride], mut line.slice_mut(0u64, stride))
+                writer.row(line.view_of())?
+            }
         }
-        for y in 0u64..count {
-            core.turn(rows[y * stride..(y + 1u64) * stride], mut line.slice_mut(0u64, stride))
-            writer.row(line.view_of())?
-        }
+        writer.finish()?
     }
-    writer.finish()?
 }

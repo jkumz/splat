@@ -47,23 +47,40 @@ pub fn wish_of(o: Options, save: bool, copy: bool) -> Wish {
     w
 }
 
+/// Writes the picture as it was asked for.
 priv fn encode(size: Size, profile: Option<Vec<u8>>, format: formats.Format)
+    needs { png.Sink, Rows, mac.System, mac.Memory, mac.Shots, mac.Kit, mac.Pasteboard,
+        mac.Photos, std.os.Libc, std.sys.Env, std.sys.Random } fails { png.Error } {
+    if format.kind != formats.Kind.Heic { return encode_rows(size, profile, format)? }
+    let file = open_rows()?
+    defer { try { std.os.close(move file)? } catch { _ => () } }
+    let fd = file.borrow().raw_fd()
+    assert size.width > 0u64
+    provide { png.Sink.File(fd) } { encode_rows(size, .None, format)? }
+    write_heic(fd, size, profile, format.quality)?
+}
+
+priv fn encode_rows(size: Size, profile: Option<Vec<u8>>, format: formats.Format)
     needs { png.Sink, Rows } fails { png.Error } {
     let bytes = size.width * 4u64
     assert bytes > 0u64
     let writer = formats.Writer.new(size.width, format, profile.clone())
     let row = std.Vec.filled<u8>(bytes, 0u8)
-    writer.begin(size.width, size.height)?
-    for y in 0u64..size.height {
-        Rows.read_row(y, mut row.slice_mut(0u64, bytes))
-        writer.row(row.view_of())?
+    for _ in 0u64..writer.passes() {
+        writer.begin(size.width, size.height)?
+        for y in 0u64..size.height {
+            Rows.read_row(y, mut row.slice_mut(0u64, bytes))
+            writer.row(row.view_of())?
+        }
+        writer.finish()?
     }
-    writer.finish()?
     assert row.len() == bytes
 }
 
 priv fn save(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
-    needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock } fails { files.Error, std.sys.IoError } {
+    needs { Rows, std.os.Libc, std.sys.Env, std.sys.Clock, mac.System, mac.Memory, mac.Shots,
+        mac.Kit, mac.Pasteboard, mac.Photos, std.sys.Random }
+    fails { files.Error, std.sys.IoError } {
     let o = goal.options.clone()
     let now = std.time.local(std.sys.Clock.wall())?
     let into = if o.path.len() > 0u64 { o.path } else { o.folder }
@@ -79,7 +96,8 @@ priv fn save(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
 }
 
 priv fn copy(size: Size, profile: Option<Vec<u8>>) -> bool
-    needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard } {
+    needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, mac.Memory, mac.Photos,
+        std.os.Libc, std.sys.Env, std.sys.Random } {
     assert size.width > 0u64
     let bundle = mac.Bundle.new() catch { _ => return false }
     defer { bundle.drop() }
@@ -97,7 +115,8 @@ const SAVE_SECONDS: u32 = 600u32
 /// that it is not lost, and the failure says where it is and why.
 priv fn save_safely(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
     needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
-        std.sys.Clock } fails { Failure, files.Error, std.sys.IoError } {
+        std.sys.Clock, mac.Memory, mac.Photos, std.sys.Random }
+    fails { Failure, files.Error, std.sys.IoError } {
     let o = goal.options.clone()
     if !o.gui { return save(size, profile, goal)? }
     let _ = mac.System.alarm(SAVE_SECONDS)
@@ -127,7 +146,7 @@ priv fn save_safely(size: Size, profile: Option<Vec<u8>>, goal: Goal) -> str
 /// Does everything that was wished for. Gives the path, if there is a file.
 pub fn hand_out(size: Size, profile: Option<Vec<u8>>, w: Wish, goal: Goal) -> str
     needs { Rows, mac.System, mac.Shots, mac.Kit, mac.Pasteboard, std.os.Libc, std.sys.Env,
-        std.sys.Clock }
+        std.sys.Clock, mac.Memory, mac.Photos, std.sys.Random }
     fails { Failure, png.Error, files.Error, std.sys.IoError } {
     assert size.height > 0u64
     if w.raw { provide { png.Sink.File(1i32) } { encode(size, profile, formats.PNG)? } }

@@ -3,11 +3,13 @@ namespace shot_mac
 
 /// What the save panel offers, in this order. PPM has no name at Apple; its suffix can be typed
 /// nowhere, but `saveAsFileExtension` and `-p` still take it.
-const OFFERED: [formats.Kind; 4] = [
-    formats.Kind.Png, formats.Kind.Jpeg, formats.Kind.Bmp, formats.Kind.Tiff,
+const OFFERED: [formats.Kind; 6] = [
+    formats.Kind.Png, formats.Kind.Jpeg, formats.Kind.Webp, formats.Kind.Heic,
+    formats.Kind.Bmp, formats.Kind.Tiff,
 ]
-const TYPES: [mac.FileType; 4] = [
+const TYPES: [mac.FileType; 6] = [
     mac.FileType { name: c"public.png" }, mac.FileType { name: c"public.jpeg" },
+    mac.FileType { name: c"org.webmproject.webp" }, mac.FileType { name: c"public.heic" },
     mac.FileType { name: c"com.microsoft.bmp" }, mac.FileType { name: c"public.tiff" },
 ]
 /// Two paths and the words around them have to fit.

@@ -1,4 +1,4 @@
-/// Every kind of picture file that is written: PNG through `png`, JPEG, BMP, PPM and TIFF here.
+/// Every kind of picture file that is written: PNG through `png`, JPEG, BMP, PPM, TIFF and WebP here.
 Package {
     name: "formats"
     caps: []

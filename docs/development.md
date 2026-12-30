@@ -5,7 +5,7 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | Folder | What it is |
 | --- | --- |
 | `png` | PNG encoder |
-| `formats` | JPEG, BMP, PPM and TIFF encoders, and one writer for every kind |
+| `formats` | JPEG, WebP, BMP, PPM and TIFF encoders, and one writer for every kind |
 | `raster` | Shapes, freehand strokes and pixelate |
 | `store` | Records in fixed memory, spilling to a file |
 | `core` | Annotations, undo, redo and the edited picture |

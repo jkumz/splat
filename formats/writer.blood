@@ -2,16 +2,25 @@
 namespace formats
 
 pub const QUALITY: u64 = 75u64
-const SUFFIXES_MAX: u64 = 7u64
+const SUFFIXES_MAX: u64 = 10u64
 
 @derive(Copy, Eq)
-pub enum Kind { Png, Jpeg, Bmp, Ppm, Tiff }
+pub enum Kind { Png, Jpeg, Bmp, Ppm, Tiff, Webp, Heic }
 
 /// The usual suffix comes first for each kind.
-const SUFFIXES: [str; 7] = ["png", "jpg", "jpeg", "bmp", "ppm", "tiff", "tif"]
-const KINDS: [Kind; 7] = [
-    Kind.Png, Kind.Jpeg, Kind.Jpeg, Kind.Bmp, Kind.Ppm, Kind.Tiff, Kind.Tiff,
+const SUFFIXES: [str; 10] = [
+    "png", "jpg", "jpeg", "bmp", "ppm", "tiff", "tif", "webp", "heic", "heif",
 ]
+const KINDS: [Kind; 10] = [
+    Kind.Png, Kind.Jpeg, Kind.Jpeg, Kind.Bmp, Kind.Ppm, Kind.Tiff, Kind.Tiff, Kind.Webp,
+    Kind.Heic, Kind.Heic,
+]
+
+/// Whether HEIC can be written. macOS does that itself, so it is not done here.
+pub fn has_heic() -> bool {
+    assert KINDS[SUFFIXES_MAX - 1u64] == Kind.Heic
+    std.os.target_os() == 1u8
+}
 
 /// The kind that a suffix without its dot names, in small or capital letters.
 pub fn kind_of(suffix: str) -> Option<Kind> {
@@ -25,7 +34,7 @@ pub fn kind_of(suffix: str) -> Option<Kind> {
             let small = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
             if small != known.byte(k) { same = false }
         }
-        if same { return .Some(KINDS[i]) }
+        if same && (KINDS[i] != Kind.Heic || has_heic()) { return .Some(KINDS[i]) }
     }
     .None
 }
@@ -36,17 +45,23 @@ pub fn Kind.suffix(k: Kind) -> str {
     assert false
 }
 
-/// What to write, and how well. The quality only matters for JPEG.
+/// What to write, and how well. The quality only matters for JPEG and HEIC.
 @derive(Copy, Eq)
 pub struct Format { pub kind: Kind, pub quality: u64 }
 
 pub const PNG: Format = Format { kind: Kind.Png, quality: 75u64 }
 
-/// Exactly one of the first three lists holds one encoder; the others stay empty and cost nothing.
+/// At most one of the first four lists holds one encoder; the others stay empty and cost nothing.
 pub struct Writer {
     priv pngs: Vec<png.Encoder>
     priv jpegs: Vec<Jpeg>
     priv plains: Vec<Plain>
+    priv webps: Vec<Webp>
+    /// For HEIC the bare rows are written, from which macOS makes the file. How many are missing,
+    /// and how long each is.
+    priv bare: bool
+    priv rows_left: u64
+    priv stride: u64
     priv profile: Vec<u8>
 }
 
@@ -55,22 +70,39 @@ pub fn Writer.new(width_max: u64, format: Format, move profile: Option<Vec<u8>>)
     assert width_max > 0u64
     assert format.quality <= 100u64
     let none: Vec<u8> = []
-    let w = Writer { pngs: [], jpegs: [], plains: [], profile: profile.unwrap_or(move none) }
+    let w = Writer {
+        pngs: [], jpegs: [], plains: [], webps: [], bare: format.kind == Kind.Heic,
+        rows_left: 0u64, stride: 0u64, profile: profile.unwrap_or(move none),
+    }
     match format.kind {
         .Png => w.pngs.push(png.Encoder.new(width_max)),
         .Jpeg => w.jpegs.push(Jpeg.new(width_max, format.quality)),
+        .Heic => {}
+        .Webp => w.webps.push(Webp.new(width_max)),
         _ => w.plains.push(Plain.new(width_max, format.kind)),
     }
-    assert w.pngs.len() + w.jpegs.len() + w.plains.len() == 1u64
+    let count = w.pngs.len() + w.jpegs.len() + w.plains.len() + w.webps.len()
+    assert count == (if w.bare { 0u64 } else { 1u64 })
     w
+}
+
+/// How often the whole picture must be written, from `begin` to `finish`. Only the last time gives
+/// a file; before that nothing leaves.
+pub fn Writer.passes(w: Writer) -> u64 {
+    let passes = if w.webps.len() > 0u64 { 3u64 } else { 1u64 }
+    assert passes > 0u64
+    passes
 }
 
 pub fn Writer.begin(mut w: Writer, width: u64, height: u64)
     needs { png.Sink } fails { png.Error } {
     assert w.profile.len() <= png.PROFILE_SIZE_MAX
     let profile = w.profile.view_of()
+    w.rows_left = height
+    w.stride = width * 4u64
     for i in 0u64..w.jpegs.len() { w.jpegs[i].begin(width, height, profile)? }
     for i in 0u64..w.plains.len() { w.plains[i].begin(width, height, profile)? }
+    for i in 0u64..w.webps.len() { w.webps[i].begin(width, height, profile)? }
     for i in 0u64..w.pngs.len() {
         w.pngs[i].begin(width, height, png.Colour.Rgb)?
         if profile.len > 0u64 { w.pngs[i].profile(profile)? }
@@ -80,14 +112,22 @@ pub fn Writer.begin(mut w: Writer, width: u64, height: u64)
 /// Adds the next row: red, green, blue and a byte that does not count, for each pixel.
 pub fn Writer.row(mut w: Writer, rgba: [u8]) needs { png.Sink } fails { png.Error } {
     assert rgba.len % 4u64 == 0u64
+    if w.bare {
+        if w.rows_left == 0u64 || rgba.len != w.stride { fail png.Error.Shape }
+        w.rows_left -= 1u64
+        return png.Sink.write(rgba)?
+    }
     for i in 0u64..w.pngs.len() { w.pngs[i].row(rgba)? }
     for i in 0u64..w.jpegs.len() { w.jpegs[i].row(rgba)? }
     for i in 0u64..w.plains.len() { w.plains[i].row(rgba)? }
+    for i in 0u64..w.webps.len() { w.webps[i].row(rgba)? }
 }
 
 pub fn Writer.finish(mut w: Writer) needs { png.Sink } fails { png.Error } {
     assert w.profile.len() <= png.PROFILE_SIZE_MAX
+    if w.bare && w.rows_left != 0u64 { fail png.Error.Shape }
     for i in 0u64..w.pngs.len() { w.pngs[i].finish()? }
     for i in 0u64..w.jpegs.len() { w.jpegs[i].finish()? }
     for i in 0u64..w.plains.len() { w.plains[i].finish()? }
+    for i in 0u64..w.webps.len() { w.webps[i].finish()? }
 }

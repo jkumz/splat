@@ -19,8 +19,8 @@ usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
   -n, --number N   which monitor, counted from 0
   -c, --clipboard  copy the picture
   --pin            keep the picture on the screen, on top (gui, screen)
-  -p, --path PATH  folder, or a file that ends in .png, .jpg, .bmp, .ppm or .tiff
-                   (default: ~/Pictures, or your home folder)
+  -p, --path PATH  folder, or a file that ends in .png, .jpg, .webp, .bmp, .ppm or
+                   .tiff                    (default: ~/Pictures, or your home folder)
   -r, --raw        write the PNG to standard output
   -d, --delay MS   wait this many milliseconds first
   -g, --print-geometry  print the selection as WxH+X+Y (gui)

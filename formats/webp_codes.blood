@@ -1,0 +1,133 @@
+/// The head of a VP8L picture: what was done to the pixels, and the five codes.
+namespace formats
+
+/// The one symbol that an alphabet uses, or none if there are several. A single one takes no bits.
+priv fn Webp.only(w: Webp, alphabet: u64) -> Option<u64> {
+    let found: u64 = 0u64
+    let count: u64 = 0u64
+    assert alphabet < ALPHABETS
+    for i in FIRST[alphabet]..FIRST[alphabet + 1u64] {
+        if w.uses[i] == 0u32 { continue }
+        found = i - FIRST[alphabet]
+        count += 1u64
+    }
+    assert found < GREENS
+    // The short form has 8 bits for the symbol.
+    if count <= 1u64 && found < 256u64 { .Some(found) } else { .None }
+}
+
+/// Chooses the bits for each symbol from how often it is used.
+fn Webp.make_code(mut w: Webp, alphabet: u64) {
+    let from = FIRST[alphabet]
+    let end = FIRST[alphabet + 1u64]
+    assert from < end
+    if w.only(alphabet) is .Some(_) {
+        for i in from..end {
+            w.bits[i] = 0u8
+            w.codes[i] = 0u16
+        }
+        return
+    }
+    png.build_lengths(
+        w.uses[from..end], CODE_MAX, mut w.sorted.view_of_mut(), mut w.tree.view_of_mut(),
+        mut w.bits.slice_mut(from, end),
+    )
+    png.build_codes(w.bits[from..end], mut w.codes.slice_mut(from, end))
+}
+
+fn Webp.write_head(mut w: Webp) needs { png.Sink } fails { png.Error } {
+    assert w.width > 0u64
+    assert w.height > 0u64
+    w.put(0x2Fu64, 8u64)?
+    w.put(w.width - 1u64, 14u64)?
+    w.put(w.height - 1u64, 14u64)?
+    // No see-through pixels, version 0.
+    w.put(0u64, 4u64)?
+    // Green is taken from red and blue.
+    w.put(1u64 | (2u64 << 1u64), 3u64)?
+    w.write_squares()?
+    // No more changes, recent colours, one set of codes.
+    w.put(0u64, 1u64)?
+    w.put(1u64 | (RECENT_BITS.to_u64() << 1u64), 5u64)?
+    w.put(0u64, 1u64)?
+    for a in 0u64..ALPHABETS { w.write_code(a)? }
+}
+
+/// Which squares are predicted: a small picture whose green says how. It has a code of one bit for
+/// green, 0 or `PREDICTOR`, and none for the rest.
+priv fn Webp.write_squares(mut w: Webp) needs { png.Sink } fails { png.Error } {
+    let count = w.columns() * ((w.height + SQUARE - 1u64) / SQUARE)
+    assert count > 0u64
+    assert count <= w.flat.len()
+    w.put(1u64 | (0u64 << 1u64) | ((SQUARE_BITS - 2u64) << 3u64), 6u64)?
+    w.put(0u64, 1u64)?
+    // Two symbols, the first of one bit, the second of eight.
+    w.put(1u64 | (1u64 << 1u64) | (0u64 << 2u64) | (0u64 << 3u64) | (PREDICTOR << 4u64), 12u64)?
+    for _ in 0u64..4u64 { w.write_only(0u64)? }
+    for i in 0u64..count { w.put(if w.flat[i] { 0u64 } else { 1u64 }, 1u64)? }
+}
+
+/// A code with one symbol.
+priv fn Webp.write_only(mut w: Webp, symbol: u64) needs { png.Sink } fails { png.Error } {
+    assert symbol < 256u64
+    assert w.width > 0u64
+    if symbol < 2u64 { w.put(1u64 | (symbol << 3u64), 4u64)? }
+    else { w.put(1u64 | 4u64 | (symbol << 3u64), 11u64)? }
+}
+
+/// The next piece of a row of lengths: its symbol, what is added to it, in how many bits, and how
+/// many lengths it stands for.
+@derive(Copy)
+priv struct Run { symbol: u64, more: u64, bits: u64, count: u64 }
+
+priv fn next_run(bits: [u8], at: u64) -> Run {
+    assert at < bits.len
+    let value = bits[at]
+    let count: u64 = 1u64
+    while at + count < bits.len && count < 138u64 && bits[at + count] == value { count += 1u64 }
+    let one = Run { symbol: value.to_u64(), more: 0u64, bits: 0u64, count: 1u64 }
+    if count < 3u64 { return one }
+    if value == 0u8 {
+        if count > 10u64 {
+            return Run { symbol: 18u64, more: count - 11u64, bits: 7u64, count: count }
+        }
+        return Run { symbol: 17u64, more: count - 3u64, bits: 3u64, count: count }
+    }
+    if at == 0u64 || bits[at - 1u64] != value { return one }
+    count = std.num.min(count, 6u64)
+    assert count >= 3u64
+    Run { symbol: 16u64, more: count - 3u64, bits: 2u64, count: count }
+}
+
+priv fn Webp.write_code(mut w: Webp, alphabet: u64) needs { png.Sink } fails { png.Error } {
+    if w.only(alphabet) is .Some(symbol) { return w.write_only(symbol)? }
+    let from = FIRST[alphabet]
+    let end = FIRST[alphabet + 1u64]
+    let uses = [0u32; 19]
+    let at: u64 = 0u64
+    while at < end - from {
+        let run = next_run(w.bits[from..end], at)
+        uses[run.symbol] += 1u32
+        at += run.count
+    }
+    let bits = [0u8; 19]
+    let codes = [0u16; 19]
+    let sorted = [0u64; 19]
+    let tree = [0u64; 19]
+    png.build_lengths(uses, 7u64, mut sorted, mut tree, mut bits)
+    png.build_codes(bits, mut codes)
+    let kinds = RUN_KINDS
+    while kinds > 4u64 && bits[RUN_ORDER[kinds - 1u64].to_u64()] == 0u8 { kinds -= 1u64 }
+    w.put(0u64, 1u64)?
+    w.put(kinds - 4u64, 4u64)?
+    for i in 0u64..kinds { w.put(bits[RUN_ORDER[i].to_u64()].to_u64(), 3u64)? }
+    w.put(0u64, 1u64)?
+    at = 0u64
+    while at < end - from {
+        let run = next_run(w.bits[from..end], at)
+        w.put(codes[run.symbol].to_u64(), bits[run.symbol].to_u64())?
+        w.put(run.more, run.bits)?
+        at += run.count
+    }
+    assert at == end - from
+}

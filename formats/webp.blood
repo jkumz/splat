@@ -1,0 +1,535 @@
+/// Lossless WebP (VP8L) in fixed memory.
+///
+/// The file says its size and its codes before the first pixel, so every row must come three
+/// times: to look at, to count and to write. Nothing of the picture is kept but the last pixels,
+/// where repeated parts are looked for. The format is described in RFC 9649.
+namespace formats
+
+pub const WEBP_SIDE_MAX: u64 = 16_384u64
+/// Repeated parts are looked for in this many of the last pixels.
+const PAST: u64 = 32_768u64
+const ROOM: u64 = 2u64 * PAST
+const SLOT_BITS: u32 = 14u32
+const SLOTS: u64 = 1u64 << 14u64
+/// Recent colours, named by a number that is made from them.
+const RECENT_BITS: u32 = 10u32
+const RECENT: u64 = 1u64 << 10u64
+/// A shorter part costs as much as its pixels.
+const PART_MIN: u64 = 3u64
+const PART_MAX: u64 = 4_096u64
+/// Work stops this far before the last known pixel, so that a part can still grow.
+const AHEAD: u64 = 512u64
+const TRIES: u64 = 12u64
+const GOOD: u64 = 64u64
+/// Places in long parts that are remembered: only the first ones.
+const REMEMBERED: u64 = 64u64
+
+/// The five alphabets one after another: green with lengths and recent colours, red, blue, alpha,
+/// distances.
+const ALPHABETS: u64 = 5u64
+const GREENS: u64 = 256u64 + 24u64 + RECENT
+const FIRST: [u64; 6] = [
+    0u64, GREENS, GREENS + 256u64, GREENS + 512u64, GREENS + 768u64, GREENS + 808u64,
+]
+const SYMBOLS: u64 = GREENS + 808u64
+const LENGTHS_AT: u64 = 256u64
+const RECENT_AT: u64 = 280u64
+const CODE_MAX: u64 = 15u64
+const RUN_KINDS: u64 = 19u64
+/// The order in which the lengths of the code for lengths are written.
+const RUN_ORDER: [u8; 19] = [
+    17u8, 18u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 16u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8,
+    14u8, 15u8,
+]
+const WEBP_OUT: u64 = 32_768u64
+/// Squares of this many pixels are either predicted from their neighbours or kept as they are.
+/// Photographs need the first, and letters and flat colours are smaller with the second.
+const SQUARE_BITS: u64 = 6u64
+const SQUARE: u64 = 64u64
+
+/// What a pass over the picture does.
+@derive(Copy, Eq)
+priv enum Stage { Looks, Counts, Writes }
+
+/// Distances up to here have short names for pixels near the current one.
+const NEAR: u64 = 120u64
+
+pub struct Webp {
+    /// The row above, with green taken from red and blue, as the file has it.
+    priv above: Vec<u32>
+    /// What differs from the predicted pixels, for the last `PAST` pixels and what comes.
+    priv pixels: Vec<u32>
+    priv head: Vec<u32>
+    priv chain: Vec<u32>
+    priv recent: Vec<u32>
+    priv uses: Vec<u32>
+    /// For each square, what each way would cost, for the current ones, and which way is better.
+    priv costs: Vec<i64>
+    priv flat: Vec<bool>
+    priv bits: Vec<u8>
+    priv codes: Vec<u16>
+    priv sorted: Vec<u64>
+    priv tree: Vec<u64>
+    priv out: Vec<u8>
+    priv out_size: u64
+    /// Bits that do not fill a byte yet, the newest highest.
+    priv held: u64
+    priv held_count: u64
+    /// Next pixel to encode, and the end of those that are known.
+    priv at: u64
+    priv limit: u64
+    /// How many pixels were forgotten. Places in `head` and `chain` count them too.
+    priv gone: u64
+    priv width: u64
+    priv height: u64
+    priv rows: u64
+    priv stage: Stage
+    /// Bits in the VP8L part: added up while counting, taken away while writing.
+    priv total: u64
+}
+
+/// Takes all memory, for rows of up to `width_max` pixels.
+pub fn Webp.new(width_max: u64) -> Webp {
+    assert width_max > 0u64 && width_max <= WEBP_SIDE_MAX
+    assert FIRST[ALPHABETS] == SYMBOLS
+    let columns = (width_max + SQUARE - 1u64) / SQUARE
+    Webp {
+        above: std.Vec.filled<u32>(width_max, 0u32),
+        pixels: std.Vec.filled<u32>(ROOM, 0u32),
+        head: std.Vec.filled<u32>(SLOTS, 0u32), chain: std.Vec.filled<u32>(PAST, 0u32),
+        recent: std.Vec.filled<u32>(RECENT, 0u32), uses: std.Vec.filled<u32>(SYMBOLS, 0u32),
+        costs: std.Vec.filled<i64>(columns, 0i64),
+        flat: std.Vec.filled<bool>(columns * WEBP_SIDE_MAX / SQUARE, false),
+        bits: std.Vec.filled<u8>(SYMBOLS, 0u8), codes: std.Vec.filled<u16>(SYMBOLS, 0u16),
+        sorted: std.Vec.filled<u64>(GREENS, 0u64), tree: std.Vec.filled<u64>(GREENS, 0u64),
+        out: std.Vec.filled<u8>(WEBP_OUT, 0u8), out_size: 0u64, held: 0u64, held_count: 0u64,
+        at: 0u64, limit: 0u64, gone: 0u64, width: 0u64,
+        height: 0u64, rows: 0u64, stage: Stage.Writes, total: 0u64,
+    }
+}
+
+/// Starts to look, then to count, then to write the same picture.
+pub fn Webp.begin(mut w: Webp, width: u64, height: u64, profile: [u8])
+    needs { png.Sink } fails { png.Error } {
+    if width == 0u64 || width > w.above.len() { fail png.Error.Shape }
+    if height == 0u64 || height > WEBP_SIDE_MAX { fail png.Error.Shape }
+    if profile.len > png.PROFILE_SIZE_MAX { fail png.Error.Shape }
+    w.stage = match w.stage {
+        .Looks => Stage.Counts,
+        .Counts => Stage.Writes,
+        .Writes => Stage.Looks,
+    }
+    let same = w.width == width && w.height == height
+    if w.stage != Stage.Looks && !same { fail png.Error.Shape }
+    w.width = width
+    w.height = height
+    w.rows = 0u64
+    w.at = 0u64
+    w.limit = 0u64
+    w.gone = 0u64
+    w.out_size = 0u64
+    w.held = 0u64
+    w.held_count = 0u64
+    // The chain needs no clearing: only places reached from `head` are read.
+    for i in 0u64..SLOTS { w.head[i] = 0u32 }
+    for i in 0u64..RECENT { w.recent[i] = 0u32 }
+    if w.stage != Stage.Writes {
+        w.total = 0u64
+        for i in 0u64..SYMBOLS { w.uses[i] = 0u32 }
+        for i in 0u64..w.costs.len() { w.costs[i] = 0i64 }
+        return
+    }
+    assert w.total > 0u64
+    w.write_container(profile)?
+    w.write_head()?
+}
+
+/// The file's outer parts. A profile needs the longer form.
+priv fn Webp.write_container(mut w: Webp, profile: [u8])
+    needs { png.Sink } fails { png.Error } {
+    let size = (w.total + 7u64) / 8u64
+    let more = if profile.len > 0u64 { 26u64 + (profile.len + 1u64) / 2u64 * 2u64 } else { 0u64 }
+    assert size > 5u64
+    let all = 12u64 + more + (size + 1u64) / 2u64 * 2u64
+    if all > 0xFFFF_FFF0u64 { fail png.Error.Shape }
+    let h = Head { bytes: [0u8; 256], size: 0u64 }
+    h.add(0x4646_4952u64, 4u64)
+    h.add(all, 4u64)
+    h.add(0x5042_4557u64, 4u64)
+    if profile.len > 0u64 {
+        h.add(0x5838_5056u64, 4u64)
+        h.add(10u64, 4u64)
+        h.add(32u64, 4u64)
+        h.add(w.width - 1u64, 3u64)
+        h.add(w.height - 1u64, 3u64)
+        h.add(0x5043_4349u64, 4u64)
+        h.add(profile.len, 4u64)
+        png.Sink.write(h.bytes[0u64..h.size])?
+        png.Sink.write(profile)?
+        h.size = 0u64
+        if profile.len % 2u64 == 1u64 { h.add(0u64, 1u64) }
+    }
+    h.add(0x4C38_5056u64, 4u64)
+    h.add(size, 4u64)
+    png.Sink.write(h.bytes[0u64..h.size])?
+}
+
+/// Adds bits, the lowest first. While counting they are only counted.
+@inline
+fn Webp.put(mut w: Webp, value: u64, count: u64) needs { png.Sink } fails { png.Error } {
+    assert count <= 32u64
+    assert value >> count == 0u64
+    if w.stage == Stage.Counts {
+        w.total += count
+        return
+    }
+    if count > w.total { fail png.Error.Shape }
+    w.total -= count
+    w.held |= value << w.held_count
+    w.held_count += count
+    if w.held_count < 32u64 { return }
+    if w.out_size + 4u64 > WEBP_OUT {
+        png.Sink.write(w.out[0u64..w.out_size])?
+        w.out_size = 0u64
+    }
+    for i in 0u64..4u64 {
+        w.out[w.out_size + i] = ((w.held >> (8u64 * i)) & 255u64).to_u8()
+    }
+    w.out_size += 4u64
+    w.held >>= 32u64
+    w.held_count -= 32u64
+}
+
+/// Takes `b` from `a`, each byte by itself. The bytes between lend what is missing.
+@inline
+@overflow(wrap)
+priv fn less(a: u32, b: u32) -> u32 {
+    let high = ((a | 0x00FF_00FFu32) - (b & 0xFF00_FF00u32)) & 0xFF00_FF00u32
+    let low = ((a | 0xFF00_FF00u32) - (b & 0x00FF_00FFu32)) & 0x00FF_00FFu32
+    high | low
+}
+
+/// Red, green and blue bytes as one number like in the file, with green taken from the others.
+@inline
+@overflow(wrap)
+priv fn folded(red: u32, green: u32, blue: u32) -> u32 {
+    0xFF00_0000u32 | (((red - green) & 255u32) << 16u32) | (green << 8u32)
+        | ((blue - green) & 255u32)
+}
+
+/// How the predicted pixel is made: 7 is the mean of the pixel before and the one above.
+const PREDICTOR: u64 = 7u64
+
+/// The mean of each byte, rounded down.
+@inline
+@overflow(wrap)
+priv fn mean(left: u32, top: u32) -> u32 {
+    (left & top) + (((left ^ top) & 0xFEFE_FEFEu32) >> 1u32)
+}
+
+/// Adds the next row: red, green, blue and a byte that does not count, for each pixel.
+pub fn Webp.row(mut w: Webp, rgba: [u8]) needs { png.Sink } fails { png.Error } {
+    if w.rows == w.height || rgba.len != w.width * 4u64 { fail png.Error.Shape }
+    if w.stage == Stage.Looks { return w.look(rgba) }
+    if w.limit + w.width > ROOM {
+        w.encode(false)?
+        w.slide()
+    }
+    assert w.limit + w.width <= ROOM
+    let left = BLACK
+    let squares = w.rows / SQUARE * w.columns()
+    for x in 0u64..w.width {
+        let c = pixel_at(rgba, x)
+        let top = w.above[x]
+        let expected = if w.rows == 0u64 { left } else if x == 0u64 { top }
+            else if w.flat[squares + x / SQUARE] { BLACK } else { mean(left, top) }
+        w.pixels[w.limit + x] = less(c, expected)
+        w.above[x] = c
+        left = c
+    }
+    w.limit += w.width
+    w.rows += 1u64
+    if w.rows == w.height { w.encode(true)? }
+}
+
+/// What the format takes for a pixel where there is nothing.
+const BLACK: u32 = 0xFF00_0000u32
+
+fn Webp.columns(w: Webp) -> u64 { (w.width + SQUARE - 1u64) / SQUARE }
+
+@inline
+priv fn pixel_at(rgba: [u8], x: u64) -> u32 {
+    assert x * 4u64 + 3u64 < rgba.len
+    folded(
+        rgba[x * 4u64].to_u32(), rgba[x * 4u64 + 1u64].to_u32(), rgba[x * 4u64 + 2u64].to_u32(),
+    )
+}
+
+/// About how many bits a predicted pixel takes that differs by this.
+@inline
+priv fn cost_of(rest: u32) -> i64 {
+    let sum: i64 = 4i64
+    for i in 0u32..3u32 {
+        let part = (rest >> (8u32 * i)) & 255u32
+        let size = if part < 128u32 { part } else { 256u32 - part }
+        sum += 1i64 + (32u32 - size.leading_zeros()).to_i64()
+    }
+    assert sum >= 4i64
+    sum
+}
+
+/// A pixel among the recent ones, and any other, if it is kept as it is.
+const COST_RECENT: i64 = 6i64
+const COST_NEW: i64 = 22i64
+
+/// Compares both ways for every square, and decides after its last row.
+priv fn Webp.look(mut w: Webp, rgba: [u8]) {
+    let left = BLACK
+    assert w.stage == Stage.Looks
+    for x in 0u64..w.width {
+        let c = pixel_at(rgba, x)
+        let top = w.above[x]
+        // Equal pixels cost nothing either way.
+        if c != left && w.rows > 0u64 {
+            let rest = less(c, mean(left, top))
+            let place = recent_place(c)
+            let kept = if w.recent[place] == c { COST_RECENT } else { COST_NEW }
+            w.recent[place] = c
+            w.costs[x / SQUARE] += kept - (if rest == 0u32 { 0i64 } else { cost_of(rest) })
+        }
+        w.above[x] = c
+        left = c
+    }
+    w.rows += 1u64
+    if w.rows % SQUARE != 0u64 && w.rows != w.height { return }
+    let first = (w.rows - 1u64) / SQUARE * w.columns()
+    for i in 0u64..w.columns() {
+        w.flat[first + i] = w.costs[i] < 0i64
+        w.costs[i] = 0i64
+    }
+    assert first < w.flat.len()
+}
+
+/// Encodes what is known. Not the last part, unless there is no more.
+priv fn Webp.encode(mut w: Webp, last: bool) needs { png.Sink } fails { png.Error } {
+    let stop = if last { w.limit } else { w.limit.saturating_sub(AHEAD) }
+    assert stop <= ROOM
+    while w.at < stop {
+        let found = w.find()
+        if found.length < PART_MIN { w.write_pixel()? } else { w.write_part(found)? }
+    }
+    assert w.at <= w.limit
+}
+
+/// Forgets the oldest pixels so that a row fits.
+priv fn Webp.slide(mut w: Webp) {
+    assert w.at >= PAST
+    let by = w.at - PAST
+    assert w.limit >= by
+    w.pixels.copy_within(0u64, by, w.limit - by)
+    w.at -= by
+    w.limit -= by
+    w.gone += by
+    assert w.limit <= ROOM
+}
+
+@inline
+@overflow(wrap)
+priv fn Webp.slot(w: Webp, p: u64) -> u64 {
+    assert p + 1u64 < w.limit
+    assert w.limit <= ROOM
+    let both = w.pixels[p].to_u64() | (w.pixels[p + 1u64].to_u64() << 32u64)
+    (both * 0x9E37_79B1_85EB_CA87u64) >> (64u64 - SLOT_BITS.to_u64())
+}
+
+/// Places are kept plus one, so that zero means none.
+@inline
+priv fn Webp.remember(mut w: Webp, p: u64) {
+    if p + 1u64 >= w.limit { return }
+    let slot = w.slot(p)
+    assert slot < SLOTS
+    let place = w.gone + p
+    w.chain[place % PAST] = w.head[slot]
+    w.head[slot] = (place + 1u64).to_u32()
+}
+
+/// How many pixels agree at `a` and `b`.
+@inline
+priv fn Webp.same(w: Webp, a: u64, b: u64, most: u64) -> u64 {
+    assert a < b
+    assert b + most <= w.limit
+    let size: u64 = 0u64
+    while size < most && w.pixels[a + size] == w.pixels[b + size] { size += 1u64 }
+    size
+}
+
+@derive(Copy)
+priv struct Part { length: u64, distance: u64 }
+
+/// The longest earlier copy of what comes next.
+priv fn Webp.find(w: Webp) -> Part {
+    let p = w.at
+    let most = std.num.min(w.limit - p, PART_MAX)
+    let best = Part { length: 0u64, distance: 1u64 }
+    assert most > 0u64
+    if most < PART_MIN { return best }
+    // The pixel before and the pixel above are the usual places.
+    for distance in [1u64, w.width] {
+        if distance > p || distance > PAST { continue }
+        let size = w.same(p - distance, p, most)
+        if size > best.length { best = Part { length: size, distance: distance } }
+    }
+    let link = w.head[w.slot(p)].to_u64()
+    for _ in 0u64..TRIES {
+        if link == 0u64 || best.length >= GOOD || best.length >= most { break }
+        // Links that are too old have been written over.
+        if link > w.gone + p || w.gone + p + 1u64 - link > PAST { break }
+        let q = link - 1u64 - w.gone
+        if w.pixels[q + best.length] == w.pixels[p + best.length] {
+            let size = w.same(q, p, most)
+            if size > best.length { best = Part { length: size, distance: p - q } }
+        }
+        let next = w.chain[(link - 1u64) % PAST].to_u64()
+        if next >= link { break }
+        link = next
+    }
+    best
+}
+
+/// One symbol of an alphabet.
+@inline
+priv fn Webp.symbol(mut w: Webp, alphabet: u64, value: u64)
+    needs { png.Sink } fails { png.Error } {
+    let at = FIRST[alphabet] + value
+    assert at < FIRST[alphabet + 1u64]
+    if w.stage == Stage.Counts {
+        w.uses[at] += 1u32
+        return
+    }
+    // The picture is not the one that was counted.
+    if w.uses[at] == 0u32 { fail png.Error.Shape }
+    w.put(w.codes[at].to_u64(), w.bits[at].to_u64())?
+}
+
+@inline
+@overflow(wrap)
+priv fn recent_place(pixel: u32) -> u64 {
+    ((pixel * 0x1E35_A7BDu32) >> (32u32 - RECENT_BITS)).to_u64()
+}
+
+priv fn Webp.write_pixel(mut w: Webp) needs { png.Sink } fails { png.Error } {
+    let pixel = w.pixels[w.at]
+    assert w.at < w.limit
+    w.remember(w.at)
+    w.at += 1u64
+    let place = recent_place(pixel)
+    assert place < RECENT
+    if w.recent[place] == pixel { return w.symbol(0u64, RECENT_AT + place)? }
+    w.recent[place] = pixel
+    w.symbol(0u64, ((pixel >> 8u32) & 255u32).to_u64())?
+    w.symbol(1u64, ((pixel >> 16u32) & 255u32).to_u64())?
+    w.symbol(2u64, (pixel & 255u32).to_u64())?
+    w.symbol(3u64, (pixel >> 24u32).to_u64())?
+}
+
+/// A number from 1 on, as a symbol and the bits that it leaves open.
+@inline
+priv fn split(value: u64) -> (u64, u64, u64) {
+    assert value > 0u64
+    assert value < 1u64 << 32u64
+    if value <= 4u64 { return (value - 1u64, 0u64, 0u64) }
+    let v = value - 1u64
+    let count = 62u64 - v.leading_zeros()
+    let half = (v >> count) & 1u64
+    (2u64 * count + 2u64 + half, v - ((2u64 + half) << count), count)
+}
+
+priv fn Webp.write_part(mut w: Webp, part: Part) needs { png.Sink } fails { png.Error } {
+    assert part.length >= PART_MIN && part.length <= PART_MAX
+    assert part.distance >= 1u64 && part.distance <= PAST
+    let (length, more, count) = split(part.length)
+    w.symbol(0u64, LENGTHS_AT + length)?
+    w.put(more, count)?
+    let (distance, rest, open) = split(name_of(part.distance, w.width))
+    w.symbol(4u64, distance)?
+    w.put(rest, open)?
+    let end = w.at + part.length
+    for p in w.at..std.num.min(end, w.at + REMEMBERED) { w.remember(p) }
+    // The reader puts every pixel among the recent ones.
+    let last: u32 = 0u32
+    for p in w.at..end {
+        let pixel = w.pixels[p]
+        if pixel != last || p == w.at { w.recent[recent_place(pixel)] = pixel }
+        last = pixel
+    }
+    w.at = end
+    assert w.at <= w.limit
+}
+
+/// The names of the pixels near the current one: how far up, then how far left from 8 to the right
+/// end at -7. The table is that of the format, turned around.
+const NEAR_NAMES: [u8; 128] = near_names()
+/// As `up * 16 + 8 - left`.
+const NEAR_PLACES: [u8; 120] = [
+    24u8, 7u8, 23u8, 25u8, 40u8, 6u8, 39u8, 41u8, 22u8, 26u8, 38u8, 42u8, 56u8, 5u8, 55u8, 57u8,
+    21u8, 27u8, 54u8, 58u8, 37u8, 43u8, 72u8, 4u8, 71u8, 73u8, 20u8, 28u8, 53u8, 59u8, 70u8, 74u8,
+    36u8, 44u8, 88u8, 69u8, 75u8, 52u8, 60u8, 3u8, 87u8, 89u8, 19u8, 29u8, 86u8, 90u8, 35u8, 45u8,
+    68u8, 76u8, 85u8, 91u8, 51u8, 61u8, 104u8, 2u8, 103u8, 105u8, 18u8, 30u8, 102u8, 106u8, 34u8,
+    46u8, 84u8, 92u8, 67u8, 77u8, 101u8, 107u8, 50u8, 62u8, 120u8, 1u8, 119u8, 121u8, 83u8, 93u8,
+    17u8, 31u8, 100u8, 108u8, 66u8, 78u8, 118u8, 122u8, 33u8, 47u8, 117u8, 123u8, 49u8, 63u8, 99u8,
+    109u8, 82u8, 94u8, 0u8, 116u8, 124u8, 65u8, 79u8, 16u8, 32u8, 98u8, 110u8, 48u8, 115u8, 125u8,
+    81u8, 95u8, 64u8, 114u8, 126u8, 97u8, 111u8, 80u8, 113u8, 127u8, 96u8, 112u8,
+]
+
+priv fn near_names() -> [u8; 128] {
+    let table = [0u8; 128]
+    assert NEAR_PLACES.len == NEAR
+    for i in 0u64..NEAR { table[NEAR_PLACES[i].to_u64()] = (i + 1u64).to_u8() }
+    assert table[24u64] == 1u8
+    table
+}
+
+/// The number that stands for a distance: small ones for the pixels around.
+priv fn name_of(distance: u64, width: u64) -> u64 {
+    assert distance > 0u64
+    assert width > 0u64
+    let up = distance / width
+    let left = distance % width
+    if up < 8u64 && left <= 8u64 {
+        let name = NEAR_NAMES[up * 16u64 + 8u64 - left]
+        if name > 0u8 { return name.to_u64() }
+    }
+    if up < 7u64 && left + 8u64 > width {
+        let name = NEAR_NAMES[(up + 1u64) * 16u64 + 8u64 + width - left]
+        if name > 0u8 { return name.to_u64() }
+    }
+    distance + NEAR
+}
+
+/// After the last row: makes the codes from what was counted, or writes what is left.
+pub fn Webp.finish(mut w: Webp) needs { png.Sink } fails { png.Error } {
+    if w.width == 0u64 || w.rows != w.height { fail png.Error.Shape }
+    assert w.at == w.limit
+    if w.stage == Stage.Looks { return }
+    if w.stage == Stage.Writes { return w.write_end()? }
+    for a in 0u64..ALPHABETS {
+        w.make_code(a)
+        for i in FIRST[a]..FIRST[a + 1u64] {
+            w.total += w.uses[i].to_u64() * w.bits[i].to_u64()
+        }
+    }
+    w.write_head()?
+}
+
+/// Writes what is left. The number of bytes must be even.
+priv fn Webp.write_end(mut w: Webp) needs { png.Sink } fails { png.Error } {
+    if w.total != 0u64 { fail png.Error.Shape }
+    assert w.held_count < 32u64
+    assert w.out_size <= WEBP_OUT
+    png.Sink.write(w.out[0u64..w.out_size])?
+    let last = (w.held_count + 7u64) / 8u64
+    let bytes: [u8; 8] = [0u8; 8]
+    for i in 0u64..last { bytes[i] = ((w.held >> (8u64 * i)) & 255u64).to_u8() }
+    png.Sink.write(bytes[0u64..(last + 1u64) / 2u64 * 2u64])?
+    w.width = 0u64
+}
