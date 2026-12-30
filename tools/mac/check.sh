@@ -119,7 +119,7 @@ practice() {
     kill "$pid" 2> /dev/null && echo "FAIL the selector did not end"
     wait "$pid" 2> /dev/null; pid=""
     cat "$work/said"
-    if grep -qF "typed: aé$words" "$work/said"; then echo "PASS a letter, an accent and Cmd+V"
+    if grep -qF "typed: aé$words" "$work/said"; then echo "PASS a letter, an accent, bold, underlined and Cmd+V (look at text.png)"
     else echo "FAIL other text than a, é and the clipboard's"; fi
     if grep -q "layer 1001 " "$work/windows"; then echo "PASS the emoji window opened in front"
     else echo "FAIL no emoji window. There were:"; sort "$work/windows" | uniq -c; fi

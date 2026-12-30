@@ -13,11 +13,13 @@ const COPIES: u64 = 100u64
 @derive(Copy)
 struct Tap { place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr }
 
-/// "a", an accent and its letter, Cmd+V, and Ctrl+Cmd+Space.
-const TAPS: [Tap; 5] = [
+/// "a", an accent and its letter, bold, underlined, Cmd+V, and Ctrl+Cmd+Space.
+const TAPS: [Tap; 7] = [
     Tap { place: 0u16, flags: 0u64, typed: c"a", plain: c"a" },
     Tap { place: 14u16, flags: 0x8_0000u64, typed: c"", plain: c"e" },
     Tap { place: 14u16, flags: 0u64, typed: c"e", plain: c"e" },
+    Tap { place: 11u16, flags: 0x10_0000u64, typed: c"b", plain: c"b" },
+    Tap { place: 32u16, flags: 0x10_0000u64, typed: c"u", plain: c"u" },
     Tap { place: 9u16, flags: 0x10_0000u64, typed: c"v", plain: c"v" },
     Tap { place: 49u16, flags: 0x14_0000u64, typed: c" ", plain: c" " },
 ]
@@ -42,7 +44,7 @@ fn Front.practise(mut f: Front, mut p: Practice)
     let now = f.now_ms()
     if p.step > TAPS.len + 3u64 || now < p.after_ms { return }
     p.after_ms = now + STEP_BREAK_MS
-    assert TAPS.len == 5u64
+    assert TAPS.len == 7u64
     if p.step == 0u64 {
         f.practise_mouse(200i64, 200i64, 1_400i64, 900i64)?
         if is_practice_of("save") || is_practice_of("open") {
