@@ -5,15 +5,15 @@
 <a href="https://jkumz.github.io/splat/benchmarks/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/report-dark.png">
-  <img alt="The start of the report, with a summary of the results. The same numbers are in the table below." src="docs/benchmarks/report-light.png">
+  <img alt="The start of the report, with a summary of the results. The same numbers are in the tables below." src="docs/benchmarks/report-light.png">
 </picture>
 </a>
 
-**Splat starts a screenshot in about 95 ms and peaks at a quarter of Flameshot's memory.**
+**Splat peaks at a quarter of Flameshot's memory on Linux and a tenth on macOS.**
 
-A benchmark of two screenshot programs on Linux X11, with and without memory pressure. Splat closed more slowly in one of four conditions, and swap activity showed no clear difference.
+A benchmark of two screenshot programs on Linux X11 and macOS. Splat took the mouse sooner on both. On macOS its overlay appears later than Flameshot's, and on Linux it closed more slowly in one of four conditions.
 
-| Lower is better | Flameshot | Splat | Splat is |
+| Linux, lower is better | Flameshot | Splat | Splat is |
 | --- | ---: | ---: | ---: |
 | Peak memory, MiB, memory pressure | 110 | 26 | 76% lower |
 | Idle memory, MiB, after 50 captures | 8.4 to 10.0 | 0.3 to 0.4 | 8 to 10 MiB lower |
@@ -22,7 +22,17 @@ A benchmark of two screenshot programs on Linux X11, with and without memory pre
 | Drawing, ms, no memory pressure | 1.2 | 0.7 | 0.5 ms faster |
 | Closing, idle, ms, no memory pressure | 8 | 21 | 13 ms slower |
 
+| macOS, lower is better | Flameshot | Splat | Splat is |
+| --- | ---: | ---: | ---: |
+| Peak memory, MiB, one capture | 238 | 24 | 90% lower |
+| Overlay appears, ms after the hotkey | 125 | 257 | 132 ms slower |
+| Takes every first drag, ms after the hotkey | 825 | 257 | 3.2× faster |
+| Drawing, ms | 19.0 | 9.3 | 9.7 ms faster |
+| Closing, ms | 217 | 33 | 6.6× faster |
+
 ## Environment
+
+### Linux
 
 - Virtual machine, 4 cores of an Intel Xeon at 2.1 GHz, 16 GB of memory, no graphics card
 - Ubuntu 24.04, Linux 6.18, X11 on a virtual 3840 × 2160 display
@@ -30,11 +40,17 @@ A benchmark of two screenshot programs on Linux X11, with and without memory pre
 - Flameshot 13.3.0, Qt 6.4.2
 - One session of 49 minutes, 30 December 2026
 
-Times are medians. The results describe this machine and a virtual display. They do not predict macOS, Wayland or a computer with a graphics card.
+### macOS
 
-The macOS benchmark has not run yet.
+- MacBook Pro (Mac15,7), 18 GB of memory, macOS 26.7.6
+- A Mac in daily use, with its usual programs open
+- Splat 0.1.0, a build that opens faster than the first one
+- Flameshot 13.3.0
+- Three runs, 31 December 2026
 
-## Splat uses a quarter of the memory at its peak and stays below 1 MiB when idle
+Times are medians. The results describe these two machines. They do not predict Wayland or other computers. The Linux and macOS times cannot be compared with each other, because the machines and the ways of measuring differ.
+
+## On Linux, Splat uses a quarter of the memory at its peak and stays below 1 MiB when idle
 
 Peak memory is the most that a program held at one moment while it took 50 screenshots. Flameshot needed 102 to 110 MiB, and Splat needed 26 MiB in every run.
 
@@ -56,7 +72,7 @@ Flameshot's idle memory rose from 5.5 to 10 MiB during the first 10 captures and
 
 These numbers include memory that was moved to swap. They leave out the temporary file in which Splat keeps a copied picture. Before the first capture of one run, Splat held 0.62 MiB in two processes, and 0.35 MiB in one process after that.
 
-## Splat was ready to select in under half the time in every condition
+## On Linux, Splat was ready to select in under half the time in every condition
 
 Startup runs from the hotkey until the screen shows a selection that follows the mouse. Splat's four medians lie between 94 and 98 ms. Flameshot's lie between 211 and 219 ms in three conditions and reach 503 ms in the fourth.
 
@@ -82,7 +98,7 @@ Neither idle time nor memory pressure slowed Flameshot alone. Together they adde
 
 **The cause is not established.** Swapped-out memory looks like the obvious explanation, but it does not cover all results. In the first three pressure rounds, none of Flameshot's own waiting memory was in swap, and it still took 462 to 586 ms. In later rounds, with 1.6 to 5.1 MiB in swap, it took 453 to 600 ms. Program files that Linux had dropped from memory and had to read again are another possible cause. The test did not measure that.
 
-## Both programs draw within about 1 ms, and closing times fall into two groups
+## On Linux, both programs draw within about 1 ms, and closing times fall into two groups
 
 ### Drawing
 
@@ -110,13 +126,47 @@ Closing runs from the Escape key until the screen shows the plain picture again.
 
 Splat was usually in the fast group, except after idle time without memory pressure. There, all 20 results were slow. The test does not show what puts a capture into one group or the other.
 
-## Splat's costs: slower closing after idle time, and a copied picture on disk
+## On a Mac, Flameshot appears first, but Splat takes the mouse first
 
-- **Closing after idle time, without memory pressure:** 21 ms for Splat against 8 ms for Flameshot. The difference is 13 ms, with a 95% range of 3 to 14 ms. With memory pressure the order reverses, with 7 ms for Splat and 16 ms for Flameshot.
-- **Slowest drawing results:** Splat's single worst position was 1 to 2 ms slower than Flameshot's in both conditions.
-- **A copied picture is a file:** Splat keeps it in a temporary file, not in its own memory. That lowers its memory numbers and uses disk space instead.
+Flameshot's overlay appeared 125 ms after the hotkey, and Splat's after 257 ms. But Flameshot's overlay did not react to the mouse at first. The test dragged out a selection at a set moment after the overlay appeared. Flameshot ignored all 36 drags that came up to 500 ms after its overlay, took 6 of 12 at 600 ms, and took all 36 from 700 ms on. That is 725 to 825 ms after the hotkey.
 
-### Swap activity: no clear difference
+**From the hotkey to the first drag that works**<br>Milliseconds. Median time to the overlay from 72 captures each. The moments when Flameshot takes the mouse are the overlay's median plus 600 and 700 ms.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/mac-opening-dark.svg">
+  <img alt="Hotkey to overlay, and when each program takes the mouse, on a Mac" src="docs/benchmarks/mac-opening-light.svg">
+</picture>
+
+Splat took all 84 drags, even right after its overlay appeared. With a drag at once, the selection was on screen 291 ms after the hotkey. After 30 s or more without use, the overlay took 275 ms with Splat and 144 ms with Flameshot.
+
+**Flameshot did not always ignore early drags.** In an earlier run, it took a drag at once in 33 of 100 copied captures. In those, its overlay itself came later, after about 225 ms. The test does not show why.
+
+The build of Splat measured here starts macOS's window system while the picture is being taken. The build before it, in the same run, took 328 ms to show its overlay.
+
+## On a Mac, Splat needs a tenth of the memory, draws in half the time and closes sooner
+
+During one capture Flameshot held up to 238 MiB, and Splat up to 24 MiB. In a separate run with an earlier build of Splat, both took 50 copied captures. Flameshot then held 259 and 268 MiB while waiting, and Splat held 10 MiB.
+
+**Memory on a Mac**<br>MiB, lower is better. One capture: median of 12. After 50 captures: one bar is one block, and Splat is the earlier build.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/mac-memory-dark.svg">
+  <img alt="Memory of both programs on a Mac" src="docs/benchmarks/mac-memory-light.svg">
+</picture>
+
+Flameshot held 73 MiB after 25 captures. From then on the test also asked for each copied picture as TIFF, as some programs do, and Flameshot's memory grew. Splat's did not.
+
+Ink appeared after 9.3 ms with Splat and 19.0 ms with Flameshot. Escape closed Splat in 33 ms and Flameshot in 217 ms.
+
+## Splat's costs: a later overlay on macOS, slower closing after idle time on Linux, and a copied picture on disk
+
+- **A later overlay on macOS:** 257 ms for Splat against 125 ms for Flameshot. Splat starts a new process for each capture, and Flameshot stays loaded.
+- **Memory while waiting on macOS:** 8 to 10 MiB for Splat, against less than 1 MiB on Linux. Flameshot held 15 MiB before its first capture and 65 MiB after it.
+- **Closing after idle time on Linux, without memory pressure:** 21 ms for Splat against 8 ms for Flameshot. The difference is 13 ms, with a 95% range of 3 to 14 ms. With memory pressure the order reverses, with 7 ms for Splat and 16 ms for Flameshot.
+- **Slowest drawing results on Linux:** Splat's single worst position was 1 to 2 ms slower than Flameshot's in both conditions.
+- **A copied picture is a file on Linux:** Splat keeps it in a temporary file, not in its own memory. That lowers its memory numbers and uses disk space instead.
+
+### Swap activity on Linux: no clear difference
 
 The helper program that creates the pressure caused most of the swapping. Splat's two runs differ from each other by more than the programs do, and the baseline without a screenshot program lies among them.
 
@@ -129,19 +179,21 @@ The helper program that creates the pressure caused most of the swapping. Splat'
 
 ### Reliability
 
-Neither program crashed or lost a copied picture. Flameshot ignored the first drag in 133 captures, Splat in none. The test starts to drag about 1 ms after the overlay appears, faster than a person can. In a separate check, none of 25 drags that started 100 ms later were ignored.
+Neither program crashed on Linux or macOS, or lost a copied picture on Linux. On Linux, Flameshot ignored the first drag in 133 captures, Splat in none. The test starts to drag about 1 ms after the overlay appears, faster than a person can. In a separate check, none of 25 drags that started 100 ms later were ignored. On macOS, Flameshot's overlay did not appear within 15 s in one of 100 copied captures.
 
 ## How the measurements were made
 
+### Linux
+
 A separate program sends keys and mouse movements to the X server. The X server reports each change on the screen, and the program reads one row of pixels and notes the time. Neither screenshot program reports its own times. The program's own delay, measured with a window of its own, was 0.6 ms at the median and at most 1.4 ms at P99.
 
-### Conditions
+### Conditions on Linux
 
 - **Recently used:** the capture follows another one by the same program within seconds.
 - **Idle 20 s or more:** the other program had its turn in between, and a turn lasts at least 20 s. The exact idle time of each capture was not recorded.
 - **Memory pressure:** both programs share a limit of 1 GiB with a helper that keeps 1.25 GiB of random data in use, so Linux has to move memory to a swap file all the time.
 
-### Order and samples
+### Order and samples on Linux
 
 - **Timing:** 20 rounds without pressure, then 20 with it. In each round Flameshot took one idle and seven recent captures, and then Splat did the same. Each capture draws one line of 120 pen positions.
 - **Memory and swap:** blocks of 50 copied captures with only one program running. There was one block for each program without pressure. With pressure there were two each, in the order Flameshot, Splat, Splat, Flameshot, after one block without either.
@@ -151,16 +203,26 @@ A separate program sends keys and mouse movements to the X server. The X server 
 
 Both programs had the same pen colour and width, and notifications were off. Flameshot has no hotkey of its own on Linux, so the window manager openbox started `flameshot gui` on Ctrl+Print while Flameshot also waited in the background. Splat waits for the Print key itself. The time to start that extra program is part of Flameshot's startup.
 
+### macOS
+
+The same kind of program sends keys and mouse movements through macOS and records the screen with ScreenCaptureKit. Its own delay, measured with a window of its own, was 17 ms at the median. That is part of all macOS times here, for both programs. Splat ran with its menu bar icon on, the default, which costs a few MiB.
+
+- **Run 1** compared an earlier build of Splat with Flameshot: 20 rounds of 8 captures each, and two blocks of 50 copied captures each. macOS rated memory pressure as "warning" all the time, with 7 GB in swap. The memory after 50 captures comes from this run.
+- **Run 2** measured only the opening, again with the earlier build. Flameshot's overlay took 127 ms and Splat's 355 ms. Flameshot ignored all 60 drags up to 500 ms after its overlay and took all 24 at 1000 and 2000 ms.
+- **Run 3** compared Flameshot, the earlier build and the faster build in 12 rounds, and each program went first in four of them. Memory pressure was "normal" all the time, with 9 GB in swap. All macOS numbers come from this run unless the text says otherwise.
+
 ### Limits
 
-- Flameshot always went first in a round, and the rounds with pressure always came after the rounds without it.
-- After the pressure ended, two more rounds gave Flameshot 215 ms when recently used (9 captures) and 237 ms after idle time (1 capture). These are too few for more than a plausibility check.
-- The idle conditions have 13 to 20 captures. The tables give their maximum and leave P95 empty. No startup or closing condition has enough captures for a P99.
-- The test does not cover macOS, Wayland, KDE, GNOME, a real display, several displays, other drawing tools, or processor and battery use.
+- On Linux, Flameshot always went first in a round, and the rounds with pressure always came after the rounds without it.
+- On Linux, after the pressure ended, two more rounds gave Flameshot 215 ms when recently used (9 captures) and 237 ms after idle time (1 capture). These are too few for more than a plausibility check.
+- The idle conditions have 12 to 20 captures. The tables give their maximum and leave P95 empty. No startup or closing condition has enough captures for a P99.
+- On macOS, nothing controlled the memory pressure. The two levels come from different runs, so they do not show what pressure changes.
+- In 13 of 412 macOS strokes with Splat, the last point showed up 0.4 to 1.6 s late in the screen recording. Five of these came in run 3, where the test then took a separate picture of the screen, and all five pictures already showed the ink. So the recording was probably late, not Splat. The maximum in the table includes these points.
+- The test does not cover Wayland, KDE, GNOME, several displays, other drawing tools, or processor and battery use.
 
 ## Detailed results
 
-### Startup, hotkey to interactive, in ms
+### Linux: startup, hotkey to interactive, in ms
 
 | Condition | State | Program | n | P50 | 95% range of P50 | P95 | Max |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -173,7 +235,7 @@ Both programs had the same pen colour and width, and notifications were off. Fla
 | Memory pressure | Idle 20 s or more | Flameshot | 13 | 503.0 | 471.9 to 559.5 |  | 600.0 |
 | Memory pressure | Idle 20 s or more | Splat | 20 | 93.7 | 92.1 to 100.6 |  | 111.2 |
 
-### Drawing, in ms
+### Linux: drawing, in ms
 
 | Condition | Program | Positions | P50 | P95 | P99 | Max |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -182,7 +244,7 @@ Both programs had the same pen colour and width, and notifications were off. Fla
 | Memory pressure | Flameshot | 19,200 | 1.2 | 1.6 | 2.1 | 10.7 |
 | Memory pressure | Splat | 19,200 | 0.7 | 1.0 | 1.3 | 12.7 |
 
-### Closing, Escape to dismissed, in ms
+### Linux: closing, Escape to dismissed, in ms
 
 | Condition | State | Program | n | P50 | 95% range of P50 | P95 | Max |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -195,7 +257,7 @@ Both programs had the same pen colour and width, and notifications were off. Fla
 | Memory pressure | Idle 20 s or more | Flameshot | 20 | 16.1 | 8.0 to 20.7 |  | 22.3 |
 | Memory pressure | Idle 20 s or more | Splat | 20 | 7.2 | 6.8 to 7.9 |  | 23.7 |
 
-### Memory of the program, in MiB, after each number of captures
+### Linux: memory of the program, in MiB, after each number of captures
 
 | Condition | Program | 0 | 1 | 10 | 25 | 50 | +15 s | Peak |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -206,7 +268,7 @@ Both programs had the same pen colour and width, and notifications were off. Fla
 | Memory pressure | Splat, run 1 | 0.36 | 0.36 | 0.33 | 0.33 | 0.34 | 0.34 | 25.9 |
 | Memory pressure | Splat, run 2 | 0.62 | 0.35 | 0.35 | 0.35 | 0.35 | 0.35 | 26.2 |
 
-### Swap activity under memory pressure, in MiB
+### Linux: swap activity under memory pressure, in MiB
 
 | Block | Swapped in | Swapped out |
 | --- | ---: | ---: |
@@ -217,3 +279,45 @@ Both programs had the same pen colour and width, and notifications were off. Fla
 | Flameshot, run 2 | 506 | 569 |
 
 No outliers were removed. Captures with an ignored first drag have no startup time, and the counts above show how many remain. Their drawing and closing times are included.
+
+### macOS: times in ms
+
+| Run | Time | Program | n | P50 | 95% range of P50 | P95 | Max |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Run 3 | Overlay, recently used | Flameshot | 72 | 125.0 | 123.0 to 127.9 | 135.1 | 142.6 |
+| Run 3 | Overlay, recently used | Splat | 72 | 257.3 | 254.5 to 263.4 | 289.8 | 351.9 |
+| Run 3 | Overlay, recently used | Splat, earlier build | 72 | 328.4 | 325.5 to 331.8 | 361.7 | 429.3 |
+| Run 3 | Overlay, idle 30 s or more | Flameshot | 12 | 143.7 | 126.4 to 159.4 |  | 164.6 |
+| Run 3 | Overlay, idle 30 s or more | Splat | 12 | 274.8 | 257.4 to 288.4 |  | 330.8 |
+| Run 3 | Overlay, idle 30 s or more | Splat, earlier build | 12 | 357.0 | 340.6 to 371.3 |  | 430.2 |
+| Run 3 | Closing, recently used | Flameshot | 72 | 216.8 | 212.4 to 219.3 | 231.5 | 240.7 |
+| Run 3 | Closing, recently used | Splat | 72 | 33.1 | 31.8 to 34.1 | 43.2 | 49.5 |
+| Run 3 | Closing, recently used | Splat, earlier build | 72 | 33.9 | 32.5 to 35.3 | 41.7 | 43.0 |
+| Run 3 | Closing, idle 30 s or more | Flameshot | 12 | 219.1 | 204.9 to 221.7 |  | 237.3 |
+| Run 3 | Closing, idle 30 s or more | Splat | 12 | 35.8 | 28.3 to 38.5 |  | 45.2 |
+| Run 3 | Closing, idle 30 s or more | Splat, earlier build | 12 | 30.6 | 25.8 to 34.1 |  | 41.1 |
+| Run 3 | Drawing | Flameshot | 10,080 | 19.0 | 17.2 to 19.9 | 23.7 | 41.9 |
+| Run 3 | Drawing | Splat | 10,080 | 9.3 | 8.8 to 9.9 | 13.7 | 413.3 |
+| Run 3 | Drawing | Splat, earlier build | 10,080 | 9.4 | 8.8 to 9.9 | 14.6 | 431.5 |
+| Run 1 | Overlay, recently used | Splat, earlier build | 140 | 337.2 | 334.0 to 341.9 | 385.3 | 438.1 |
+| Run 1 | Closing, recently used | Flameshot | 140 | 221.7 | 220.1 to 223.4 | 233.8 | 246.3 |
+| Run 1 | Closing, recently used | Splat, earlier build | 140 | 36.5 | 34.9 to 37.7 | 42.8 | 50.1 |
+| Run 1 | Drawing | Flameshot | 19,200 | 20.4 | 19.9 to 21.3 | 25.0 | 43.3 |
+| Run 1 | Drawing | Splat, earlier build | 19,200 | 9.2 | 8.8 to 9.7 | 13.0 | 1646.2 |
+
+### macOS: first drags that worked, run 3
+
+| First drag, ms after the overlay | 0 | 500 | 600 | 700 | 800 | 900 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flameshot | 0 of 24 | 0 of 12 | 6 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
+| Splat | 24 of 24 | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
+| Splat, earlier build | 24 of 24 | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
+
+### macOS: memory of the program in run 1, in MiB, after each number of captures
+
+| Program | 0 | 1 | 10 | 25 | 50 | Later | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flameshot, block 1 | 15.3 | 65.0 | 72.1 | 72.7 | 259.1 | 258.9 | 367.7 |
+| Flameshot, block 2 | 15.2 | 64.9 | 72.6 | 73.3 | 268.5 | 268.2 | 388.1 |
+| Splat, earlier build, block 1 | 8.5 | 8.6 | 9.7 | 10.3 | 10.3 | 10.1 | 27.5 |
+| Splat, earlier build, block 2 | 8.4 | 8.5 | 9.6 | 10.3 | 10.3 | 10.1 | 25.2 |
