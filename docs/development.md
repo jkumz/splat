@@ -28,6 +28,8 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | `apps/shot` | Screenshots from the command line, the selector (`splat gui`), and the program that stays in the background (`splat`) |
 | `apps/replay` | Replays an edit script and writes a PNG |
 | `apps/*_check`, `tests` | Test programs, and the independent checks that run them |
+| `art` | The Strike mark and what is drawn from it. `art/build.py` makes the icons, the tray's picture in `apps/shot/tray.blood` and the window of the disk image; its results are in the repository |
+| `tools/linux` | The entry in the menu of programs |
 | `apps/style` | Checks line length, function length and assertion count |
 
 ## Using it
@@ -88,5 +90,5 @@ Typing text needs `libharfbuzz.so.0` 7 or later. Where the system has no library
 	tools/mac/build.sh setup_mac mac/setup
 	```
 
-3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso, hfsprogs and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`.
+3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso, hfsprogs and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`. `tests/dmg_test.py dist/splat-macos-arm64.dmg` checks that the Finder can find the picture of its window.
 4. Commit, tag the commit `v<version>`, push both, and upload everything in `dist` to a GitHub release with that tag.

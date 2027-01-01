@@ -18,7 +18,14 @@ install -m 755 "$setup" "$app/Contents/MacOS/setup"
 gzip -9nc "$program" > "$app/Contents/Resources/splat.gz"
 install -m 755 tools/mac/dmg/setup.sh tools/mac/install.sh tools/mac/uninstall.sh \
     "$app/Contents/Resources"
+cp -R tools/mac/icons "$app/Contents/Resources/"
+cp tools/mac/icons/Splat.icns "$app/Contents/Resources/"
 cp -R LICENSE licences "$work/disk/"
+# The window: its picture, where things stand in it, and the icon of the disk. art/build.py made them.
+mkdir "$work/disk/.background"
+cp tools/mac/dmg/window.tiff "$work/disk/.background/"
+cp tools/mac/dmg/DS_Store "$work/disk/.DS_Store"
+cp tools/mac/icons/Splat.icns "$work/disk/.VolumeIcon.icns"
 cat > "$app/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -27,6 +34,8 @@ cat > "$app/Contents/Info.plist" << PLIST
   <string>local.splat.setup</string>
   <key>CFBundleName</key>
   <string>Install Splat</string>
+  <key>CFBundleIconFile</key>
+  <string>Splat</string>
   <key>CFBundleExecutable</key>
   <string>setup</string>
   <key>CFBundlePackageType</key>

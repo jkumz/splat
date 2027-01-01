@@ -2,13 +2,14 @@
 
 macOS mounts a plain ISO image without a word: no window opens. An HFS+ volume can name a folder
 whose window the Finder opens. xorriso has no option that works for the top folder, and its list of
-used blocks can be off by one. It also gives every file the type "????", which codesign
+used blocks can be off by one. It cannot say that the disk has an icon of its own. It also gives every file the type "????", which codesign
 --strict refuses. All that is put right here; dmg.sh has fsck.hfsplus check it.
 """
 import struct
 import sys
 
 HEADER, TOP_FOLDER = 1024, 2
+OWN_ICON = 0x0400  # the Finder's flag for a folder; for the top one it means .VolumeIcon.icns
 FORKS = 112  # in the header: bitmap, extents overflow, catalog, attributes and startup file
 data = open(sys.argv[1], "rb").read()
 start = next(i for i in range(0, len(data), 512)
@@ -34,6 +35,7 @@ for i in range(5):
 catalog = pieces(HEADER + FORKS + 160)
 first, length = catalog[0]
 assert catalog[1] == (0, 0), "the catalog is in pieces"
+marked = 0
 node_size = struct.unpack_from(">H", volume, first * size + 32)[0]
 for node in range(first * size, (first + length) * size, node_size):
     if volume[node + 8] != 0xFF:  # not a leaf
@@ -41,6 +43,10 @@ for node in range(first * size, (first + length) * size, node_size):
     for i in range(struct.unpack_from(">H", volume, node + 10)[0]):
         key = node + struct.unpack_from(">H", volume, node + node_size - 2 * (i + 1))[0]
         record = key + 2 + struct.unpack_from(">H", volume, key)[0]
+        number = struct.unpack_from(">I", volume, record + 8)[0]
+        if volume[record:record + 2] == b"\0\1" and number == TOP_FOLDER:
+            struct.pack_into(">H", volume, record + 56, OWN_ICON)
+            marked += 1
         if volume[record:record + 2] == b"\0\2":  # a file
             assert volume[record + 48:record + 56] == b"????????"
             volume[record + 48:record + 56] = bytes(8)
@@ -48,6 +54,7 @@ for node in range(first * size, (first + length) * size, node_size):
                 for begin, count in pieces(fork):
                     used.update(range(begin, begin + count))
 
+assert marked == 1
 assert max(used) < blocks
 bitmap = size * pieces(HEADER + FORKS)[0][0]
 for block in range(blocks):

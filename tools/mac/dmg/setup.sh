@@ -37,6 +37,8 @@ trap 'rm -rf "$work"' EXIT
 gunzip -c < "$here/splat.gz" > "$work/splat" || exit 1
 for f in install.sh uninstall.sh; do cat "$here/$f" > "$work/$f" || exit 1; done
 chmod 755 "$work"/*
+mkdir "$work/icons" || exit 1
+for f in "$here"/icons/*; do cat "$f" > "$work/icons/${f##*/}" || exit 1; done
 
 case "$choice" in
 Install | Update)
