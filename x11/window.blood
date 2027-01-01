@@ -22,7 +22,7 @@ const OP_PUT_IMAGE: u8 = 72u8
 const OP_CREATE_CURSOR: u8 = 94u8
 const SHM_PUT_IMAGE: u8 = 3u8
 
-/// Our names for server objects, counted from the first one we may use. The capture uses 0 to 15.
+/// My names for server objects, counted from the first one I may use. The capture uses 0 to 15.
 const NAME_WINDOW: u32 = 16u32
 const NAME_CONTEXT: u32 = 32u32
 const NAME_STRIPS: u32 = 33u32
@@ -66,7 +66,7 @@ pub enum Event {
     Key { code: u8, state: u32 }
     KeyUp { code: u8, state: u32 }
     Damaged(raster.Rect)
-    /// Something covers a whole window of ours, for example a screen locker.
+    /// Something covers a whole window of mine, for example a screen locker.
     Covered
     Uncovered
     /// Monitors were added, removed or resized.
@@ -345,7 +345,7 @@ pub fn Connection.put_pixels(
 }
 
 /// Asks for all mouse and keyboard input. Gives false while another program has it. The root
-/// window takes it, so this also works before our windows exist.
+/// window takes it, so this also works before my windows exist.
 pub fn Screen.grab(s: Screen, mut c: Connection) -> bool needs { x11.Wire } fails { x11.Error } {
     let window = c.root
     assert window != 0u32
@@ -384,7 +384,7 @@ pub fn Screen.release(s: Screen, mut c: Connection) needs { x11.Wire } fails { x
     assert c.left == 0u64
 }
 
-/// Changes the pointer shape while we hold the pointer.
+/// Changes the pointer shape while I hold the pointer.
 pub fn Screen.point(mut s: Screen, mut c: Connection, cursor: Cursor)
     needs { x11.Wire } fails { x11.Error } {
     if s.cursor == cursor { return }

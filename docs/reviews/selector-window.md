@@ -4,10 +4,10 @@ Marks: **[M]** measured here (Python on the wire, painting loop in C, Xvfb or re
 
 ## Decision
 
-**Our own X11 windows, one per monitor. No stored frame.** The window's pixels are always computed again from three things: the frozen picture, the drawn tiles, and the current selection and controls. Only damaged rectangles are computed, into two shared strips of 256 KiB, and sent with `ShmPutImage`. The next strip waits for `ShmCompletion`.
+**My own X11 windows, one per monitor. No stored frame.** The window's pixels are always computed again from three things: the frozen picture, the drawn tiles, and the current selection and controls. Only damaged rectangles are computed, into two shared strips of 256 KiB, and sent with `ShmPutImage`. The next strip waits for `ShmCompletion`.
 
 - New client memory: **about 0.6 MiB**, against 126 to 135 MB private plus textures for `pkg/ui`.
-- New server memory: **0** when the window is drawn straight to the screen. One window-sized copy (33 MB at 4K) when a compositor redirects it. No client design avoids that copy, but we can ask the compositor to skip it.
+- New server memory: **0** when the window is drawn straight to the screen. One window-sized copy (33 MB at 4K) when a compositor redirects it. No client design avoids that copy, but I can ask the compositor to skip it.
 - `ShmCreatePixmap`, server pixmaps, RENDER and Present are not used for painting.
 - Keyboard: read the key map with **`XkbGetMap`**, not core `GetKeyboardMapping`.
 
@@ -21,7 +21,7 @@ This replaces two earlier decisions:
 
 | Option | Client memory | Server or GPU memory | Speed | Complexity | How it fails |
 |---|---|---|---|---|---|
-| A. `pkg/ui` | 126 to 135 MB private (earlier measurement) | Textures plus window buffers | Good on a GPU [G] | Low for us, large C libraries | No keys in these windows; needs a working GPU stack |
+| A. `pkg/ui` | 126 to 135 MB private (earlier measurement) | Textures plus window buffers | Good on a GPU [G] | Low for me, large C libraries | No keys in these windows; needs a working GPU stack |
 | **B1. Strips + `ShmPutImage`, no stored frame** | **0.5 MiB** | **0** | 4K repaint 6.6 ms, drag step 0.12 ms median [M] | Medium | Must wait for completion |
 | B1b. Same strips through the socket (`PutImage`) | 0.25 MiB | 0 (server's input buffer grows meanwhile) | Sending alone 8.3 ms per 4K frame [M] | Lowest | Slower. Use as fallback |
 | B2. Full-size shared back buffer | 33 MB | 0 | 10.3 ms [M]: slower, because it leaves the CPU cache | Low | Memory |
@@ -35,7 +35,7 @@ This replaces two earlier decisions:
 ### Why shared pixmaps lose
 - The server says yes on Xvfb and Xorg [M]. `miScreenInit` registers it, so modesetting and amdgpu inherit it [S]. EXA, used by nouveau, registers none [S]. NVIDIA's `AllowSHMPixmaps` is **off by default**, because such pixmaps "degrade performance in many circumstances"; `ShmPutImage` still works there [S].
 - With glamor the shared pixmap has no texture. `CopyArea` from it runs `glamor_copy_cpu_fbo`, then `glTexSubImage2D` [S]: the same upload as `ShmPutImage`. In Xephyr with glamor at 1080p: 2.1 ms against 2.2 ms [M].
-- `ShmCreatePixmap` on a read-only segment fails with `BadAccess` [M]. We would lose the write seal.
+- `ShmCreatePixmap` on a read-only segment fails with `BadAccess` [M]. I would lose the write seal.
 - A bright area can use `ShmPutImage` **directly from the frozen memfd**: 5.0 ms for all of 4K, no painting [M]. That gives the useful part of B3 on every driver.
 
 ### Who pays
@@ -52,11 +52,11 @@ This replaces two earlier decisions:
 | Question | Answer |
 |---|---|
 | Flicker without compositor | None. Each pixel changes once, straight to its final value. 870 samples during 3,688 random selection changes: no colour that was neither old nor new [M] |
-| Tearing without compositor | Possible: we write the visible screen at any moment. A frame of several strips can also show half old, half new for one refresh [G]. modesetting's TearFree or a compositor hides it |
+| Tearing without compositor | Possible: I write the visible screen at any moment. A frame of several strips can also show half old, half new for one refresh [G]. modesetting's TearFree or a compositor hides it |
 | Vertical sync | `PresentPixmap` needs a pixmap. `PresentNotifyMSC` needs none and works as a frame clock: one event per 16.3 to 17.3 ms [M]. Leave out of version 1 |
 | First frame | Use background `None`. The server then leaves the old screen in place when mapping [M], and copies it into a new redirected pixmap [S]. Map to full first frame: 5 to 8 ms plain, 13 to 16 ms composited, over both test monitors [M] |
 | Flash when mapping or closing | None seen with Openbox, xfwm4 and picom through mapping, dragging and closing; KWin and Mutter through mapping and dragging [M]. Samples come from `GetImage`, not a real display |
-| Closing | Send the undimmed picture, **then** destroy. Otherwise a frozen application leaves our dark pixels, and the next capture contains them. Both cases were seen [M] |
+| Closing | Send the undimmed picture, **then** destroy. Otherwise a frozen application leaves my dark pixels, and the next capture contains them. Both cases were seen [M] |
 
 **Is the window redirected?** Asked with `NameWindowPixmap` on real Xorg, two monitors [M]:
 
@@ -77,7 +77,7 @@ Mutter frees an override-redirect window only if it **equals a monitor rectangle
 - glamor splits pixmaps above the GPU's texture limit [S];
 - hot-plug then changes one window, not all.
 
-One window would free both copies under Mutter. If that matters more than uneven layouts, it is a small later change, because all our coordinates are desktop coordinates.
+One window would free both copies under Mutter. If that matters more than uneven layouts, it is a small later change, because all my coordinates are desktop coordinates.
 
 ## Speed
 
@@ -114,21 +114,21 @@ Without a limit it paints more frames than a display shows (up to about 8,000 pe
 | One pointer grab on one window covers all monitors. Use root coordinates | [M] |
 | Nobody can take an active grab. Core and XInput2 grabs share one slot, so XInput2 is no way around | [M], [S] |
 | Exception: the XKB "break grabs" key actions, off by default | [G], from memory |
-| While we hold the keyboard, window manager shortcuts do not fire, and a focus change by another program takes no keys | [M] |
-| **While the hotkey is held down, its owner holds the keyboard**: our grab gets `AlreadyGrabbed`. It works at once if the owner sends `UngrabKeyboard`, otherwise when the key is released | [M] |
-| An open menu holds both. Clicks on our window go to the menu until it closes | [M] |
+| While I hold the keyboard, window manager shortcuts do not fire, and a focus change by another program takes no keys | [M] |
+| **While the hotkey is held down, its owner holds the keyboard**: my grab gets `AlreadyGrabbed`. It works at once if the owner sends `UngrabKeyboard`, otherwise when the key is released | [M] |
+| An open menu holds both. Clicks on my window go to the menu until it closes | [M] |
 | After `SIGKILL`, windows and grabs were gone in under 1 ms | [M] |
-| **While we hold the grab, the screen cannot be locked**: i3lock gave up after 2.5 s, screen left unlocked | [M] |
-| If we let go when fully covered, i3lock locks normally | [M] |
+| **While I hold the grab, the screen cannot be locked**: i3lock gave up after 2.5 s, screen left unlocked | [M] |
+| If I let go when fully covered, i3lock locks normally | [M] |
 
 **Policy**
-1. The resident sends `UngrabKeyboard` and flushes before starting the capture. When a window manager starts us, we must wait for the key release.
+1. The resident sends `UngrabKeyboard` and flushes before starting the capture. When a window manager starts Splat, it must wait for the key release.
 2. Map windows, paint, then grab both. Retry only `AlreadyGrabbed` and `Frozen`, every 50 ms for up to 10 s, with the picture visible. A click or Escape that closes the open menu also ends the wait.
 3. After 10 s: close with a message. Never stay visible without the keyboard. Practice: slop 5 tries of 1 ms, slock 600 ms [S].
-4. **Never raise ourselves again.** i3lock raises itself whenever it is covered [S]; two such programs would fight for ever.
-5. `VisibilityNotify` fully obscured on any window: release both grabs, unmap. Reopen on a new hotkey press if edits exist. A compositor that redirects us suppresses this event [S], so also watch root `MapNotify` for an override-redirect window covering a monitor.
+4. **Never raise myself again.** i3lock raises itself whenever it is covered [S]; two such programs would fight for ever.
+5. `VisibilityNotify` fully obscured on any window: release both grabs, unmap. Reopen on a new hotkey press if edits exist. A compositor that redirects me suppresses this event [S], so also watch root `MapNotify` for an override-redirect window covering a monitor.
 6. Lockers that try to grab **before** mapping (slock [S]) are not detected this way. After 5 minutes without input, release the grabs and close. If logind's lock signal is available, act on it as well.
-7. **Hang protection.** A hung process that holds the grabs locks the user out. Call `alarm(10)` before work and `alarm(0)` before `poll`. The signal's default action ends us and frees the desktop: 1.01 s with `alarm(1)` [M]. Costs no memory.
+7. **Hang protection.** A hung process that holds the grabs locks the user out. Call `alarm(10)` before work and `alarm(0)` before `poll`. The signal's default action ends Splat and frees the desktop: 1.01 s with `alarm(1)` [M]. Costs no memory.
 
 ### Keys without libxkbcommon
 | | Core `GetKeyboardMapping` | **`XkbGetMap`** (key types + symbols) |
@@ -155,12 +155,12 @@ Send `XkbUseExtension` first. Without it, groups 2, 3 and 4 all look like Mod5 i
 
 ## Pictures, cursors, sizes
 - **Depth.** Use the root visual at depth 24; the fourth byte is ignored. A depth-32 window without its own colormap and border pixel fails with `BadMatch` [M], and brings nothing. 30-bit screens stay refused, as in `x11`.
-- **Cursors.** The server's `cursor` font needs no library: two requests per shape. Six shapes accepted [M]. They are small and unthemed. On HiDPI, use `CreateCursor` with our own 1-bit pictures at 2x. During a grab, change the shape with `ChangeActivePointerGrab` [M].
+- **Cursors.** The server's `cursor` font needs no library: two requests per shape. Six shapes accepted [M]. They are small and unthemed. On HiDPI, use `CreateCursor` with my own 1-bit pictures at 2x. During a grab, change the shape with `ChangeActivePointerGrab` [M].
 - **HiDPI.** Everything is physical pixels; scale only controls. Read `RESOURCE_MANAGER` on the root, find the line starting `Xft.dpi:`, divide by 96 [M: found 144]. Clamp to 1 to 4. The X server gives no reliable per-monitor scale: sizes in mm are often wrong [G]. Mixed-DPI desktops get one scale.
 - **Request size.** The core limit is 262,140 bytes. `ShmPutImage` is always 40. The socket fallback fits 17 rows at 4K. BIG-REQUESTS is not needed. Coordinates are signed 16-bit, windows at most 32,767 pixels.
 
 ## Hot-plug
-Select RandR changes on the root. Unplugging during our grab produced RandR events, `ConfigureNotify` and visibility changes; grabs survived [M].
+Select RandR changes on the root. Unplugging during my grab produced RandR events, `ConfigureNotify` and visibility changes; grabs survived [M].
 - Wait 200 ms after the last event, call `GetMonitors` again.
 - The frozen picture and all edits stay as they are. Move, add or remove windows to match the new list. Parts outside the frozen picture are plain dark.
 - If no monitor overlaps the selection, keep it: saving still works.
@@ -258,8 +258,8 @@ Total with this design at 4K: frozen 33.2 MB (shared), drawn tiles 0 to 33.2 MB 
 | Layout changed while open | Read the key map again, forget a pending dead key |
 | No XKEYBOARD | Core map, first group, Shift only; say text entry is limited |
 | X server gone | Exit; the resident reports it |
-| We crash | Server cleans up in about 1 ms |
-| We hang | `alarm` ends us |
+| I crash | Server cleans up in about 1 ms |
+| Splat hangs | `alarm` ends it |
 | Compositor starts or stops while open | Nothing to do; repaint on `Expose` |
 | Repaint of annotations unfinished | Show the finished tiles, continue in slices, never block input |
 
@@ -284,7 +284,7 @@ Total with this design at 4K: frozen 33.2 MB (shared), drawn tiles 0 to 33.2 MB 
 ## Open risks
 1. **No real GPU.** Upload cost, driver staging memory and tearing need the owner's machine. Measure server memory there too: the software Xephyr run grew by 16.5 MB at 1080p after full-frame puts and kept it.
 2. **NVIDIA's driver is closed.** Only its README supports the claims here.
-3. **KWin and default picom** keep a window-sized copy whatever we do. Report it as the compositor's memory.
+3. **KWin and default picom** keep a window-sized copy whatever I do. Report it as the compositor's memory.
 4. Lockers that grab before mapping are only handled by the idle limit or logind's signal.
 5. Tablets and touch arrive as plain pointer events, without pressure [G]. Not tested.
 6. Painting speed is from C with vector instructions. Blood must reach about 1 GB/s; earlier work saw 6x slower blending when the compiler did not vectorise.

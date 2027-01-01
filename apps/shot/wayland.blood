@@ -19,7 +19,7 @@ pub fn join() -> Option<i32>
 fn join_at(path: str) -> Option<i32> needs { host.Sys, std.os.Libc } {
     assert path.len() > 0u64
     let socket = host.connect_to(path, false, way.WAIT_MS) catch { _ => return .None }
-    // Whoever listens there gets our memory, and tells us what is on the screen.
+    // Whoever listens there gets my memory, and tells me what is on the screen.
     if host.is_from(socket, user()) { return .Some(socket) }
     host.close(socket)
     .None

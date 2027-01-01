@@ -94,7 +94,7 @@ fn Front.practise(mut f: Front, mut p: Practice)
     p.step += 1u64
 }
 
-/// A plain key, without the queue: it is only about our own window.
+/// A plain key, without the queue: it is only about my own window.
 priv fn Front.practise_key(mut f: Front, place: u16, letter: u32)
     needs { core.Original, store.Disk, std.os.FdAtSys, typeset.Dl, typeset.Hb, std.Unsafe,
         std.sys.Env, std.os.Libc } fails { store.Error } {

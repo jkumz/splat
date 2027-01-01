@@ -1,9 +1,9 @@
 /// The connection to the session bus. After the login nothing here waits.
 namespace bus
 
-/// The largest message we send or keep. Our icon is most of it.
+/// The largest message I send or keep. My icon is most of it.
 pub const MESSAGE_MAX: u64 = 16_384u64
-/// The standard's limit. More than this means that we lost the thread.
+/// The standard's limit. More than this means that I lost the thread.
 const STANDARD_MAX: u64 = 134_217_728u64
 const HEAD_SIZE: u64 = 16u64
 const FIELDS_MAX: u64 = 32u64
@@ -22,7 +22,7 @@ pub struct Bus {
     pub fd: i32
     pub out: Writer
     pub in: Reader
-    /// The name the bus gave us.
+    /// The name the bus gave me.
     priv name: Vec<u8>
     priv name_size: u64
 }
@@ -36,7 +36,7 @@ pub fn Bus.new() -> Bus {
     }
 }
 
-/// Writes the name the bus gave us at the last login.
+/// Writes the name the bus gave me at the last login.
 pub fn Bus.put_own_name(mut b: Bus) {
     assert b.name_size > 0u64
     assert b.name_size <= NAME_MAX
@@ -73,7 +73,7 @@ pub fn Bus.join(mut b: Bus, path: str, user: u32, files: bool)
     assert b.out.is_empty()
     b.fd = host.connect_to(path, false, LOGIN_MS) catch { _ => fail bus.Error.Lost }
     errdefer { b.close() }
-    // Bus programs of other users must not get our calls.
+    // Bus programs of other users must not get my calls.
     if !host.is_from(b.fd, user) && !host.is_from(b.fd, 0u32) { fail bus.Error.Lost }
     b.out.put8(0u8)
     b.say("AUTH EXTERNAL ")?
@@ -115,7 +115,7 @@ priv fn Bus.hears(mut b: Bus, first: u8, second: u8) -> bool
     false
 }
 
-/// The reply to `Hello` is our name.
+/// The reply to `Hello` is my name.
 priv fn Bus.hear_name(mut b: Bus, serial: u32) needs { host.Sys } fails { bus.Error } {
     assert serial > 0u32
     for _ in 0u64..16u64 {
@@ -156,7 +156,7 @@ pub fn Bus.flush(mut b: Bus) needs { host.Sys } fails { bus.Error } {
     }
 }
 
-/// Sends the message that was built last together with an open file, which stays ours. All that
+/// Sends the message that was built last together with an open file, which stays mine. All that
 /// came before must have left already.
 pub fn Bus.flush_with(mut b: Bus, file: i32) needs { host.Sys } fails { bus.Error } {
     assert b.is_open() && file >= 0i32

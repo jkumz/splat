@@ -1,7 +1,7 @@
 /// CoreText, the text system of macOS, opened by hand when text is first typed.
 ///
 /// It takes HarfBuzz's place there: the same questions, the same answers. Lines, directions and
-/// carets stay ours, so a text is stored alike everywhere. Every call to it is in this file.
+/// carets stay mine, so a text is stored alike everywhere. Every call to it is in this file.
 namespace typeset
 
 const CORETEXT: [u8] = "/System/Library/Frameworks/CoreText.framework/CoreText\0"
@@ -12,7 +12,7 @@ const CT_SCALE: f64 = 128.0
 const SYSTEM_FONT: u32 = 2u32
 const INTEGER_32: i64 = 3i64
 const UTF8: u32 = 0x0800_0100u32
-/// "Override" makes CoreText keep the direction that we found.
+/// "Override" makes CoreText keep the direction that I found.
 const FORCE_LEFT_TO_RIGHT: i32 = 2i32
 const FORCE_RIGHT_TO_LEFT: i32 = 3i32
 const CT_SYMBOLS: u64 = 45u64
@@ -313,8 +313,8 @@ pub fn Apple.looks_of(a: Apple, font: u64, backwards: bool) -> u64
     )
 }
 
-/// Adds the glyphs of one run. Our fonts have every character, so a run with another font is
-/// rare; its glyphs would be nonsense in ours and show as missing.
+/// Adds the glyphs of one run. My fonts have every character, so a run with another font is
+/// rare; its glyphs would be nonsense in mine and show as missing.
 pub fn Apple.take_run(mut a: Apple, run: u64, font: u64) needs { Hb, std.Unsafe } {
     assert run != 0u64
     let count = Hb.ct_count(a.at[21u64], run)

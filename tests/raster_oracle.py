@@ -201,7 +201,7 @@ compare("curved arrow", "curved 10 220 30 40 255 100 100 400 400", curved, 10, 1
 compare("counter", "counter 10 220 30 40 255 200 200 200 200", bubble, 80, 5)  # three one-pixel Qt rings, each inexact on its own
 compare("line", "line 5 220 30 40 255 20 30 600 400", lines, 8, 1)
 compare("outline", "outline 6 220 30 40 255 50 60 500 300", outline, 2, 1)
-compare("ellipse", "ellipse 4 220 30 40 255 50 60 500 300", ellipse, 56, 8)  # Qt is the inexact one: ours is within 5 of sampling
+compare("ellipse", "ellipse 4 220 30 40 255 50 60 500 300", ellipse, 56, 8)  # Qt is the inexact one: mine is within 5 of sampling
 compare("box", "box 10 220 30 40 255 50 60 500 300", box, 32, 1)
 compare("marker", "marker 10 220 30 40 255 20 30 600 400", marker, 3, 1)
 

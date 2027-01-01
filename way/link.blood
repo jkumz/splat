@@ -9,9 +9,9 @@ pub enum Error {
     Silent
     /// The compositor ended the connection, with its reason.
     Refused { text: str }
-    /// The compositor does not offer what we need.
+    /// The compositor does not offer what I need.
     Missing { name: str }
-    /// It offers only pixel formats that we cannot read.
+    /// It offers only pixel formats that I cannot read.
     Format
     /// It could not take the picture, twice.
     Failed
@@ -26,14 +26,14 @@ pub enum Kind {
     Sources, Source, Sessions, Session, Picture, Screens, Frame,
     Compositor, Surface, Region, Layers, Layer, Viewer, View, Joiner, Joined,
     Seat, Pointer, Keyboard, Shapes, Shape, Nudgers, Nudger,
-    /// The clipboard: who gives it out, our view of it, what we offer, and what others offer.
+    /// The clipboard: who gives it out, my view of it, what I offer, and what others offer.
     Boards, Board, Tender, Bid
 }
 
 /// A message is at most this long, because libwayland cannot build a longer one.
 const MESSAGE_MAX: u64 = 4_096u64
 const REQUEST_MAX: u64 = 256u64
-/// Our own object numbers: for windows, and for a connection that only offers a picture.
+/// My own object numbers: for windows, and for a connection that only offers a picture.
 pub const OBJECTS_MANY: u64 = 16_384u64
 pub const OBJECTS_FEW: u64 = 64u64
 /// The compositor's own object numbers begin here. It only makes offers of the clipboard, and few
@@ -61,7 +61,7 @@ pub struct Link {
     things: Vec<Thing>
     /// Objects that the compositor made. A free one is gone, or was never announced.
     theirs: [Kind; 32]
-    /// Another program of ours began this connection, so there are objects that we do not know.
+    /// Another program of mine began this connection, so there are objects that I do not know.
     adopted: bool
     /// No free number is below this one.
     lowest: u64
@@ -111,7 +111,7 @@ pub fn Link.restart(mut l: Link, fd: i32) needs { std.os.Libc } {
     assert l.file < 0i32
 }
 
-/// Goes on with a connection that another program of ours began. Only `object` matters to us.
+/// Goes on with a connection that another program of mine began. Only `object` matters to me.
 pub fn Link.adopt(mut l: Link, object: u32, kind: Kind) {
     assert !l.adopted && l.lowest == 2u64
     assert object.to_u64() > 1u64 && object.to_u64() < l.things.len()
@@ -190,7 +190,7 @@ pub fn Link.make(mut l: Link, kind: Kind) -> u32 fails { way.Error } {
     fail way.Error.Broken
 }
 
-/// The object is destroyed on our side. Events that are under way to it are dropped.
+/// The object is destroyed on my side. Events that are under way to it are dropped.
 pub fn Link.retire(mut l: Link, object: u32) {
     let thing = l.things[object.to_u64()]
     assert thing.kind != Kind.Free
@@ -238,7 +238,7 @@ pub fn Link.finish(mut l: Link) {
     l.out[l.request + 7u64] = (size >> 8u64).to_u8()
 }
 
-/// Completes the request and sends it with an open file, which stays ours.
+/// Completes the request and sends it with an open file, which stays mine.
 pub fn Link.finish_with(mut l: Link, file: i32)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     l.finish()
@@ -260,7 +260,7 @@ pub fn Link.flush(mut l: Link) needs { host.Sys, std.os.Libc } fails { way.Error
     l.request = 0u64
 }
 
-/// Sends a part of the buffer. A compositor that is stuck because we do not read gets read, too.
+/// Sends a part of the buffer. A compositor that is stuck because I do not read gets read, too.
 fn Link.push(mut l: Link, from: u64, end: u64, file: i32)
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert from <= end && end <= MESSAGE_MAX
@@ -367,7 +367,7 @@ fn Link.keep_message(mut l: Link) -> bool needs { std.os.Libc } fails { way.Erro
         fail way.Error.Broken
     }
     l.kind = thing.kind
-    // Only a keyboard's layout and a wish for our picture bring a file, also when we let go of
+    // Only a keyboard's layout and a wish for my picture bring a file, also when I let go of
     // the object already.
     if (thing.kind == Kind.Keyboard || thing.kind == Kind.Tender) && l.event == 0u32 {
         let .Some(file) = l.stream.take_file() else { fail way.Error.Broken }
@@ -380,7 +380,7 @@ fn Link.keep_message(mut l: Link) -> bool needs { std.os.Libc } fails { way.Erro
     if l.event != 1u32 { fail way.Error.Broken }
     let object = l.word()?.to_u64()
     if object < 2u64 || object >= l.things.len() || !l.things[object].dead {
-        // What the program before us destroyed.
+        // What the program before me destroyed.
         if l.adopted { return false }
         fail way.Error.Broken
     }

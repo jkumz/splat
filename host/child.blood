@@ -1,11 +1,11 @@
-/// Starting our own program again, without taking memory for each start.
+/// Starting my own program again, without taking memory for each start.
 namespace host
 
 pub shareable extern service Spawn {
     fn posix_spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr actions: [u64],
         @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
         = "posix_spawn";
-    /// The same with the program looked for in PATH, by a name of ours.
+    /// The same with the program looked for in PATH, by a name of mine.
     fn posix_spawnp(@ptr mut pid: [i32], name: u64, @ptr actions: [u64],
         @ptr attributes: [u64], @ptr words: [u64], @ptr environment: [u64]) -> i32
         = "posix_spawnp";
@@ -72,7 +72,7 @@ pub fn Program.new_other(name: str, words: [str], move environment: Vec<u8>) -> 
     let size = name.len() + 1u64
     for one in words { size += one.len() + 1u64 }
     assert size <= TEXT_MAX
-    // The next start may have other words of ours.
+    // The next start may have other words of mine.
     size = std.num.max(size, TEXT_LEAST)
     let p = Program {
         text: std.Vec.filled<u8>(size, 0u8), words: std.Vec.filled<u64>(WORDS_MAX + 2u64, 0u64),
@@ -157,7 +157,7 @@ pub fn Program.silence(mut p: Program) needs { host.Spawn } {
 }
 
 /// The program gets `file` as number 3 and nothing else: its input and outputs lead nowhere, so
-/// that whoever waits for ours to close does not wait for its end.
+/// that whoever waits for mine to close does not wait for its end.
 pub fn Program.detach(mut p: Program, file: i32) needs { host.Spawn } {
     assert file > 2i32
     p.silence()
@@ -167,7 +167,7 @@ pub fn Program.detach(mut p: Program, file: i32) needs { host.Spawn } {
 }
 
 /// Starts this very program file, even if an upgrade replaced it, so both speak the same
-/// version of our messages.
+/// version of my messages.
 pub fn Program.start(mut p: Program) -> i32 needs { host.Spawn } fails { std.os.Errno } {
     let pid: [i32; 1] = [0i32]
     assert p.words[0u64] != 0u64
@@ -246,7 +246,7 @@ pub fn watch_signals() -> i32 needs { host.Spawn } fails { std.os.Errno } {
     host.Spawn.signalfd(-1i32, set, 0x8_0800i32)?
 }
 
-/// Reads all waiting signals. Says if one of them asks us to end.
+/// Reads all waiting signals. Says if one of them asks me to end.
 pub fn asked_to_end(fd: i32) -> bool needs { std.os.Libc } {
     assert fd >= 0i32
     let ending = false
@@ -261,8 +261,8 @@ pub fn asked_to_end(fd: i32) -> bool needs { std.os.Libc } {
     ending
 }
 
-/// Writing into a pipe that nobody reads any more gives an error then, and does not end us.
-/// Programs we start get a mask of their own.
+/// Writing into a pipe that nobody reads any more gives an error then, and does not end me.
+/// Programs I start get a mask of their own.
 pub fn outlive_readers() needs { host.Spawn } {
     let set: [u64; 16] = [0u64; 16]
     set[0u64] = 1u64 << 12u64

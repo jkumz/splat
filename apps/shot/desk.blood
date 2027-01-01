@@ -1,4 +1,4 @@
-/// Our side of the session bus: the tray icon, notifications, and the call that desktop
+/// My side of the session bus: the tray icon, notifications, and the call that desktop
 /// shortcuts for stock Flameshot use. Without a bus everything else goes on working.
 namespace shot
 
@@ -44,7 +44,7 @@ pub struct Desk {
     /// The call that the server has not answered yet, or 0.
     priv notice_serial: u32
     priv notice_since: u64
-    /// The number of our last notification, which the next one replaces.
+    /// The number of my last notification, which the next one replaces.
     priv notice_id: u32
 }
 
@@ -115,7 +115,7 @@ priv fn Desk.watch_name(mut d: Desk, name: str) {
     assert sent is .Some(_)
 }
 
-/// Tells the tray where to find our icon. Without a tray the call fails, which does not matter:
+/// Tells the tray where to find my icon. Without a tray the call fails, which does not matter:
 /// a tray that comes later is announced.
 priv fn Desk.register(mut d: Desk) {
     assert d.tray

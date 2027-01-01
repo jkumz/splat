@@ -54,7 +54,7 @@ def check(files):
     for path, data, line in zip(paths, files, lines):
         want = by_qt(path)
         values += want != "none"
-        # We do not guess at text that is not UTF-8, for example after half a letter was escaped.
+        # I do not guess at text that is not UTF-8, for example after half a letter was escaped.
         if line == "none" and " 239 191 189" in want:
             continue
         assert line == want, (data, "ours", line, "Qt", want)

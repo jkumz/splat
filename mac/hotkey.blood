@@ -77,7 +77,7 @@ priv fn register(
     let reference: u64 = 0u64
     let ask = symbol(lib, c"RegisterEventHotKey")?
     let code = TAKEN
-    // The program that we were a moment ago may still have it.
+    // The program that I was a moment ago may still have it.
     for left in 0u64..patience + 1u64 {
         code = Keys.register(
             ask, key, modifiers, move KeyName { owner: OWNER, number: 1u32 }, target, EXCLUSIVE,

@@ -33,7 +33,7 @@ PARTS = ["office fjord ", "AVAWA To. ", "שלום ", "(אבג) ", "مرحبا ",
          "\n", "Ωμέγα ", "Привет ", "\u200d", "\u202eabc", "𝔸𝕏 ", "ﬁ", "?! ", "x\u0323\u0302"]
 random.seed(1)
 texts = PARTS + ["", "a", "\n\n", "x" * 4096, "אב" * 1024, "abc שלום", "שלום abc", "abc مرحبا def"]
-# A sign between two scripts belongs to either: we look at the whole line, CoreText at one direction.
+# A sign between two scripts belongs to either: I look at the whole line, CoreText at one direction.
 # So texts with both directions in a line are only made by hand.
 flat = [part for part in PARTS if not any("\u0590" < c < "\u0700" or c == "\u202e" for c in part)]
 texts += ["\n".join(random.choices(PARTS, k=random.randint(2, 9))) for _ in range(rounds // 2)]

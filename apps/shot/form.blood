@@ -199,7 +199,7 @@ priv fn Form.write(
     f.tile.paint(colour, raster.Blend.Over, mut to[at..end], sheet.stride)
 }
 
-/// The same for words of ours, in the middle of `clip` or at its left edge.
+/// The same for words of mine, in the middle of `clip` or at its left edge.
 priv fn Form.say(
     mut f: Form, sheet: FormPart, clip: raster.Rect, text: str, middle: bool,
     colour: raster.Colour, mut to: [u8],

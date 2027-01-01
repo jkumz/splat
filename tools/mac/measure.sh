@@ -5,7 +5,7 @@
 # "windows" shows a menu bar item and, twice, a black or frozen screen for 3 seconds; clicks go
 # through. "pictures" takes pictures into memory; they are never written or sent. That needs the
 # Screen Recording permission for the terminal and is skipped without it.
-# Nothing is installed, changed or stopped except our own test programs.
+# Nothing is installed, changed or stopped except my own test programs.
 set -u
 check="$(cd "$(dirname "$0")" && pwd)/mac_check"
 run() { STEP="${STEP:-3}" "$check" "$@" 2>&1; }

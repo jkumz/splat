@@ -1,6 +1,6 @@
 /// A window with fields, a line for each, and buttons under them. For the settings.
 ///
-/// No class of ours and no callbacks. The window runs like a question: every button sends itself
+/// No class of mine and no callbacks. The window runs like a question: every button sends itself
 /// to the application's own `stopModalWithCode:`, so the answer is the button that was pressed.
 namespace mac
 
@@ -419,7 +419,7 @@ pub fn App.ask_form(a: App, f: Form, mut seat: Seat, practice: bool) -> Pressed
     Pressed.Cancel
 }
 
-/// Opens the system's window for colours. Each choice there ends our question with that window as
+/// Opens the system's window for colours. Each choice there ends my question with that window as
 /// the answer, like a button.
 ///
 /// Not before the user wants it: it costs up to 200 MB while it opens.

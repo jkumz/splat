@@ -1,4 +1,4 @@
-/// Asks our text view everything that macOS asks, before, while and after a text is typed.
+/// Asks my text view everything that macOS asks, before, while and after a text is typed.
 ///
 /// macOS asks at times of its own choosing: a view that answered only while typing ended the
 /// selector as soon as it opened. Nothing of this needs a key press or an input method.

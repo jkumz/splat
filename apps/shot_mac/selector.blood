@@ -3,7 +3,7 @@ namespace shot_mac
 
 /// If the program hangs, the window must not lock the user out.
 const ALIVE_SECONDS: u32 = 20u32
-/// Also how long the keyboard can be gone before we take it back.
+/// Also how long the keyboard can be gone before I take it back.
 const WAIT_MS: u64 = 100u64
 const BATCH_MAX: u64 = 256u64
 const SCROLL_MAX: i64 = 5i64
@@ -311,7 +311,7 @@ priv fn Front.take_written(mut f: Front) needs { mac.Inputs } {
     )
 }
 
-/// Keeps the input method's text the same as ours, and tells it when typing starts and ends.
+/// Keeps the input method's text the same as mine, and tells it when typing starts and ends.
 fn Front.follow_text(mut f: Front) needs { mac.Shots, mac.Kit, mac.Inputs }
     fails { mac.Error } {
     if !f.inner.is_writing() {

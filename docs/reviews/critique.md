@@ -57,7 +57,7 @@ The byte totals in all four memory tables add up.
 | Rasteriser, output tile, outline staging | 2,890,752 |
 | PNG encoder | 465,933 |
 | X11 buffers and cursor | 270,336 |
-| **Capture process, our code** | **74,451,021 (71.0 MiB)** |
+| **Capture process, my code** | **74,451,021 (71.0 MiB)** |
 
 - Not included: at least 33,177,600 bytes of textures, window buffers, and `pkg/ui` itself. An earlier software-GPU test measured 126 to 135 MB for a 4K window.
 - The resident needs 110,616 bytes plus 32,832 for encrypted pages: 143,448.

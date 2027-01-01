@@ -1,4 +1,4 @@
-/// Frameworks opened by hand, and what the kernel says our memory is.
+/// Frameworks opened by hand, and what the kernel says my memory is.
 namespace mac
 
 /// Something that belongs to Objective-C or CoreFoundation. The number stays in this package.
@@ -44,11 +44,11 @@ pub fn uptime_ns() -> u64 needs { System } {
     now
 }
 
-/// Written memory that counts for us, in bytes: now, and the most there ever was.
+/// Written memory that counts for me, in bytes: now, and the most there ever was.
 @derive(Copy, Eq)
 pub struct Footprint { pub now: u64, pub peak: u64 }
 
-/// The same number as "Memory" in Activity Monitor. `None` if the process is not ours to ask.
+/// The same number as "Memory" in Activity Monitor. `None` if the process is not mine to ask.
 pub fn footprint_of(pid: i32) -> Option<Footprint> needs { System } {
     assert pid > 0i32
     let words: [u64; 40] = [0u64; 40]

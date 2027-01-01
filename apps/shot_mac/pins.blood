@@ -97,7 +97,7 @@ pub fn show_pins(smooth: bool)
         jobs: std.Vec.with_capacity<Job>(JOBS_MAX), serial: 0u64,
         menu: mac.Menu.new()?, asked: 0u64,
     }
-    // Without a door our pins still work. Later ones go to whoever has it, or to a new program.
+    // Without a door my pins still work. Later ones go to whoever has it, or to a new program.
     board.door = mac.open_door(DOOR, DOOR_LOCK) catch { _ => .None }
     if board.door is .Some(d) { board.watch = .Some(mac.watch(d.number())?) }
     board.welcome(move first)

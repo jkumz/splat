@@ -1,4 +1,4 @@
-"""A headless sway of our own, and a wall of noise on every monitor, over a bare socket.
+"""A headless sway of my own, and a wall of noise on every monitor, over a bare socket.
 
 SWAY names a command that runs another sway, such as a script that enters another system."""
 import array, contextlib, mmap, os, random, select, shlex, socket, struct, subprocess, tempfile, time

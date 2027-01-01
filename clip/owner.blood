@@ -32,7 +32,7 @@ priv struct Held { file: i32, size: u64 }
 pub struct Offer {
     pub file: i32
     pub size: u64
-    /// The server's time since when the clipboard is ours.
+    /// The server's time since when the clipboard is mine.
     pub since: u32
 }
 
@@ -44,7 +44,7 @@ priv struct Transfer {
     /// Which of the files.
     from: u64
     at: u64
-    /// Our request number of the last piece. Deletions seen before it are old news.
+    /// My request number of the last piece. Deletions seen before it are old news.
     sequence: u32
     touched_ms: u64
 }
@@ -54,7 +54,7 @@ pub struct Owner {
     priv files: [Held; 2]
     /// Which file the clipboard offers, or `NONE`.
     priv current: u64
-    /// When we became the owner, by the server's clock.
+    /// When I became the owner, by the server's clock.
     priv since: u32
     priv transfers: [Transfer; 8]
     priv piece: Vec<u8>
@@ -97,7 +97,7 @@ pub fn Owner.is_busy(o: Owner) -> bool {
     false
 }
 
-/// The picture on offer, to pass it on. The file stays ours.
+/// The picture on offer, to pass it on. The file stays mine.
 pub fn Owner.picture(o: Owner) -> Option<Offer> {
     if o.current == NONE { return .None }
     let held = o.files[o.current]
@@ -126,8 +126,8 @@ pub fn Owner.offer(
     o.drop_file(slot)
     o.files[slot].file = file
     o.files[slot].size = size
-    // Only a fresh holder takes over a picture with its time. With a picture of our own the
-    // display would ignore the older time, and we would not notice.
+    // Only a fresh holder takes over a picture with its time. With a picture of my own the
+    // display would ignore the older time, and I would not notice.
     if !o.looks_right(slot) || (since != 0u32 && o.current != NONE) {
         o.drop_file(slot)
         return false
@@ -216,7 +216,7 @@ pub fn Owner.on(mut o: Owner, mut c: x11.Connection, change: x11.Change, now_ms:
         }
         .Gone { window } => o.forget(window),
         .Failed { code, number } => {
-            // 3 is BadWindow: the program ended before it told us.
+            // 3 is BadWindow: the program ended before it told me.
             if code == 3u8 { o.forget(number) }
         }
         _ => return false,
@@ -242,7 +242,7 @@ priv fn Owner.forget(mut o: Owner, window: u32) {
     assert window != 0u32
 }
 
-/// Ends a transfer. The last one of a window also ends our interest in it.
+/// Ends a transfer. The last one of a window also ends my interest in it.
 priv fn Owner.end(mut o: Owner, mut c: x11.Connection, index: u64)
     needs { x11.Wire } fails { x11.Error } {
     let window = o.transfers[index].window

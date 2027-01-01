@@ -5,10 +5,10 @@ Marks: **[R]** ran here (Xvfb, kernel 6.18, Blood 0.0.26, glibc), **[S]** read i
 ## Decisions
 1. **One extra process for all pins of a display, `shot pins`.** The first pin starts it, the last one ends it. It is the same program file. The resident never holds a pin, and nothing changes for people who do not pin.
 2. **It is found like the resident:** it owns the X selection `_SHOT_PINS`, with a random abstract socket name as a property. If nobody owns it, the capture starts one, as it starts `shot hold` today.
-3. **Sent:** one packet with place, size and key, plus one file of raw pixels in encrypted pages. One page is one tile of 64x64 pixels (16,384 bytes). No PNG: we would need a decoder.
+3. **Sent:** one packet with place, size and key, plus one file of raw pixels in encrypted pages. One page is one tile of 64x64 pixels (16,384 bytes). No PNG: I would need a decoder.
 4. **The answer comes after the window is mapped and the server confirmed it.** A capture that gives up does `shutdown(SHUT_RD)`, then looks once more. The pin process removes the window if it cannot deliver its answer. So exit 0 always means exactly one pin.
 5. **Copy and save from a pin:** the pin process passes the file to a short-lived `shot pack`, which makes the PNG and uses the existing copy and save code. It needs about 0.5 to 1.5 MB for at most 0.2 s.
-6. **Pins outlive the resident.** Stock closes them on Quit; we do not. They end with Esc, close, the display, or a signal. Nothing is restored after a restart.
+6. **Pins outlive the resident.** Stock closes them on Quit; I do not. They end with Esc, close, the display, or a signal. Nothing is restored after a restart.
 7. **Ordinary managed windows, never override-redirect, never raising themselves.** Screen lockers then stay on top.
 8. **At most 32 pins (chosen).** The 33rd is refused in words, and the picture is saved to a file instead.
 9. `--pin` on `gui` and `screen`. Stock has no `full --pin` [S]; leave it out.
@@ -48,7 +48,7 @@ The picture costs more than the process:
 |---|---|---|
 | Server memory, no compositor | 0 to 7 KiB [R] | 0 [R] |
 | Server memory, with a compositor (picom) | **1,881 KiB** [R], width x height x 4 | 32 MiB [G] |
-| A pixmap of our own on top | as much again [G] | as much again [G] |
+| A pixmap of my own on top | as much again [G] | as much again [G] |
 | Encrypted file | 1.9 MB on disk, cached pages can be dropped | 33 MB |
 
 So draw from the file on `Expose`, tile by tile, and keep no pixmap. A full redraw took 2 ms of CPU at 800x600 and 27 ms at 4K, decryption included [R].
@@ -102,7 +102,7 @@ Writing 4K takes little: making, sealing and mapping a 4K pin took 32 ms in all,
 `clip.PICTURE_SIZE_MAX` (64 MiB) is too small here: an 8K screen needs 127 MiB raw. Pins need their own limit.
 
 ### The late answer
-For the clipboard a late answer is harmless, because the later owner wins. **For pins it would show two windows, or show one after we reported failure.** Rule: the capture calls `shutdown(SHUT_RD)`, then reads once without waiting. The pin process treats a failed send as "nobody wants this" and removes the window.
+For the clipboard a late answer is harmless, because the later owner wins. **For pins it would show two windows, or show one after I reported failure.** Rule: the capture calls `shutdown(SHUT_RD)`, then reads once without waiting. The pin process treats a failed send as "nobody wants this" and removes the window.
 - Real sockets, giving up and answering within 60 us of each other: 6,000 rounds, 1,923 times both said yes, 4,077 times both said no, **0 disagreements** [R: `sd2.py`].
 - A model of all orders with slow, refusing, ending and dying hosts and a killed capture: 313 states, always one pin after exit 0 and none after a failure. It finds both planted faults, no `shutdown` and keeping the pin after a failed answer [R: `model.py`].
 
@@ -155,7 +155,7 @@ Measured encoder runs, whole capture process, peak anonymous memory [R]:
 
 `shot pack` also needs one row of tiles: 960 KiB at 3,840 pixels wide, 208 KiB at 800. So about 1.5 MB at most for a 4K pin.
 
-**Copy:** `pack` encodes into a new encrypted file and calls `finish_copy` unchanged: the resident takes it, or a new `shot hold`. **Save:** it writes to the folder from the settings and sends `Saved` to the resident. Stock opens a file dialog; we have none.
+**Copy:** `pack` encodes into a new encrypted file and calls `finish_copy` unchanged: the resident takes it, or a new `shot hold`. **Save:** it writes to the folder from the settings and sends `Saved` to the resident. Stock opens a file dialog; I have none.
 
 - Prepare the `Program` once at start, with one reserved descriptor number, and `dup3` each job's socket onto it. `Program.detach` adds actions on every call, and they allocate.
 - One job runs, one may wait; further presses are dropped (chosen). The end shows as end-of-file on the socket, then `waitpid`. `pack` keeps its own 60 s alarm.
@@ -173,7 +173,7 @@ Measured encoder runs, whole capture process, peak anonymous memory [R]:
 | False packets, changed or shortened file | Sizes checked, every page has a tag | On a bad page paint grey, never exit: other pins live here |
 | It takes `_SHOT_PINS` | Could then receive pictures. It can already take screenshots | Check the user id only |
 
-`PR_SET_DUMPABLE 0` has a price: `/proc/self/environ` is then refused, even to ourselves [R]. Read it before the call. Starting `/proc/self/exe` still worked [R]. It suits `hold` and the resident too. Low value, one line: do it.
+`PR_SET_DUMPABLE 0` has a price: `/proc/self/environ` is then refused, even to myself [R]. Read it before the call. Starting `/proc/self/exe` still worked [R]. It suits `hold` and the resident too. Low value, one line: do it.
 
 ## Every event
 | Event | What must happen |

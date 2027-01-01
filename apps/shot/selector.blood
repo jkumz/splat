@@ -1,4 +1,4 @@
-/// The selector on X11: windows over the monitors, input held by us, pixels through the server.
+/// The selector on X11: windows over the monitors, input held by me, pixels through the server.
 namespace shot
 
 /// Between two signs of life. The process ends if it hangs longer than this with all input held.
@@ -20,7 +20,7 @@ pub struct Front {
     pub inner: select.Selector
     paste: Paste
     priv strip: Vec<u8>
-    /// All mouse and keyboard input comes to us.
+    /// All mouse and keyboard input comes to me.
     priv held: bool
     /// Something is in front of the windows, for example a screen locker.
     priv covered: bool
@@ -264,7 +264,7 @@ priv fn Front.handle(mut s: Front, event: x11.Event) -> select.Verdict
         .Damaged(area) => s.inner.damage_area(area),
         .Keyboard => s.link.load_keys(mut s.typist.board, s.screen.keys_major())?,
         .Covered => {
-            // A screen locker needs the input more than we do.
+            // A screen locker needs the input more than I do.
             if s.held { s.screen.release(mut s.link)? }
             s.held = false
             s.covered = true

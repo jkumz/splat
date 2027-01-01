@@ -1,4 +1,4 @@
-/// What went wrong, for a user who started no terminal and so sees no output of ours.
+/// What went wrong, for a user who started no terminal and so sees no output of mine.
 namespace shot_mac
 
 /// macOS's own place for such files. Its Console shows them.

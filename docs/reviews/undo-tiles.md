@@ -14,9 +14,9 @@
 |Array in RAM|Simplest|Memory grows or count is limited. Does not fit|
 |Sparse file, writable `mmap`|Little code|Full disk kills the process: signal 7 (SIGBUS) [M]. Mapped pages count as resident. No encryption point|
 |`mmap` over preallocated blocks|Avoids that SIGBUS for reserved blocks on most file systems|Read errors and truncation still fault. Stalls cannot be scheduled|
-|**`pread`/`pwrite` and a page pool**|Exact memory, ordinary error codes, can encrypt|We write eviction. Warm read of 64 MB: 8.9 ms, `mmap` 6.5 ms [M]|
+|**`pread`/`pwrite` and a page pool**|Exact memory, ordinary error codes, can encrypt|I write eviction. Warm read of 64 MB: 8.9 ms, `mmap` 6.5 ms [M]|
 
-GEGL only logs a failed swap write; we must stop instead.
+GEGL only logs a failed swap write; I must stop instead.
 
 ## Undo and replay options
 |Option|100,000 annotations at 4K|Verdict|
@@ -97,7 +97,7 @@ Blending ran at 1.47 Gpx/s vectorised and 0.24 Gpx/s in a version the compiler d
 - **Scratch location.** Use the user's cache directory, then `/var/tmp`. Reject tmpfs, because it is RAM.
 - **Linux.** Open with `O_TMPFILE | O_EXCL`. If unsupported, create exclusively and unlink at once.
 - **macOS.** Create and unlink before writing. A crash between those calls leaves an empty file.
-- **Residue.** Unlinking frees blocks but does not erase them. Encrypt every page with AES-GCM from Blood `std.crypto`, using a random key held only in RAM and a never-repeated write counter as nonce. Each page gains 32 bytes. Disable core dumps. System swap remains outside our control.
+- **Residue.** Unlinking frees blocks but does not erase them. Encrypt every page with AES-GCM from Blood `std.crypto`, using a random key held only in RAM and a never-repeated write counter as nonce. Each page gains 32 bytes. Disable core dumps. System swap remains outside my control.
 - **Small sessions** normally stay in the pool and touch no disk.
 - **Full disk.** Reserve 4 MiB steps before accepting a stroke or object, using Blood's `std.os.preallocate`. The underlying call returned "no space" cleanly [M]. On failure, drop checkpoints, then refuse new annotations with a visible message. End a stroke at its last saved chunk. Keep eight pool pages for undo, so undo and export still work.
 - **Read or authentication error.** Stop editing and say so. Offer export of the last finished picture; never paint guessed data.

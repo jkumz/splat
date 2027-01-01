@@ -185,7 +185,7 @@ priv fn Desk.free_slot(mut d: Desk, side: i64) -> u64
 }
 
 /// Gives back the memory of all pixels that the compositor has read. For moments when nothing
-/// happens: many compositors keep a copy of their own, and then nothing is left with us.
+/// happens: many compositors keep a copy of their own, and then nothing is left with me.
 pub fn Desk.rest(mut d: Desk) needs { host.Sys } {
     assert d.cover.patches.file >= 0i32
     assert d.cover.patches.slot_size > 0u64
@@ -207,6 +207,6 @@ fn Desk.on_release(mut d: Desk) {
         d.cover.patches.slots[i].busy = false
         return
     }
-    // The background was released. We never write into it, so that means nothing.
+    // The background was released. I never write into it, so that means nothing.
     assert d.cover.patches.slot_count <= SLOTS_MAX
 }

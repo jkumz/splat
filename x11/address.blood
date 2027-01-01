@@ -1,4 +1,4 @@
-/// Which server to talk to, and the cookie that proves we may.
+/// Which server to talk to, and the cookie that proves I may.
 namespace x11
 
 pub const COOKIE_SIZE: u64 = 16u64
@@ -12,7 +12,7 @@ const DIGITS_MAX: u64 = 5u64
 @derive(Copy)
 pub struct Address { pub display: u64, pub screen: u64 }
 
-/// Reads `DISPLAY`. Remote displays give nothing: they cannot share memory with us.
+/// Reads `DISPLAY`. Remote displays give nothing: they cannot share memory with me.
 pub fn parse_display(text: str) -> Option<Address> {
     let at: u64 = 0u64
     if text.starts_with("unix:") { at = 4u64 }
@@ -63,7 +63,7 @@ priv fn is_number(data: [u8], value: u64) -> bool {
     sum == value
 }
 
-/// Finds our cookie in an `.Xauthority` file and returns where it starts.
+/// Finds my cookie in an `.Xauthority` file and returns where it starts.
 /// The file is big-endian: family (2), then address, display, name and data as fields.
 pub fn find_cookie(data: [u8], display: u64, host: [u8]) -> Option<u64> {
     assert data.len < 1u64 << 32u64

@@ -6,7 +6,7 @@
 /// carries the address of a block of memory with the whole draft.
 namespace mac
 
-/// The block, in words of 8 bytes: numbers of the draft, then ours, then its units.
+/// The block, in words of 8 bytes: numbers of the draft, then mine, then its units.
 const NUMBERS: u64 = 8u64
 /// Set while a key is being handled, when no event is needed to tell of a change.
 const IN_PRESS: u64 = 8u64
@@ -460,7 +460,7 @@ pub fn Scribe.new() -> Scribe needs { System } {
 pub fn Scribe.is_on(s: Scribe) -> bool { s.context is .Some(_) }
 
 /// Things that are needed once: the names of attributes, and repeating keys. macOS would open a
-/// choice of accents for a held key, which would stand behind our window.
+/// choice of accents for a held key, which would stand behind my window.
 priv fn Scribe.prepare(mut s: Scribe) needs { Shots, Kit, Inputs } fails { Error } {
     let names: [u64; 1] = [0u64]
     let _ = Inputs.load(mut names, s.at + NAMES_AT * 8u64, bytes(1u64))

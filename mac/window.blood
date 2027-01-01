@@ -59,7 +59,7 @@ pub shareable extern service Kit {
 @derive(Copy)
 pub struct App { priv app: Object, priv mode: Object }
 
-/// Starts AppKit: no Dock icon, no menu bar of ours.
+/// Starts AppKit: no Dock icon, no menu bar of mine.
 pub fn App.start() -> App needs { System, Shots, Kit } fails { Error } {
     let _ = open_framework("AppKit")?
     let app = Kit.shared(class(c"NSApplication")?)
@@ -89,7 +89,7 @@ pub fn App.run_for(a: App, seconds: f64) needs { Shots, Kit, std.sys.Clock } fai
     }
 }
 
-/// Objects that the system lends us live until the pool closes.
+/// Objects that the system lends me live until the pool closes.
 pub fn App.open_pool(a: App) -> u64 needs { Kit } {
     assert a.app.raw != 0u64
     let pool = Kit.push()

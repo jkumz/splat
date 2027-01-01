@@ -1,4 +1,4 @@
-"""The clipboard owner against a compositor of ours that is strict about the rules, and that refuses, lies, stops
+"""The clipboard owner against a compositor of mine that is strict about the rules, and that refuses, lies, stops
 or floods. Usage: way_clip_hostile_test.py SHOT SEEDS PACKAGES"""
 import array, os, random, select, signal, socket, struct, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -159,7 +159,7 @@ def late_words(s):
 
 
 def early(desk):
-    """Somebody pastes before we know that the clipboard is ours."""
+    """Somebody pastes before I know that the clipboard is mine."""
     desk.ends = desk.ask(count=3)
     return desk.selected("image/png")
 

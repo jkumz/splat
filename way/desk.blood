@@ -12,7 +12,7 @@ struct Offer { name: u32, version: u32 }
 
 @derive(Copy)
 pub struct Monitor {
-    /// Our objects for the monitor and for its place.
+    /// My objects for the monitor and for its place.
     output: u32
     place: u32
     name: u32
@@ -42,7 +42,7 @@ pub struct Desk {
     outputs: [Offer; 16]
     pub monitors: [Monitor; 16]
     pub count: u64
-    /// Our objects for the offers above.
+    /// My objects for the offers above.
     memory_object: u32
     places_object: u32
     sources_object: u32
@@ -57,7 +57,7 @@ pub struct Desk {
     shapes: Offer
     nudgers: Offer
     boards: Offer
-    /// The answer to our last `sync` came.
+    /// The answer to my last `sync` came.
     synced: bool
     sync_object: u32
     /// The pictures being taken, one for each monitor.
@@ -147,8 +147,8 @@ pub fn Desk.open(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error 
     d.sort()
 }
 
-/// Asks for our own object for an offer. Gives 0 for one that is missing. Versions above ours
-/// may have events we do not know, and versions above theirs are refused.
+/// Asks for my own object for an offer. Gives 0 for one that is missing. Versions above mine
+/// may have events I do not know, and versions above theirs are refused.
 fn Desk.bind(mut d: Desk, offer: Offer, name: str, version: u32, kind: Kind) -> u32
     needs { host.Sys, std.os.Libc } fails { way.Error } {
     assert version > 0u32
@@ -202,7 +202,7 @@ fn Desk.look(mut d: Desk, until_ns: u64) -> bool
         Kind.Keyboard => d.on_keyboard()?,
         Kind.Board => d.on_board()?,
         Kind.Bid => d.on_bid()?,
-        // Formats of `wl_shm` and the like say nothing that we need.
+        // Formats of `wl_shm` and the like say nothing that I need.
         _ => (),
     }
     assert d.count <= MONITORS_MAX
@@ -354,7 +354,7 @@ priv fn Desk.check_monitors(mut d: Desk) fails { way.Error } {
     }
 }
 
-/// The compositor's order changes from run to run. Ours is from left to right, then from top to
+/// The compositor's order changes from run to run. Mine is from left to right, then from top to
 /// bottom, then by name.
 priv fn Desk.sort(mut d: Desk) {
     assert d.count <= MONITORS_MAX

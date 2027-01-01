@@ -1,7 +1,7 @@
 # Background program, hotkey, clipboard, pins and the rest on macOS
 
 Review for the macOS port. Capture and the selector's window are covered elsewhere. Target: macOS 26, Apple silicon, personal use, lowest physical footprint (`phys_footprint`, "Memory" in Activity Monitor).
-Marks: **[S]** read in source, a header or Apple's documentation. **[D]** a developer's report. **[G]** guess. "Chosen" marks my own limits. **No Mac was used. No macOS number here is ours.** M1 to M12 are the experiments in section 9.
+Marks: **[S]** read in source, a header or Apple's documentation. **[D]** a developer's report. **[G]** guess. "Chosen" marks my own limits. **No Mac was used. No macOS number here is mine.** M1 to M12 are the experiments in section 9.
 Headers are from the macOS 15.5 SDK, kernel source from `xnu` main. No 26 SDK was reachable. Links are at the end.
 
 ## Recommendations
@@ -30,7 +30,7 @@ Headers are from the macOS 15.5 SDK, kernel source from `xnu` main. No 26 SDK wa
 
 I found no published number for AppKit with the icon and without it, or for a hotkey holder without AppKit. The gain of splitting is therefore a guess until M1.
 
-**What counts** [S: `task.c:1226`]: written private pages, their compressed form, IOKit mappings, non-volatile purgeable memory and page tables. Clean file pages do not count, so our sealed files are free here too. Pages are 16 KiB: one byte costs 16 KiB, so small tables should share pages. **Hidden, not saved:** shared memory nobody has mapped, and what `pboard` and WindowServer hold. Report those too.
+**What counts** [S: `task.c:1226`]: written private pages, their compressed form, IOKit mappings, non-volatile purgeable memory and page tables. Clean file pages do not count, so my sealed files are free here too. Pages are 16 KiB: one byte costs 16 KiB, so small tables should share pages. **Hidden, not saved:** shared memory nobody has mapped, and what `pboard` and WindowServer hold. Report those too.
 
 - `MallocSpaceEfficient=1` in the LaunchAgent's environment: about 1 MB in an AppKit program [D: rayfast].
 - A window leaves about 10 MB of AppKit heap that never comes back [D: rayfast]. So never open one in the holder.
@@ -51,14 +51,14 @@ Keys: `Label`, `ProgramArguments` (the file inside `Shot.app/Contents/MacOS`), `
 - Without `ProcessType` launchd throttles CPU and disk [S: launchd.plist(5)]. The capture would inherit that [G].
 - Without `AbandonProcessGroup` launchd kills the pins when the holder ends [S]. `POSIX_SPAWN_SETSID` (0x400 on macOS) should also separate them [G].
 ### Can launchd start the capture itself?
-**No for a key.** launchd starts jobs on sockets, Mach messages, paths, times and events. Only two event streams exist, device matching and Darwin notifications [S: xpc_events(3)]. None carries keys. Something else must see the key and then call us, and that is Shortcuts (section 2).
+**No for a key.** launchd starts jobs on sockets, Mach messages, paths, times and events. Only two event streams exist, device matching and Darwin notifications [S: xpc_events(3)]. None carries keys. Something else must see the key and then call me, and that is Shortcuts (section 2).
 Do not start captures as a launchd job: by default a job is not started more than once in 10 seconds [S]. A second press would wait. The holder must use `posix_spawn`.
 
 ## 2. Hotkey
 | | `RegisterEventHotKey` | `CGEventTap` | Shortcuts.app | Service (Automator) with a key |
 | --- | --- | --- | --- | --- |
 | Permission | none [S: none documented; D] | Accessibility or Input Monitoring [S: `CGEvent.h:270`, `:399`] | none for opening an app [G] | none [G] |
-| Our idle process | yes | yes, and it wakes for every key | **none** | **none** |
+| My idle process | yes | yes, and it wakes for every key | **none** | **none** |
 | Takes the key from programs | yes [G] | yes, if not listen-only | yes, some keys are reserved [S] | only if the program in front offers Services [G] |
 | On 26 | works [D: go-macos/hotkey] | works [G] | works [G] | [G] |
 | Delay | a few ms [G] | a few ms | unknown, M3 | unknown |
@@ -81,7 +81,7 @@ Do not start captures as a launchd job: by default a job is not started more tha
 - Option or Option+Shift alone was refused in macOS 15.0 and 15.1, allowed again from 15.2 [D: Apple engineer, forum 763878].
 - Blood has working code to copy: `pkg/ui/mac/shell_mac.m:1012-1027` (handler), `:4211-4234` (register), but it uses `GetApplicationEventTarget` inside AppKit.
 ### Shortcuts.app
-Open the shortcut, info button, Add Keyboard Shortcut [S]. The Shortcuts app need not run [D: Apple forum]. Best action: **Open App** with `Shot.app`, whose start without arguments then means "capture". A "Run Shell Script" action may make Shortcuts, not us, the program that needs Screen Recording [G]; `open -a Shot` inside it avoids that.
+Open the shortcut, info button, Add Keyboard Shortcut [S]. The Shortcuts app need not run [D: Apple forum]. Best action: **Open App** with `Shot.app`, whose start without arguments then means "capture". A "Run Shell Script" action may make Shortcuts, not me, the program that needs Screen Recording [G]; `open -a Shot` inside it avoids that.
 So: `shot` in the bundle without arguments captures; the holder is `shot resident`, named in the plist.
 
 ## 3. Clipboard
@@ -94,13 +94,13 @@ So: `shot` in the bundle without arguments captures; the holder is `shot residen
 ### Order
 1. Encode the PNG fully into memory. Only then touch the clipboard (CLIP-1).
 2. `PasteboardCreate(kPasteboardClipboard)`, `PasteboardClear`, `PasteboardSynchronize`. The result must contain `kPasteboardClientIsOwner`.
-3. `CFDataCreateWithBytesNoCopy` on our bytes, `PasteboardPutItemFlavor(item 1, "public.png", data, 0)`. Zero means success. `notPasteboardOwnerErr` means somebody copied in between: report "not copied".
-4. `PasteboardSynchronize` again: not modified, still ours. Only then exit 0 (CLIP-2).
+3. `CFDataCreateWithBytesNoCopy` on my bytes, `PasteboardPutItemFlavor(item 1, "public.png", data, 0)`. Zero means success. `notPasteboardOwnerErr` means somebody copied in between: report "not copied".
+4. `PasteboardSynchronize` again: not modified, still mine. Only then exit 0 (CLIP-2).
 5. Exit. The clipboard is kept by the system and never released [S: `Pasteboard.h`, discussion].
 
 - **Who holds the bytes:** `/usr/libexec/pboard` [D: Eclectic Light]. It costs the PNG's size there until the next copy. Report it (M5). Whether large data goes to a file there is unknown.
-- **A promise** (stock's way, through Qt) keeps the owner alive with the picture. Releasing the reference calls all promises in [S]. A promise that is never kept blocked Slack, Chrome and others for 60 seconds at a time [D: Devolutions forum]. We never promise.
-- **Size limit:** none documented. Keep ours: 64 MiB (`clip/message.blood:35`). Test 25 and 64 MB.
+- **A promise** (stock's way, through Qt) keeps the owner alive with the picture. Releasing the reference calls all promises in [S]. A promise that is never kept blocked Slack, Chrome and others for 60 seconds at a time [D: Devolutions forum]. I never promise.
+- **Size limit:** none documented. Keep mine: 64 MiB (`clip/message.blood:35`). Test 25 and 64 MB.
 - **Types:** `public.png` only. Chrome reads PNG first, then any picture [S: `clipboard_mac.mm:639-667`]. Firefox accepts TIFF or PNG [S: `nsClipboard.mm:632`]. **I could not name a program that cannot read PNG.** The Pasteboard Manager has a flag for flavours that the system translates by itself [S], so TIFF may be offered to old programs for free (M5). An eager TIFF would cost the whole raw picture in `pboard`: 24 MB for a 14-inch screen.
 - Copies may also appear in Spotlight's clipboard history on 26 and on other Apple devices. `org.nspasteboard.ConcealedType` seems to hide them from the history [D: forum 794798]. Not by default.
 ### Reading text (Command+V in the text tool)
@@ -113,7 +113,7 @@ The header says that programmatic reads of the general clipboard ask the user by
 ### The window
 | Setting | Value | Why |
 | --- | --- | --- |
-| Class, style | `NSPanel` subclass, `Borderless` + `NonactivatingPanel` | Does not activate our program [S] |
+| Class, style | `NSPanel` subclass, `Borderless` + `NonactivatingPanel` | Does not activate my program [S] |
 | `canBecomeKeyWindow` | YES | Borderless windows refuse keys otherwise. Focus comes with a click |
 | Show | `orderFrontRegardless`, never `makeKey` | PIN-4 |
 | `level`, `hidesOnDeactivate` | `NSFloatingWindowLevel`, NO | On top while other programs are used |
@@ -123,7 +123,7 @@ The header says that programmatic reads of the general clipboard ask the user by
 
 Blood has all of this running: `shell_mac.m:990-1003` (panel class) and `:2899-2926` (settings). Its shell also brings Metal; copy the calls, do not import `ui`.
 - **Drag:** `performWindowDragWithEvent:` hands it to WindowServer. A mouse-up may never arrive [S], so keep no "dragging" state. Read the frame afterwards.
-- **Zoom:** new window frame from the original size and a step counter, layer contents gravity `resize`. No new pixels. Take the sum of a trackpad gesture, apply once per frame. Core Animation's filter is simpler than ours: compare the look. `minificationFilter` `trilinear` makes smaller copies, which cost memory [G]. `antialiasingPinZoom=false` is filter `nearest`.
+- **Zoom:** new window frame from the original size and a step counter, layer contents gravity `resize`. No new pixels. Take the sum of a trackpad gesture, apply once per frame. Core Animation's filter is simpler than mine: compare the look. `minificationFilter` `trilinear` makes smaller copies, which cost memory [G]. `antialiasingPinZoom=false` is filter `nearest`.
 - **Turn:** a transform on the layer by 90 degrees, and width and height of the window swapped, in one `CATransaction` without animation. No new pixels.
 - **Opacity:** `alphaValue`. **Line:** `borderWidth` of a second layer, no glow.
 - **Points:** a pin shows captured pixels one to one if its size is pixels divided by the screen's scale. Moving to a screen of another scale needs a new size.
@@ -132,10 +132,10 @@ Blood has all of this running: `shell_mac.m:990-1003` (panel class) and `:2899-2
 | --- | --- | --- |
 | View with `drawRect:` | Window buffers, plus about 40 MB of Core Animation's pool in one report [D: rayfast] | No |
 | Layer with a `CGImage` | Core Animation makes its own copy when it commits [G] | No |
-| **Layer with our IOSurface** | One, shared with WindowServer [G]. rayfast went from 84 to 14 MB this way, on a smaller window [D] | **Yes** |
+| **Layer with my IOSurface** | One, shared with WindowServer [G]. rayfast went from 84 to 14 MB this way, on a smaller window [D] | **Yes** |
 
 - Pixels: width x height x 4. A full 14-inch screen is 23.8 MB, a 5K one 59 MB.
-- **Can we drop our copy?** Probably only the mapping, not the memory: fill the surface, unlock it, release our reference. The layer keeps it, and the kernel charges the task that owns it, mapped or not [G]. `IOSurfaceSetOwnershipIdentity` can move the charge to another task [S: `IOSurfaceRef.h:466`]. That hides the memory and saves nothing, as does the `NoFootprint` flag. Do not use them.
+- **Can I drop my copy?** Probably only the mapping, not the memory: fill the surface, unlock it, release my reference. The layer keeps it, and the kernel charges the task that owns it, mapped or not [G]. `IOSurfaceSetOwnershipIdentity` can move the charge to another task [S: `IOSurfaceRef.h:466`]. That hides the memory and saves nothing, as does the `NoFootprint` flag. Do not use them.
 - So unlike X11, a pin's process shows its picture. Promise: **at most one copy in the whole system.** M6 checks both sides.
 - **One process for all pins:** each AppKit process has about 10 MB of base cost [D], so 5 pins alone would waste 40 MB. End the process with the last pin; that also returns the heap. The holder cannot own them: AppKit would stay all day.
 
@@ -143,13 +143,13 @@ Blood has all of this running: `shell_mac.m:990-1003` (panel class) and `:2899-2
 | Way | Cost | Needs | Fits |
 | --- | --- | --- | --- |
 | None on success | 0 | | **Yes.** Exit code, and the picture is there |
-| `CFUserNotificationDisplayNotice` | nothing in us, returns at once [S] | No bundle, no permission found | **Failures.** Apple's own advice for an agent that cannot use the framework [D: forum 804854]. It is a dialog, not a banner |
+| `CFUserNotificationDisplayNotice` | nothing in Splat, returns at once [S] | No bundle, no permission found | **Failures.** Apple's own advice for an agent that cannot use the framework [D: forum 804854]. It is a dialog, not a banner |
 | `UNUserNotificationCenter` | framework in the capture, permission question | Bundle. Without one it throws [S: comment in `desktop_mac.m:1252`] | Only if banners are wanted |
 | `osascript -e 'display notification'` | a process for a moment | Comes from Script Editor, text must be escaped | No |
 
-Stock shows banners through its icon [S: `systemnotification.cpp:63-75`]. `showDesktopNotification=false` turns ours off.
+Stock shows banners through its icon [S: `systemnotification.cpp:63-75`]. `showDesktopNotification=false` turns mine off.
 
-## 6. Between our programs
+## 6. Between my programs
 ### What replaces what
 | Linux today | macOS | Note |
 | --- | --- | --- |
@@ -162,7 +162,7 @@ Stock shows banners through its icon [S: `systemnotification.cpp:63-75`]. `showD
 | `SCM_RIGHTS` | Same. Files, sockets, pipes and `shm_open` objects may pass, a kqueue may not [S: `kern_descrip.c:390`] | `msghdr` and `cmsghdr` have other field sizes: `host/socket.blood:4-18` is Linux only |
 | `SO_PEERCRED` | `LOCAL_PEERCRED` for the user, `LOCAL_PEERPID`, `LOCAL_PEERTOKEN` for the exact process [S: `un.h:88-93`] | User id is enough here |
 | `memfd` | Unlinked file. `store/scratch.blood:77` works that way already | |
-| | `shm_open`: names up to 31 bytes, one `ftruncate` only [S: `posix_shm.c:582`], not encrypted by us | Unmapped it is charged to nobody but still uses RAM. Avoid |
+| | `shm_open`: names up to 31 bytes, one `ftruncate` only [S: `posix_shm.c:582`], not encrypted by me | Unmapped it is charged to nobody but still uses RAM. Avoid |
 | `fallocate` | `fcntl(F_PREALLOCATE)`, then `ftruncate`; holes with `F_PUNCHHOLE` | |
 | `/proc/self/exe` | `_NSGetExecutablePath`: `std.os.self_path()` does it (`std/sys/fs/os.blood:1096`, `:1122`) | A path, not the file: after an update the child is the new version. Send a version number |
 | `signalfd` | `kqueue` with `EVFILT_SIGNAL` | Below |
@@ -194,10 +194,10 @@ One gap stays: a pin process that dies between `K` and showing the window. As no
 | On every Mac | yes | HarfBuzz must be installed or built in, 400 KB or more of C++ [G] |
 | Memory | Unknown (M8). AppKit has it loaded already; the first font asks a font service [G] | 170 KB on Linux (`text.md`) |
 | System font | `CTFontCreateUIFontForLanguage`, right size and weight | One variable file whose spacing rules Apple keeps to itself [G] |
-| Missing letters, emoji | Built-in fallback per run | Our own list |
+| Missing letters, emoji | Built-in fallback per run | My own list |
 | Code | About 300 lines [G]; replaces `fonts.blood`, `harfbuzz.blood`, parts of `layout.blood` (1,444 lines in all) | exists |
 
-**CoreText**, called only when the text tool is first used. Calls: `CTFontCreateUIFontForLanguage` or `CTFontCreateWithName`, `CTLineCreateWithAttributedString`, `CTLineGetGlyphRuns`, `CTRunGetGlyphs`, `CTRunGetPositions`, `CTFontCreatePathForGlyph`, `CGPathApply`. The outlines go into our own painter, so preview and saved picture stay equal.
+**CoreText**, called only when the text tool is first used. Calls: `CTFontCreateUIFontForLanguage` or `CTFontCreateWithName`, `CTLineCreateWithAttributedString`, `CTLineGetGlyphRuns`, `CTRunGetGlyphs`, `CTRunGetPositions`, `CTFontCreatePathForGlyph`, `CGPathApply`. The outlines go into my own painter, so preview and saved picture stay equal.
 - **An unknown family gives another font, not an error** [S: comment in `pkg/ui/mac/metal_mac.m:1053`]. Compare the family name afterwards.
 - Take the font from each run: it can differ from the asked one. Emoji have no outline (NULL): skip them.
 
@@ -211,12 +211,12 @@ Always `footprint PID` after 60 s idle, 3 starts, and `sw_vers`. The probes are 
 | M3 | Shortcuts | Shortcut "Open App" on a bundle that writes the time to a file. Film key and screen, 10 presses. `footprint` of all processes with Shortcuts in the name, before and after |
 | M4 | LaunchAgent | Load the plist, log out and in. Does the key work? Kill the holder: is it back, do pins stay? Which name asks for Screen Recording? Does a `CFUserNotificationDisplayNotice` outlive the capture? |
 | M5 | Clipboard | Copy 1, 25 and 64 MB, exit, `osascript -e 'clipboard info'`, `sudo footprint pboard` before, after, and after copying a word. Paste into Preview, Mail, Notes, Word, Chrome, Slack |
-| M6 | Pin | One IOSurface of 3024x1964 in a panel. `footprint` and `vmmap -summary` of us, `sudo footprint WindowServer`, before and after releasing our reference, after 50 zooms, 4 turns, opacity 0.5. Expect one picture in all |
+| M6 | Pin | One IOSurface of 3024x1964 in a panel. `footprint` and `vmmap -summary` of Splat, `sudo footprint WindowServer`, before and after releasing my reference, after 50 zooms, 4 turns, opacity 0.5. Expect one picture in all |
 | M7 | Focus and spaces | Type in TextEdit while a pin opens. Click it, press Esc. Look on a full-screen space |
 | M8 | CoreText | `footprint` before the first font, after Latin, Thai, emoji |
 | M9 | Paste question | Command+V in the selector, with `accessBehavior` printed, with and without the Edit menu |
 | M10 | Socket | `socketpair` STREAM, A calls `shutdown(0)`, B sends: is it a success? Repeat with `close` |
-| M11 | Conflict | Two copies of `h.c`, exclusive and not. Then stock Flameshot and ours |
+| M11 | Conflict | Two copies of `h.c`, exclusive and not. Then stock Flameshot and mine |
 | M12 | Permission | Sign with the own certificate, allow, rebuild, sign, capture again |
 
 **If only three are run:** M2, M1, M6. They decide the holder, the icon and the pins.

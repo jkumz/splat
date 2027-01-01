@@ -1,4 +1,4 @@
-/// Pasting on Wayland. The owner of the clipboard writes into a pipe of ours, as slowly and as
+/// Pasting on Wayland. The owner of the clipboard writes into a pipe of mine, as slowly and as
 /// much as it likes. What does not fit into a text is left out.
 namespace shot
 

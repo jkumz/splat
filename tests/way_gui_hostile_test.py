@@ -1,4 +1,4 @@
-"""`splat gui` against a compositor of ours that is strict about the rules, and that lies, stops or floods.
+"""`splat gui` against a compositor of mine that is strict about the rules, and that lies, stops or floods.
 Usage: way_gui_hostile_test.py SHOT [SEEDS]"""
 import mmap, os, struct, subprocess, sys, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor

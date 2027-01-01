@@ -1,17 +1,17 @@
 /// The system's window with all emoji and signs. It belongs to another program.
 ///
-/// macOS opens it only for the program in front, and we are not: the selector must not take that
-/// place from the program that is being captured. `isActive` says yes all the same. So we step in
+/// macOS opens it only for the program in front, and I am not: the selector must not take that
+/// place from the program that is being captured. `isActive` says yes all the same. So I step in
 /// front when the palette is asked for, and give the place back when the selector ends.
 ///
-/// Tried on macOS 26.7 with a test program that has our loop: asked for in the same moment, or as
-/// soon as we were in front, the palette never came (0 of 4); 100 or 200 ms later it did (6 of 6).
+/// Tried on macOS 26.7 with a test program that has my loop: asked for in the same moment, or as
+/// soon as I was in front, the palette never came (0 of 4); 100 or 200 ms later it did (6 of 6).
 /// Events have to be handled in between, so this is a wait of the loop and not a sleep.
 namespace mac
 
 /// Between being in front and asking for the palette.
 const SETTLE_MS: u64 = 200u64
-/// Another program may refuse to let us in front. Then the wish is forgotten.
+/// Another program may refuse to let me in front. Then the wish is forgotten.
 const PATIENCE_MS: u64 = 1_000u64
 /// How often to look while somebody waits for the palette.
 const LOOK_MS: u64 = 20u64
@@ -52,7 +52,7 @@ pub shareable extern service Stage {
         context: u64, typed: Object, plain: Object, again: bool, place: u16) -> Option<Object>
 }
 
-/// Who had the place in front, if we took it.
+/// Who had the place in front, if I took it.
 pub struct Seat { priv owner: Option<Object>, priv wish: Wish }
 
 pub fn Seat.new() -> Seat { Seat { owner: .None, wish: .None } }
@@ -93,7 +93,7 @@ fn App.take_seat(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage } fai
     assert seat.wish == Wish.None
 }
 
-/// Whether our program is the one in front, so that it gets the keys.
+/// Whether my program is the one in front, so that it gets the keys.
 fn is_in_front() -> bool needs { System, Shots, Kit, Stage } fails { Error } {
     let program = Stage.in_front(Stage.workspace(class(c"NSWorkspace")?))
     let .Some(p) = program else { return false }
@@ -101,7 +101,7 @@ fn is_in_front() -> bool needs { System, Shots, Kit, Stage } fails { Error } {
     Stage.pid(p) == System.getpid()
 }
 
-/// Asks for the palette over our window. `App.tend_palette` opens it.
+/// Asks for the palette over my window. `App.tend_palette` opens it.
 pub fn App.want_palette(a: App, mut seat: Seat) needs { System, Shots, Kit, Stage }
     fails { Error } {
     seat.wish = Wish.None
@@ -119,7 +119,7 @@ pub fn Seat.give_back(mut seat: Seat) needs { Kit, Stage } {
     seat.owner = .None
 }
 
-/// Puts a key press into our own queue, as if the user had pressed it. For `SPLAT_PRACTICE`.
+/// Puts a key press into my own queue, as if the user had pressed it. For `SPLAT_PRACTICE`.
 pub fn App.press_key(
     a: App, w: Wall, place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr,
 ) needs { Shots, Kit, Panes, Stage } fails { Error } {

@@ -75,7 +75,7 @@ pub fn freeze(fd: i32) needs { std.os.Libc } {
     let _ = std.os.Libc.fcntl(fd, ADD_SEALS, SEAL_GROW | SEAL_FUTURE_WRITE) catch { _ => 0i32 }
 }
 
-/// A file that can be read in place, without a copy of ours.
+/// A file that can be read in place, without a copy of mine.
 @derive(Copy)
 pub struct Mapping { priv address: u64, pub size: u64 }
 

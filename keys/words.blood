@@ -59,7 +59,7 @@ pub fn Words.peek(mut w: Words) -> u8 needs { std.os.FdAtSys } fails { keys.Erro
     assert w.at <= w.size
     if w.at < w.size { return w.chunk[w.at] }
     if w.total > TEXT_MAX { fail keys.Error.Broken }
-    // Another program may cut the file short, which would end us if it were mapped.
+    // Another program may cut the file short, which would end me if it were mapped.
     let size = std.os.FdAtSys.pread(
         w.file, mut w.chunk.slice_mut(0u64, CHUNK), w.total.to_i64(),
     ) catch { std.os.Errno { .. } => fail keys.Error.Broken }
@@ -157,7 +157,7 @@ pub fn hashed(name: [u8]) -> u32 {
     value
 }
 
-/// The same for a word of ours, without a copy.
+/// The same for a word of mine, without a copy.
 @overflow(wrap)
 pub fn hashed_text(name: str) -> u32 {
     assert name.len() <= WORD_MAX
@@ -216,7 +216,7 @@ pub fn Words.index(w: Words, word: str, most: u64) -> u64 fails { keys.Error } {
     value - 1u64
 }
 
-/// The symbol that the word names. `SYMBOL_NONE` if it is of no use to us.
+/// The symbol that the word names. `SYMBOL_NONE` if it is of no use to me.
 pub fn Words.symbol(w: Words) -> u32 {
     assert w.length <= WORD_MAX
     let name = w.hash()

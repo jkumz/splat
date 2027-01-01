@@ -4,7 +4,7 @@ Extends and corrects `x11-dbus.md`. Each claim is marked **[ran]** (done here on
 
 ## Decisions
 
-1. **Handover:** our own `SOCK_SEQPACKET` protocol with one descriptor (`SCM_RIGHTS`) and one reply. A spawned capture inherits one end of a socket pair. A user-started capture connects to a socket file in `XDG_RUNTIME_DIR`. Everything after that is the same code.
+1. **Handover:** my own `SOCK_SEQPACKET` protocol with one descriptor (`SCM_RIGHTS`) and one reply. A spawned capture inherits one end of a socket pair. A user-started capture connects to a socket file in `XDG_RUNTIME_DIR`. Everything after that is the same code.
 2. **Fallback:** if there is no `OWNED` reply, the capture re-executes itself as a small holder that runs the resident's own clipboard code, and exits when it loses the clipboard. Copying therefore never depends on the resident.
 3. **Storage:** an unlinked file in a disk directory, encrypted with the existing `store` pages and a fresh key per image. The key travels in the handover message.
 4. **Offer only `image/png`** plus the protocol targets. Never offer text next to an image.
@@ -64,7 +64,7 @@ Request, one packet with exactly one descriptor: magic, version, kind (PNG or te
 | Place | RAM | Notes |
 | --- | --- | --- |
 | **Disk directory** | Page cache only, reclaimable | Recommended |
-| tmpfs, memfd | Whole image, swappable, **not visible as private memory** | Would hide up to 25 MB from our own 1 MB figure |
+| tmpfs, memfd | Whole image, swappable, **not visible as private memory** | Would hide up to 25 MB from my own 1 MB figure |
 
 Measured with 24.9 MB on ext4 **[ran]**: write 7 ms, read from cache 3 ms, `fsync` 10 ms, read after dropping the cache 16 ms with a worst 64 KiB chunk of 0.3 ms. A spinning disk was not tested. Do not call `fsync`: nobody needs the file after a crash.
 
@@ -88,9 +88,9 @@ One INCR chunk is four 16 KiB pages. `openssl speed` gave about 15 GB/s here for
 ## 3. Owning the selection
 
 ### Taking it
-- Use a server timestamp from our own zero-length property append, as ICCCM asks, never `CurrentTime` **[read]**.
+- Use a server timestamp from my own zero-length property append, as ICCCM asks, never `CurrentTime` **[read]**.
 - **Use a strictly newer timestamp for every image.** CopyQ skips an update when `TIMESTAMP` and text are unchanged **[read]**; two images have the same (empty) text.
-- Refuse requests older than our ownership. Always accept time 0: xclip, Qt (sometimes), GTK 4 and Chrome send it **[ran]**.
+- Refuse requests older than my ownership. Always accept time 0: xclip, Qt (sometimes), GTK 4 and Chrome send it **[ran]**.
 
 ### Answering
 - `TARGETS`: `TARGETS`, `TIMESTAMP`, `MULTIPLE`, `SAVE_TARGETS`, `image/png`. Type `ATOM`, format 32.
@@ -102,14 +102,14 @@ One INCR chunk is four 16 KiB pages. `openssl speed` gave about 15 GB/s here for
 
 1. **Key a transfer by (window, property).** One window may run several: GTK 4 uses one window with a different property per read **[ran]**, and `MULTIPLE` does so too.
 2. **A new request on the same key replaces the old transfer.** greenclip needs this: it polls every 0.5 s and never acknowledges INCR **[read]**. Without replacement it would fill all slots.
-3. **Ignore stale deletions.** Every event carries the sequence number of our last request the server had processed. Accept a delete event only if that number is not older than our last write to that property. A planted late deletion was told apart correctly **[ran]**. This also covers Qt, which deletes the property before asking **[read]**.
-4. Add `PropertyChange` and `StructureNotify` to the mask we already have on that window. clipmenu uses the **root window** as requestor **[read]**, so replacing the mask could lose our own root events. Clear it after the window's last transfer.
+3. **Ignore stale deletions.** Every event carries the sequence number of my last request the server had processed. Accept a delete event only if that number is not older than my last write to that property. A planted late deletion was told apart correctly **[ran]**. This also covers Qt, which deletes the property before asking **[read]**.
+4. Add `PropertyChange` and `StructureNotify` to the mask I already have on that window. clipmenu uses the **root window** as requestor **[read]**, so replacing the mask could lose my own root events. Clear it after the window's last transfer.
 5. On `DestroyNotify` or `BadWindow` free the slot at once; window numbers are reused.
 6. After losing ownership, finish running transfers from the old file. Hold at most two files: current and previous. A third image drops the oldest transfers.
 7. Stalled for 10 s: free the slot, send no zero-length end. A truncated PNG must not look complete.
 8. Slots hold no data, so use 8 instead of 4 (*chosen*). CopyQ, clipman and a browser can overlap.
 
-**Rule 6 is required, not polite [ran].** The GNOME-derived manager took ownership 1 ms after our reply, with 65,536 of 24.9 MB sent. When the owner continued, xclip later read the exact PNG from the manager. When the owner dropped its transfers, `SAVE_TARGETS` never completed.
+**Rule 6 is required, not polite [ran].** The GNOME-derived manager took ownership 1 ms after my reply, with 65,536 of 24.9 MB sent. When the owner continued, xclip later read the exact PNG from the manager. When the owner dropped its transfers, `SAVE_TARGETS` never completed.
 
 ### Who asks for what
 
@@ -119,7 +119,7 @@ One INCR chunk is four 16 KiB pages. `openssl speed` gave about 15 GB/s here for
 | Qt 5.15, Qt 6 | `image/png` here; any image type | **5 s for the whole INCR transfer** | 25 MB in 0.09 s; 17 chunks at 0.4 s failed at 5.2 s **[ran, Qt 5]**; same code in Qt 6 **[read]** |
 | GTK 3 | png, then jpeg, gif, bmp | 30 s idle | 25 MB in 0.11 s; the slow case passed in 7.2 s **[ran]** |
 | GTK 4 | `image/png` here | none found | stalled transfer was still waiting after 7 s **[ran]** |
-| Chrome 159 | `image/png` | 5 s without progress; up to 60 s for the first answer if we stay owner | 25 MB pasted in 256 ms **[ran]** |
+| Chrome 159 | `image/png` | 5 s without progress; up to 60 s for the first answer if I stay owner | 25 MB pasted in 256 ms **[ran]** |
 | Chromium up to 146 at least, so older Electron | `image/png` | **1 s without progress** | **[read: tags 100, 120, 140, 142 to 146]** |
 | arboard (Rust programs) | `image/png` | 4 s for the first answer, then **10 ms between chunks** | **[read]** |
 | Firefox | `image/png`, through GTK 3 requests | GTK's | **[read]**; not run |
@@ -130,23 +130,23 @@ One INCR chunk is four 16 KiB pages. `openssl speed` gave about 15 GB/s here for
 No size limit appears in Chromium's requestor, Qt or GTK. mutter stops at 200 MB for images and 4 MB for text.
 
 Consequences:
-- Answer promptly. Encoding on demand is what makes others fail; our PNG is finished before we own the clipboard.
+- Answer promptly. Encoding on demand is what makes others fail; my PNG is finished before I own the clipboard.
 - arboard's 10 ms means one loop turn must never hold back a chunk. Serve clipboard events before tray or menu work, and do no blocking D-Bus call.
-- Chrome hides our failure: a stalled or late answer produced a normal paste event with a **0-byte PNG** after 5 s **[ran]**.
+- Chrome hides my failure: a stalled or late answer produced a normal paste event with a **0-byte PNG** after 5 s **[ran]**.
 - Chrome 159 sent about 15 `TARGETS` requests for one paste **[ran]**.
 
 ### Clipboard managers
 
-| Manager | Behaviour with a PNG | Effect on us |
+| Manager | Behaviour with a PNG | Effect on Splat |
 | --- | --- | --- |
-| mutter's built-in | Copies the one "best" type at every change; replaces the owner only when it disappears. **Text ranks above PNG** **[read]** | Offering text too would make GNOME keep only the text after we exit |
+| mutter's built-in | Copies the one "best" type at every change; replaces the owner only when it disappears. **Text ranks above PNG** **[read]** | Offering text too would make GNOME keep only the text after I exit |
 | csd-clipboard; MATE's (same GNOME origin) | Acts only on `SAVE_TARGETS`; uses `MULTIPLE` with INCR | Works **[ran: Cinnamon 6.0]** |
 | Klipper | Reads on change if there is text, URL or image. Images are saved only if enabled (default off). Refills an empty clipboard | **[read]**; not run |
-| xfce4-clipman 1.6.5 | Read our PNG once; does not take ownership | **[ran]** |
+| xfce4-clipman 1.6.5 | Read my PNG once; does not take ownership | **[ran]** |
 | CopyQ 7.1 | Read the full 25 MB **five times** in 1.1 s | Works **[ran]**; keep it cheap |
-| parcellite 1.2.1 | Asks `TARGETS` every 0.5 s for ever; never takes the PNG | **[ran]** Our idle CPU cannot be zero beside it |
-| parcellite, clipit | If `TARGETS` gets no answer, they put their last text back over us **[read]** | Never leave `TARGETS` unanswered |
-| clipit with "synchronize" | Overwrites the clipboard when the mouse selection changes **[read]** | Not ours to fix |
+| parcellite 1.2.1 | Asks `TARGETS` every 0.5 s for ever; never takes the PNG | **[ran]** My idle CPU cannot be zero beside it |
+| parcellite, clipit | If `TARGETS` gets no answer, they put their last text back over Splat's picture **[read]** | Never leave `TARGETS` unanswered |
+| clipit with "synchronize" | Overwrites the clipboard when the mouse selection changes **[read]** | Not mine to fix |
 | clipmenu | Text only; by default takes no ownership **[read]** | None |
 | greenclip | Discards INCR entirely ("use too much CPU") **[read]** | Only images up to 64 KiB reach its history. Accept |
 
@@ -172,7 +172,7 @@ None needs `text/uri-list` for images.
 
 **Pasting in.** The text tool runs in the capture process, so its own X11 connection asks:
 
-1. Create one hidden window at start, listening for property changes. Send `ConvertSelection` with the key event's time and a property of ours.
+1. Create one hidden window at start, listening for property changes. Send `ConvertSelection` with the key event's time and a property of mine.
 2. Ask `UTF8_STRING`; if refused, `text/plain;charset=utf-8`, then `STRING` converted from Latin-1. No `TARGETS` round trip is needed.
 3. Read type and size first (`GetProperty`, length 0), then in 4 KiB slices. **A single property can be huge:** Qt sent 16,777,184 bytes in one, xclip 1,048,575 **[ran]**.
 4. Support INCR for short text as well: xsel used it at 60,000 bytes, in 4,000-byte chunks **[ran]**.
@@ -183,7 +183,7 @@ None needs `text/uri-list` for images.
 9. Never block. Typing, Escape and repaint continue while waiting; Escape cancels the paste.
 10. Check UTF-8 across chunk borders, turn CRLF into LF, drop NUL and other control characters except tab and newline.
 
-**Pasting our own data.** The capture and the resident use different connections, so the normal path works. If one process is both owner and reader, answer from memory after comparing `GetSelectionOwner` with our window. Waiting for ourselves in a blocking loop would hang.
+**Pasting my own data.** The capture and the resident use different connections, so the normal path works. If one process is both owner and reader, answer from memory after comparing `GetSelectionOwner` with my window. Waiting for myself in a blocking loop would hang.
 
 ## 5. Test plan
 

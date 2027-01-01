@@ -9,7 +9,7 @@ namespace mac
 const SOUND_SYSTEM: u32 = 1u32
 const DEFAULT_OUTPUT: u32 = 0x644F_7574u32
 const ANY_SCOPE: u32 = 0x676C_6F62u32
-/// Whole paths, because nothing is allocated on a thread that is not ours.
+/// Whole paths, because nothing is allocated on a thread that is not mine.
 const RECORDING: str = "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit"
 const SOUND: str = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
 /// The user waits for this work.

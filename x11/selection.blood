@@ -29,7 +29,7 @@ pub const ATOM_CLASS: u32 = 67u32
 /// The most one property change here may carry.
 pub const PROPERTY_SIZE_MAX: u64 = 65_536u64
 
-/// Makes the hidden window that owns our selections.
+/// Makes the hidden window that owns my selections.
 pub fn Connection.make_own(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
     assert c.own == 0u32
     assert c.resource != 0u32
@@ -164,7 +164,7 @@ pub fn Connection.lock_selection(mut c: Connection, selection: u32) -> bool
     ours
 }
 
-/// Asks the owner of a selection to put its contents, as `target`, into a property of ours.
+/// Asks the owner of a selection to put its contents, as `target`, into a property of mine.
 pub fn Connection.convert(
     mut c: Connection, selection: u32, target: u32, property: u32, time: u32,
 ) needs { x11.Wire } fails { x11.Error } {
@@ -224,7 +224,7 @@ pub enum Change {
     Asked(Request)
     /// Another program owns the selection now.
     Lost { selection: u32, time: u32 }
-    /// A property was deleted, after the server had handled our request number `sequence`.
+    /// A property was deleted, after the server had handled my request number `sequence`.
     Deleted { window: u32, name: u32, sequence: u32 }
     /// A property has new contents.
     Written { window: u32, name: u32 }

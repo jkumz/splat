@@ -29,7 +29,7 @@ struct Visit { guest: i32, note: clip.Note, file: i32 }
 
 struct Keeper {
     mail: host.Mail
-    /// Ourselves. Each start gives it the words for its `Job`.
+    /// Myself. Each start gives it the words for its `Job`.
     program: host.Program
     desk: Desk
     life: Life
@@ -42,7 +42,7 @@ struct Keeper {
     child_since: u64
     /// The settings window, which captures do not wait for.
     window: i32
-    /// The settings have changed, so that we have to start again.
+    /// The settings have changed, so that I have to start again.
     renew: bool
     /// When a capture that does not end is killed.
     child_deadline: u64
@@ -187,8 +187,8 @@ fn Keeper.leave(mut k: Keeper) needs { host.Sys, host.Spawn, std.os.Libc } {
         host.signal(k.child, host.TERMINATE)
         k.child_deadline = now_ms() + PATIENCE_MS
     }
-    // A capture that comes now must find nobody and start a holder itself. If we took its
-    // picture, that would end with us.
+    // A capture that comes now must find nobody and start a holder itself. If I took its
+    // picture, that would end with me.
     host.close(k.door)
     k.door = NO_ONE
     if k.guest >= 0i32 { host.close(k.guest) }
@@ -198,7 +198,7 @@ fn Keeper.leave(mut k: Keeper) needs { host.Sys, host.Spawn, std.os.Libc } {
 
 fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
 
-/// A name nobody can guess, so nobody can take it before us.
+/// A name nobody can guess, so nobody can take it before me.
 fn new_name() -> str needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
     let random = std.sys.Random.bytes(16u64)?
     let name = "@shot-"
@@ -279,7 +279,7 @@ fn Keeper.start(mut k: Keeper, job: Job, now: u64)
     assert k.child > 1i32
 }
 
-/// Starts ourselves for a job. Gives the number of the process, or a negative one.
+/// Starts myself for a job. Gives the number of the process, or a negative one.
 priv fn Keeper.start_job(mut k: Keeper, job: Job) -> i32 needs { host.Sys, host.Spawn } {
     assert k.life == Life.Working
     match job {
@@ -301,7 +301,7 @@ priv fn Keeper.open_settings(mut k: Keeper) needs { host.Sys, host.Spawn, std.sy
     assert k.window != 0i32
 }
 
-/// Finds out if the settings window has closed, and whether we have to start again for it.
+/// Finds out if the settings window has closed, and whether I have to start again for it.
 priv fn Keeper.look_after_window(mut k: Keeper) needs { host.Spawn, std.sys.Stdio } {
     if k.window < 0i32 { return }
     for _ in 0u64..16u64 {

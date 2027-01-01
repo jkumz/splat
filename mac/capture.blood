@@ -99,7 +99,7 @@ pub fn main_display() -> u32 needs { System, Shots } fails { Error } {
     number
 }
 
-/// The displays that can be captured. The system's list is ours until `Displays.drop`.
+/// The displays that can be captured. The system's list is mine until `Displays.drop`.
 pub struct Displays { priv content: Object, pub count: u64 }
 
 pub fn displays() -> Displays needs { System, Shots, Blocks } fails { Error } {

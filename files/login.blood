@@ -1,5 +1,5 @@
 /// The file that makes macOS start a program when the user logs in. Its system reads one small
-/// property list for each such program, so nothing of ours has to run for it.
+/// property list for each such program, so nothing of mine has to run for it.
 namespace files
 
 /// The name that macOS shows and that the file has.

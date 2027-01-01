@@ -1,4 +1,4 @@
-/// A small window of ours that no window manager touches, and that gets all input while it is
+/// A small window of mine that no window manager touches, and that gets all input while it is
 /// open: a menu.
 namespace x11
 
@@ -34,7 +34,7 @@ pub fn Connection.make_popup(mut c: Connection, area: raster.Rect)
 /// Sends the pointer and the keyboard to the popup, which must be on the screen already. Says
 /// for each if that worked. `time` is that of the click that opens it.
 ///
-/// Neither leaves anything to our other windows, or keys would go to the one with the focus.
+/// Neither leaves anything to my other windows, or keys would go to the one with the focus.
 pub fn Connection.hold_input(mut c: Connection, time: u32) -> (bool, bool)
     needs { x11.Wire } fails { x11.Error } {
     let window = c.popup_name()

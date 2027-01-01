@@ -8,7 +8,7 @@ const NO_LOCK: u64 = 2u64
 /// `O_NOFOLLOW | O_LARGEFILE`. x86 and ARM have the two bits the other way round, so both together
 /// mean the same on either.
 const NOT_LINKS: i32 = 0x2_8000i32
-/// Times that a file may be removed while we take a lock in it.
+/// Times that a file may be removed while I take a lock in it.
 const REMOVALS_MAX: u64 = 3u64
 
 /// 64-bit Linux `struct flock`: type and origin, start, size, process.
@@ -29,10 +29,10 @@ pub fn is_locked(fd: i32, byte: u64) -> bool needs { host.Sys } {
 
 @derive(Copy, Eq)
 pub enum Claim {
-    /// Ours until this file is closed.
+    /// Mine until this file is closed.
     Ours(i32)
     Taken
-    /// The file system does not let us.
+    /// The file system does not let me.
     Nowhere
 }
 
@@ -51,14 +51,14 @@ pub fn claim_byte(path: str, byte: u64) -> Claim
                 return if taken { Claim.Taken } else { Claim.Nowhere }
             }
         }
-        // Who comes next must find our lock, so the path must still lead to this file.
+        // Who comes next must find my lock, so the path must still lead to this file.
         if leads_to(path, fd) { return Claim.Ours(fd) }
         close(fd)
     }
     Claim.Nowhere
 }
 
-/// The file is never removed by us: that would let two programs lock two files. The sticky bit
+/// The file is never removed by me: that would let two programs lock two files. The sticky bit
 /// keeps those away that clean up old files.
 pub fn open_locks(path: str, make: bool) -> Option<i32> needs { std.os.Libc } {
     let kind = std.os.O_RDWR | std.os.O_CLOEXEC | NOT_LINKS | std.os.O_NONBLOCK

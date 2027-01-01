@@ -4,8 +4,8 @@
 
 ## Decision
 - **Shapes:** one exact-area rasteriser writes into one fixed 512 x 512 accumulation buffer. Every tool becomes polygon edges, streamed straight in. With no edge list, memory does not grow with stroke length.
-- **Text:** a small addition to `pkg/ui`'s C text file returns shaped, positioned glyph *outlines*. We store them with the annotation and fill them with the same rasteriser. Drawing and export then need no font library.
-- **Preview:** the window shows our CPU tiles as images. `pkg/ui` must not draw annotations itself: it blends in linear light and stock does not. A half-covered black edge on white is 128 in stock and about 188 in `pkg/ui` [A].
+- **Text:** a small addition to `pkg/ui`'s C text file returns shaped, positioned glyph *outlines*. I store them with the annotation and fill them with the same rasteriser. Drawing and export then need no font library.
+- **Preview:** the window shows my CPU tiles as images. `pkg/ui` must not draw annotations itself: it blends in linear light and stock does not. A half-covered black edge on white is 128 in stock and about 188 in `pkg/ui` [A].
 
 **What does not fit:** HarfBuzz, FreeType and Fontconfig allocate during text editing. So this breaks a strict "no allocation after start" during a text edit only. Drawing, undo and export stay allocation-free.
 
@@ -68,7 +68,7 @@
 |Counter|Disc of radius `t+15`; optional disc 2 px larger beneath, with a 1 px contrast ring. If dragged outside, a four-point pointer. Bold digits at `t+15` px, shrunk until they fit|
 |Text|Point size `t+8`. Split at newlines only. Align each line in the widest line's box, with stock's 5 px offset. Underline and strikeout are rectangles from font metrics|
 
-**Text addition.** Input: UTF-8, family, size, weight, italic, scale. Output: glyph points, line metrics, or "too long". `pkg/ui` cannot request italic today. Ask Fontconfig for slant, then slant or embolden when no real face exists, as Qt does. The live text box must draw our tile too, with only the caret from `pkg/ui`, or text shifts on commit.
+**Text addition.** Input: UTF-8, family, size, weight, italic, scale. Output: glyph points, line metrics, or "too long". `pkg/ui` cannot request italic today. Ask Fontconfig for slant, then slant or embolden when no real face exists, as Qt does. The live text box must draw my tile too, with only the caret from `pkg/ui`, or text shifts on commit.
 
 ## Fixed buffers
 |Buffer|Bytes|
@@ -111,16 +111,16 @@ Against Qt 6.4.2, out of 255 [M]:
 |Large ellipse outline|45|1.3 to 6.7|
 |Pencil, 1 px|158|14|
 
-Qt is less accurate on curves. Against 16 x 16 sampling, a disc was off by 7 for us and 35 for Qt. Our four-cubic ring was off by 25; eight cubics should fix most of it, untested. Qt draws 1 px pens by a separate path; accept that difference.
+Qt is less accurate on curves. Against 16 x 16 sampling, a disc was off by 7 for Splat and 35 for Qt. My four-cubic ring was off by 25; eight cubics should fix most of it, untested. Qt draws 1 px pens by a separate path; accept that difference.
 
 ## Tests with independent oracles
 1. **Truth:** 16 x 16 point sampling with inside tests that share no rasteriser code. Limit: 8 levels.
 2. **Stock:** recorded Qt images. Limit: largest 48; mean 2, or 8 for ellipse outlines. Exceptions: 1 px strokes, small thick ellipses.
-3. **Glyphs:** the same outline enlarged 16 times by FreeType and averaged. Ours was within 16 levels, FreeType's own bitmap within 50 [M].
+3. **Glyphs:** the same outline enlarged 16 times by FreeType and averaged. Mine was within 16 levels, FreeType's own bitmap within 50 [M].
 4. **Tiles:** random scenes, offsets and tile order, byte-equal.
 5. **Pixelate secrecy:** change interior pixels; output must not change.
 6. **Limits:** point caps, off-screen shapes, zero length, reversed boxes. The buffer is all zero after each resolve.
-7. **Preview equals export:** headless readback of our tiles against the exported file.
+7. **Preview equals export:** headless readback of my tiles against the exported file.
 8. **Allocation:** `@budget(max_heap_allocs: 0)` on tile drawing.
 
 ## Uncertain

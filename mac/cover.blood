@@ -231,7 +231,7 @@ pub fn Cover.end(c: Cover) needs { Layers } {
     assert c.transaction.raw != 0u64
     assert c.cells.len() == c.shown.len()
     Layers.commit(c.transaction)
-    // AppKit may have opened one around ours, which would hold everything back until it is idle.
+    // AppKit may have opened one around mine, which would hold everything back until it is idle.
     Layers.flush(c.transaction)
 }
 

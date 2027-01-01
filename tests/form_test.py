@@ -50,7 +50,7 @@ def ours():
     raise AssertionError("no window of ours")
 
 def focus():
-    """No window manager gives us the keyboard, so the test does."""
+    """No window manager gives me the keyboard, so the test does."""
     x.send(42, 1, ours() + bytes(4))
     x.sync()
 

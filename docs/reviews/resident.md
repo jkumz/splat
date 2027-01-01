@@ -5,8 +5,8 @@ Marks: **[R]** I ran it here (Xvfb, glibc 2.39, kernel 6.18, Blood 0.0.26). **[S
 ## Decisions
 1. **Hotkey:** core `GrabKey` on the root, owner events 0, both modes asynchronous. On **every** `KeyPress`: `UngrabKeyboard`, wait for a reply, then act.
 2. **Repeats** need no timer and no release event: a repeat arrives as `KeyRelease` + `KeyPress` with the same key and time. A fresh press has no such release before it.
-3. **`BadAccess` is not enough to find another owner.** GNOME's grabs are of another type and never collide with ours. Ask with an XInput2 grab as well.
-4. **Start:** `posix_spawn` declared by us with raw pointers, on `/proc/self/exe`, arguments laid out once at start, signal mask emptied, all signals set to default, new session.
+3. **`BadAccess` is not enough to find another owner.** GNOME's grabs are of another type and never collide with mine. Ask with an XInput2 grab as well.
+4. **Start:** `posix_spawn` declared by me with raw pointers, on `/proc/self/exe`, arguments laid out once at start, signal mask emptied, all signals set to default, new session.
 5. **Supervise:** one `signalfd` for `SIGCHLD`, `SIGTERM`, `SIGINT`, `SIGHUP`. No pidfd. The same signal reports a *stopped* child, which the child's own alarm cannot handle.
 6. **One capture at a time:** an X selection as the lock, taken by the capture itself under a short `GrabServer`.
 7. **One binary.** The large one costs 4 kB more private dirty memory than a tiny one when idle.
@@ -17,7 +17,7 @@ Marks: **[R]** I ran it here (Xvfb, glibc 2.39, kernel 6.18, Blood 0.0.26). **[S
 | x11-dbus: grab with every combination of Caps, Num and Scroll Lock, 16 grabs | Take the lock bits from `GetModifierMapping`. Here Scroll Lock has **no** modifier, so 4 combinations x 2 key codes = 8 grabs [R]. Do not assume `Mod5` for it: that is AltGr, so AltGr+Print would fire as well |
 | x11-dbus: hotkey taken gives `BadAccess` | True for KDE, XFCE, Openbox. **False for GNOME** [R with Mutter's keys] |
 | x11-dbus: does `spawn_attrs` copy `Vec<str>`? | Yes: two `malloc`s and two `free`s per start [R, S] |
-| critique 20: starting may allocate | 0 `malloc` calls with our own declaration [R]. glibc still maps and unmaps a 36 KiB stack each time [R] |
+| critique 20: starting may allocate | 0 `malloc` calls with my own declaration [R]. glibc still maps and unmaps a 36 KiB stack each time [R] |
 | selector-window: "the resident must kill" a stopped child | It learns of it through `SIGCHLD` within 0.1 ms [R] |
 
 ## 1. Hotkey
@@ -47,11 +47,11 @@ A passive grab turns into an active keyboard grab at the press and lasts until t
 **Order:** `KeyPress`, `UngrabKeyboard` (time 0), any request with a reply, then start the child. KDE does the same and explains that flushing alone is not enough [S: `x11KeyPress`]. The reply matters because the child uses another connection.
 
 **The picture and open menus.** Two cases:
-- Menus that grab the keyboard (GTK, Qt, most others): the hotkey does not arrive at all. Nothing we do in order helps.
-- Popups that close on focus loss (completion lists, some browser popups): the server sends `FocusOut` at the press itself, before we run. A program that ignores the "Grab" mode may close its popup [G]. We cannot prevent it; taking the picture early is the only help, and the child already takes it before grabbing.
+- Menus that grab the keyboard (GTK, Qt, most others): the hotkey does not arrive at all. Nothing I do in order helps.
+- Popups that close on focus loss (completion lists, some browser popups): the server sends `FocusOut` at the press itself, before I run. A program that ignores the "Grab" mode may close its popup [G]. I cannot prevent it; taking the picture early is the only help, and the child already takes it before grabbing.
 
 ### Repeats
-The server writes a false `KeyRelease` before each repeated `KeyPress` for clients that did not ask for "detectable" repeat [S: events.c `TryClientEvents`]. Seen here even after we had let go of the grab: `Press` at 0.2 ms, then `Release`+`Press` pairs at 700.7, 740.8 ms ... [R]. So:
+The server writes a false `KeyRelease` before each repeated `KeyPress` for clients that did not ask for "detectable" repeat [S: events.c `TryClientEvents`]. Seen here even after I had let go of the grab: `Press` at 0.2 ms, then `Release`+`Press` pairs at 700.7, 740.8 ms ... [R]. So:
 - keep the last `KeyRelease` (key, time). A `KeyPress` with both equal is a repeat: ungrab, and do nothing else;
 - never switch on detectable auto-repeat. sxhkd does [S], and then needs another way;
 - without this rule, a child that fails at once while the key is held would be restarted about 25 times a second.
@@ -64,26 +64,26 @@ QHotkey uses a 50 ms timer for this, KDE uses XRecord [S]. Neither is needed.
 - A second to fourth layout changes nothing: the grab matched in all groups [R]. The server compares `grab_mods`, which has no group bits [S: xkbUtils.c].
 - For letters, choose key codes from the first layout that has the symbol at level 0. XFCE follows the active layout instead and regrabs on change [S]; i3 only for bindings that ask for it. Fixed codes are simpler and do not change under the user.
 - A symbol found only on the Shift level (such as `percent`): add Shift, as KDE does [S].
-- `MappingNotify` arrives on `xmodmap` (3 events for 3 changes) and `setxkbmap` (2) [R]. The old key keeps firing and the new one is dead until we grab again [R].
+- `MappingNotify` arrives on `xmodmap` (3 events for 3 changes) and `setxkbmap` (2) [R]. The old key keeps firing and the new one is dead until I grab again [R].
 - **It also arrives when the user merely switches between two keyboards**: twice, at the first key from another device [R]. So read the map, compute the wanted grabs, and touch the server only if they differ. XFCE does this [S]; i3 regrabs always.
 - Do not send `XkbUseExtension` in the resident: `MappingNotify` then stops [R]. The child may.
 - After `MappingNotify` wait 100 ms (chosen) for more, then read once: the key map reply is 7 kB.
 
 ### Who owns the key already
-| Desktop | Grab type | Our core grab | XI2 probe | Default keys |
+| Desktop | Grab type | My core grab | XI2 probe | Default keys |
 |---|---|---|---|---|
 | GNOME | XI2 [S] | **Succeeds, and takes the key away** [R, Mutter's Alt+Tab and Alt+F2] | Refused, 4 combinations [R] | Print, Alt+Print, Shift+Print [S] |
 | KDE | Core, synchronous [S] | `BadAccess` [R] | No refusal | Print, Meta+Shift+S, Shift+Print, Meta+Print, Meta+Shift+Print, Meta+Ctrl+Print [S] |
 | XFCE | Core [S] | `BadAccess` [R, xfwm4's keys] | No refusal | Print, Alt+Print, Shift+Print [S] |
 | Openbox (this machine's setup) | Core | `BadAccess` on Print [R] | No refusal | |
 
-Why: the server only compares grabs of the same type [S: grabs.c `GrabMatchesSecond`] and puts a new grab at the front of the list, so **the last one to grab wins** [S, R]. On GNOME we would take Print silently, and lose it silently whenever GNOME grabs again.
+Why: the server only compares grabs of the same type [S: grabs.c `GrabMatchesSecond`] and puts a new grab at the front of the list, so **the last one to grab wins** [S, R]. On GNOME I would take Print silently, and lose it silently whenever GNOME grabs again.
 
 **Procedure at start and after each real key map change**
 1. Send `XIPassiveGrabDevice` for the wanted combinations on device 3 (the main keyboard), read the refused ones, send `XIPassiveUngrabDevice`. No XInput: skip.
 2. Any refusal: treat as taken. Do not grab.
 3. Otherwise send the core grabs, then a request with a reply. Any `BadAccess`: ungrab **all** combinations. Refusals are usually partial: 4 of 8 when the other program ignores Scroll Lock [R].
-4. Taken: stay resident without a hotkey, say so once, try again only on a config change or restart. Do not switch to another key by ourselves.
+4. Taken: stay resident without a hotkey, say so once, try again only on a config change or restart. Do not switch to another key by myself.
 
 **Message** (one notification and one line on standard error): "Print is already used by the desktop. Free it there, or set another key: `hotkey = Ctrl+Print`." Add the place to free it, chosen from `XDG_CURRENT_DESKTOP`:
 - GNOME: Settings, Keyboard, View and Customise Shortcuts, Screenshots.
@@ -127,7 +127,7 @@ Package: `ffi: Ffi { symbols: ["posix_spawn", "posix_spawnattr_*", "memcpy"] }`.
 | Signal handling | `SETSIGDEF` for all but 32 and 33. An ignored signal stays ignored through `exec` otherwise |
 | Session | `SETSID` (0x80), as sxhkd, i3 and xbindkeys do. All flags together: 0x8C |
 | Descriptors | Everything close-on-exec: X, bus, `signalfd`, clipboard files. The incoming file is placed by one `adddup2` action. Build that action once: open each new file, then `dup3` it to one reserved number |
-| Standard streams | 0 from `/dev/null`; 1 and 2 as we got them |
+| Standard streams | 0 from `/dev/null`; 1 and 2 as I got them |
 | Environment | The resident's `envp`, unchanged |
 | Folder | `chdir` to HOME once at start; `posix_spawn` needs no action for it |
 | Memory-killer score | Leave alone [G]: raising it for the child would lose drawings |
@@ -143,11 +143,11 @@ Package: `ffi: Ffi { symbols: ["posix_spawn", "posix_spawnattr_*", "memcpy"] }`.
 ### Noticing the end
 | | `signalfd` + `waitpid(WNOHANG)` | pidfd |
 |---|---|---|
-| In Blood | `signalfd` std/os/poll.blood:455, read :456; mask std/sys/process.blood:325; `waitpid` :261 | `pidfd_open` by raw `syscall`, private in std/sys/process/capture/exit_wait.blood:26; declare our own |
+| In Blood | `signalfd` std/os/poll.blood:455, read :456; mask std/sys/process.blood:325; `waitpid` :261 | `pidfd_open` by raw `syscall`, private in std/sys/process/capture/exit_wait.blood:26; declare my own |
 | Descriptors | One for ever, needed for `SIGTERM` anyway | One per start, which can fail **after** the child runs |
 | Tells of a stopped child | **Yes** | No [R] |
 
-Take `signalfd`. Signals merge, so on each wake call `waitpid(pid, WNOHANG | WUNTRACED)` until it gives 0. Killing by number is safe: a number is not reused before *we* reap it. Clear the pid in the same step that reaps. `std.os.poll_batch` (std/os.blood:247) returns a value of fixed size, no allocation. `std.sys.Signals` adds counts and thread tracking that one thread does not need.
+Take `signalfd`. Signals merge, so on each wake call `waitpid(pid, WNOHANG | WUNTRACED)` until it gives 0. Killing by number is safe: a number is not reused before *I* reap it. Clear the pid in the same step that reaps. `std.os.poll_batch` (std/os.blood:247) returns a value of fixed size, no allocation. `std.sys.Signals` adds counts and thread tracking that one thread does not need.
 
 ### A child that hangs
 | Hang | Ended by |
@@ -173,7 +173,7 @@ Today a second `shot gui` waits 10.1 s and then fails with "another program hold
 | D-Bus name | Yes | Bus may be absent | Session. The capture has no D-Bus code | No |
 | POSIX or Qt shared memory (stock) | **No** by itself; stock attaches and detaches first to clean up [S: main.cpp:96] | Yes | User | No |
 
-What we protect is the display's input, so the display should hold the lock. Steps, in the capture, before the picture: `CreateWindow`; `GrabServer`; `GetSelectionOwner(_SHOT_CAPTURE)`; if none, `SetSelectionOwner`; `UngrabServer`; `GetSelectionOwner` to confirm. The grab is needed, because setting an owner always succeeds: six clients at once gave a wrong number of winners in 10 of 12 rounds without it, 0 of 12 with it [R]. The server stands still for about 36 us [R].
+What I protect is the display's input, so the display should hold the lock. Steps, in the capture, before the picture: `CreateWindow`; `GrabServer`; `GetSelectionOwner(_SHOT_CAPTURE)`; if none, `SetSelectionOwner`; `UngrabServer`; `GetSelectionOwner` to confirm. The grab is needed, because setting an owner always succeeds: six clients at once gave a wrong number of winners in 10 of 12 rounds without it, 0 of 12 with it [R]. The server stands still for about 36 us [R].
 - Taken: exit code 3, no message box. The resident goes back to ready; the command line says "a capture is already open".
 - Only `gui` takes it. `full` and `screen` have no window and need no lock.
 - Release by closing the connection, which already happens before the PNG is made. A command-line capture may then overlap with the encoding.
@@ -195,7 +195,7 @@ All have 1 thread. Plus 36 to 48 kB of page tables, which `smaps` does not show.
 
 - **Where the 112 kB are** [R]: libc's own data 24, loader 16, unnamed memory 32, stack 32, program 8. Relocations are 4 kB, so PIE costs nothing.
 - **Not a problem:** the runtime's 202 KiB of free lists is not touched, and there are no worker threads, so no 16 MiB stacks or extra `malloc` arenas.
-- **Private clean is not our memory.** It is file pages that only this process maps now; the kernel drops them when it needs room, and they turn into shared as soon as a second copy runs. Set the 1 MB target on **private dirty**.
+- **Private clean is not my memory.** It is file pages that only this process maps now; the kernel drops them when it needs room, and they turn into shared as soon as a second copy runs. Set the 1 MB target on **private dirty**.
 - **Measuring trap:** a freshly built file is itself dirty in the page cache. The same program then showed 208 kB "private dirty" instead of 112 [R]. Always `sync` first.
 
 **Recommend one dynamic PIE binary.** Two binaries save 4 kB and bring version mismatch, a search path and two packages. Static saves 40 kB but breaks `dlopen` for HarfBuzz (the linker warns [R]).
@@ -209,14 +209,14 @@ I wrote and ran a small version: `/tmp/p4/keys/t/model.py`, 167 states, 477 step
 |---|---|
 | Resident | ready, running |
 | Child | none, starting, selecting, encoding, stopped, ended well, ended badly |
-| Lock | free, our child, command line |
+| Lock | free, my child, command line |
 | Command-line capture | none, starting, selecting |
 | Clipboard | serving old, serving new; incoming file open or not; file complete or not |
 | Pending press | yes, no |
 
 **Steps:** press; start fails; child takes or misses the lock; cancel; accept; write part; write all; exit; reap; command line starts, locks, ends. **After every step:** child killed, child stopped. Add in the full version: resident told to quit, resident killed, `SelectionClear` from another program, a paste in progress while the new picture arrives, disk full, two exits merged into one signal.
 
-**Presses while a child runs** (rule, chosen): a repeat is dropped. A fresh press in the first second is a double tap: dropped. A later one can only reach us when the selector has already let go, so the user wants another picture: set `pending`, and start when the child is reaped.
+**Presses while a child runs** (rule, chosen): a repeat is dropped. A fresh press in the first second is a double tap: dropped. A later one can only reach me when the selector has already let go, so the user wants another picture: set `pending`, and start when the child is reaped.
 
 | ID | Always true | Planted bug that breaks it [R] |
 |---|---|---|
@@ -229,19 +229,19 @@ I wrote and ran a small version: `/tmp/p4/keys/t/model.py`, 167 states, 477 step
 | CLIP-2 | Only a complete picture is accepted | child exits 0 too early; exit code ignored |
 | CLIP-3 | The old file closes only after its last running paste | (not in the small model) |
 
-**Accepting** = the child ended with exit code 0 **and** the file ends in a complete PNG `IEND` chunk **and** we became selection owner. Until then the old file stays. Exit codes: 0 done, 1 error, 2 cancelled, 3 already open.
+**Accepting** = the child ended with exit code 0 **and** the file ends in a complete PNG `IEND` chunk **and** I became selection owner. Until then the old file stays. Exit codes: 0 done, 1 error, 2 cancelled, 3 already open.
 
 RES-4 assumes that a person ends an open selector, or its idle limit does.
 
 ## 5. Tests
-| Test | Oracle, independent of our code |
+| Test | Oracle, independent of my code |
 |---|---|
 | Print on both key codes, with each lock combination, in each of 4 layouts | Second X client sends through XTEST; count of started children read from `/proc` |
 | `Ctrl+Shift+S`, `Alt+Print` | `xdotool key` |
 | Key held 0.05 s and 3 s, child replaced by one that fails at once | Exactly 1 start |
 | Selector owns the input within 100 ms while the key is still down | Second client's `GrabKeyboard` answers "already grabbed" |
 | `xmodmap` moves Print, twice; `setxkbmap de`; keys from a second device | New key works, old one reaches a focused test window; `xtrace` or a fake server counts grabs: 0 when nothing changed |
-| Taken by core grab (all, and only one combination), by Openbox, by an XI2 grab, by Mutter's Alt+Tab | Other owner still gets its key; no grab of ours is left; message appears once |
+| Taken by core grab (all, and only one combination), by Openbox, by an XI2 grab, by Mutter's Alt+Tab | Other owner still gets its key; no grab of mine is left; message appears once |
 | Menu-like client holding both devices | No start, no crash, next press works |
 | Child exits 0, 1, 2, 3; `SIGKILL`; `SIGSTOP`; endless loop; before, during and after the grab | Resident starts the next capture; no zombie in `/proc`; a third client can grab |
 | Child writes half a PNG and exits 0; writes all and exits 1 | `xclip -o` still gives the old picture, byte for byte |

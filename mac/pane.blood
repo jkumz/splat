@@ -8,7 +8,7 @@ const FLOATING: i64 = 3i64
 /// The line around the picture, in points.
 pub const LINE: f64 = 1.0
 const QUARTER: f64 = 1.570_796_326_794_896_6
-/// Our own event, which only wakes the loop.
+/// My own event, which only wakes the loop.
 const OWN_EVENT: u64 = 15u64
 const READABLE: u64 = 1u64
 /// The surface's colours are those of the display that it came from.
@@ -53,7 +53,7 @@ pub fn on_ready(_watched: u64, _what: u64, _user: u64) {
     provide { std.Unsafe } { provide { Shots, Kit, Panes } { post_own(0i64) } }
 }
 
-/// Puts an event of our own at the front. 0 only wakes the loop.
+/// Puts an event of my own at the front. 0 only wakes the loop.
 pub fn post_own(tag: i64) needs { Shots, Kit, Panes } {
     let .Some(app) = Shots.class(c"NSApplication") else { return }
     assert app.raw != 0u64
@@ -378,7 +378,7 @@ pub enum Touch {
     None
 }
 
-/// The next event with the pane that it belongs to, if it is one of ours.
+/// The next event with the pane that it belongs to, if it is one of mine.
 pub fn App.next_touch(a: App, mut i: Input, wait_ms: u64) -> Option<(Option<Object>, Touch)>
     needs { Shots, Kit, Hands, Panes } fails { Error } {
     assert wait_ms <= 86_400_000u64

@@ -16,7 +16,7 @@ const RESPONSE_STOP: i64 = -1_000i64
 const RESPONSE_CANCEL: i64 = 0i64
 const SHIFT_KEY: u64 = 0x2_0000u64
 const OWN_EVENTS: u64 = 1u64 << 15u64
-/// How often to look whether we are in front, and how many times.
+/// How often to look whether I am in front, and how many times.
 const LOOK_SECONDS: f64 = 0.02
 const LOOKS_MAX: u64 = 50u64
 /// Before a panel answers itself, for `SPLAT_PRACTICE`.
@@ -61,7 +61,7 @@ pub struct FileType { pub name: std.ffi.CStr }
 /// `Broken` means that macOS could not show the panel. That is not the user's answer.
 pub enum Answer { Chosen { path: str }, Cancelled, Broken }
 
-/// A text of ours for the system. Gives none for one that is too long or not UTF-8.
+/// A text of mine for the system. Gives none for one that is too long or not UTF-8.
 fn text_of(words: str) -> Option<Object> needs { Shots, Panels } fails { Error } {
     if words.len() >= FULL_PATH_MAX { return .None }
     let bytes: [u8; 1024] = [0u8; 1024]
@@ -70,7 +70,7 @@ fn text_of(words: str) -> Option<Object> needs { Shots, Panels } fails { Error }
     Panels.text(class(c"NSString")?, bytes)
 }
 
-/// A text of the system's for us, from where it lies.
+/// A text of the system's for me, from where it lies.
 fn words_at(at: u64) -> Option<str> needs { System, Panels } {
     if at == 0u64 { return .None }
     let most = std.ffi.CSize.from_u64(FULL_PATH_MAX)
@@ -83,7 +83,7 @@ fn words_at(at: u64) -> Option<str> needs { System, Panels } {
     .Some(words)
 }
 
-/// Asks for the place in front, so that the panel gets the keys. Waits until we have it, but not
+/// Asks for the place in front, so that the panel gets the keys. Waits until I have it, but not
 /// for long: a panel without the keys still works with the mouse.
 fn App.come_forward(a: App, mut seat: Seat)
     needs { System, Shots, Kit, Stage, std.sys.Clock } fails { Error } {
@@ -262,7 +262,7 @@ priv fn Menu.entry(m: Menu, items: Object, title: Object, key: Object, tag: u64)
 priv fn App.choice(a: App) -> Option<u64> needs { Shots, Kit, Panes } fails { Error } {
     assert a.app.raw != 0u64
     let now = Kit.date_in(class(c"NSDate")?, 0.0)
-    // Others of our own events only wake the loop.
+    // Others of my own events only wake the loop.
     for _ in 0u64..EVENTS_MAX {
         let .Some(e) = Kit.next_event(a.app, OWN_EVENTS, now, a.mode, true) else { return .None }
         let tag = Panes.first_number(e)

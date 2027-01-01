@@ -108,7 +108,7 @@ with sway([one]):
 print("ok wheel and touch pad")
 
 def drawn_kib(p):
-    """The memory of the file with our squares."""
+    """The memory of the file with my squares."""
     folder = f"/proc/{p.pid}/fd"
     size, = [os.stat(f"{folder}/{n}").st_blocks // 2 for n in os.listdir(folder)
              if "memfd:drawing" in os.readlink(f"{folder}/{n}")]
@@ -183,7 +183,7 @@ with sway([one]):
     end(p, 0)
 print("ok long use")
 
-# More than 2,048 squares of 64 pixels, so they must be larger, and borders long enough to fill what we
+# More than 2,048 squares of 64 pixels, so they must be larger, and borders long enough to fill what I
 # send at once several times. The second monitor's squares come after those of the first.
 large = [one, "output HEADLESS-2 mode 5120x2880 position 1280 0 scale 1"]
 with sway(large, 2):

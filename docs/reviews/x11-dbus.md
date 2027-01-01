@@ -14,16 +14,16 @@
 | Design | X11 | D-Bus | What does not fit |
 | --- | --- | --- | --- |
 | Hand-written | **Chosen.** Smallest, constant memory. Wrong offsets need golden tests | Alone it breaks on `a{sv}`: unknown keys and variants must be skipped | Variants |
-| Generated from XML at build | Correct offsets (x11rb does this), but needs an XML reader and generator | zbus offers one. Our interfaces are few and stable | Variants still need a codec |
+| Generated from XML at build | Correct offsets (x11rb does this), but needs an XML reader and generator | zbus offers one. My interfaces are few and stable | Variants still need a codec |
 | Dynamic codec | No gain: X11 data is not self-describing | sd-bus handles anything, but grows buffers with `realloc` | Fixed memory, unless bounded |
-| Bounded codec plus hand-written calls | Not needed | **Chosen** | Messages above our limit |
+| Bounded codec plus hand-written calls | Not needed | **Chosen** | Messages above my limit |
 
 ## Blood: reuse and allocation
 
 | Need | Status |
 | --- | --- |
-| Connect by path | `std.os.unix_connect` exists. It rejects NUL, so `unix:abstract=` bus addresses need our own `connect` declaration |
-| Send file descriptors | `sendmsg`, `recvmsg` and header layouts exist in `std/os/net.blood` and `ktls.blood`, but are private and serve TLS. Declare our own |
+| Connect by path | `std.os.unix_connect` exists. It rejects NUL, so `unix:abstract=` bus addresses need my own `connect` declaration |
+| Send file descriptors | `sendmsg`, `recvmsg` and header layouts exist in `std/os/net.blood` and `ktls.blood`, but are private and serve TLS. Declare my own |
 | Waiting | `std.os.Libc.poll` with `PollBatch`: 16 descriptors, by value |
 | Integers | `std.bytes.load_*` and `store_*_slice` work on slices |
 | Child start | `run_bytes` captures into growing `Vec`s and waits: unsuitable. Call `ProcSys.spawn_attrs` with `argv` and `envp` built at start. Whether that call copies `Vec<str>` is **unchecked** |
@@ -46,7 +46,7 @@ Measured: Print appeared on **two** keycodes (107 and 218). Grab each one with e
 - MIT-SHM `QueryVersion`, `AttachFd`, `GetImage`, `Detach`; core `GetImage` as fallback.
 - XFixes `QueryVersion`, `GetCursorImage` (premultiplied ARGB).
 
-`AttachFd` sends our memfd, so X11 never needs to receive a descriptor. Measured: a memfd sealed against resizing was accepted and matched core `GetImage` exactly at 3840x2160 (17 ms).
+`AttachFd` sends my memfd, so X11 never needs to receive a descriptor. Measured: a memfd sealed against resizing was accepted and matched core `GetImage` exactly at 3840x2160 (17 ms).
 
 BIG-REQUESTS is unnecessary: requests fit the core 262,140-byte limit.
 
@@ -78,7 +78,7 @@ BIG-REQUESTS is unnecessary: requests fit the core 262,140-byte limit.
 
 Measured INCR to xclip, 25 MB, all byte-exact: 4 KiB chunks 0.90 s, 16 KiB 0.24 s, 64 KiB 0.08 s, 248 KiB 0.06 s.
 
-The D-Bus standard allows 128 MiB messages, 64 MiB arrays, 255-byte signatures, and 32 array plus 32 struct levels. Our message limit is smaller.
+The D-Bus standard allows 128 MiB messages, 64 MiB arrays, 255-byte signatures, and 32 array plus 32 struct levels. My message limit is smaller.
 
 ## Loop
 
@@ -106,7 +106,7 @@ Before a normal exit, ask `CLIPBOARD_MANAGER` for `SAVE_TARGETS` and keep servin
 
 | Case | Response |
 | --- | --- |
-| X server gone | Exit non-zero; the session restarts us |
+| X server gone | Exit non-zero; the session restarts Splat |
 | D-Bus gone | Keep hotkey and clipboard. Reconnect after 1, 2, 4 … 60 s, then repeat name, matches and tray |
 | Hotkey taken | `BadAccess` (measured). Release partial grabs, notify once, keep tray and D-Bus |
 | Another program holds the keyboard | Hotkey does not arrive; document it |
@@ -130,7 +130,7 @@ X.Org's 2013 advisory blames client libraries for trusting server sizes. D-Bus's
 - Skip values iteratively with a fixed 64-entry stack.
 - Receive descriptors close-on-exec. If control data is truncated, close them and the connection.
 - Do not negotiate descriptors in the resident. Measured: the bus then refuses to deliver them.
-- dbus-daemon disconnected the sender of all three malformed bodies tried, not us. Check anyway; dbus-broker was not run.
+- dbus-daemon disconnected the sender of all three malformed bodies tried, not me. Check anyway; dbus-broker was not run.
 - Any same-user program can call `Capture`: ignore repeats while one runs, and accept no command or path.
 
 ## Tests

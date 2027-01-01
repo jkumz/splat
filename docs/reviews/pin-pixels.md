@@ -3,10 +3,10 @@
 Marks: [R] run here, [S] read in source, [A] arithmetic, [G] guess. Machine: 2.3 GHz Xeon, one thread. Servers: Xvfb and Xorg 21.1.12 with the dummy driver. Compositors: picom 10.2 (`xrender`, `glx` in software) and xcompmgr 1.1.8. The scaler is a C prototype; Blood speeds are unmeasured. MiB = 1,048,576 bytes.
 
 ## Decisions
-1. **The original lives in an encrypted, unlinked page file**, 4 bytes a pixel, one 64x64 tile per 16 KiB page. No copy in our memory, none in the X server.
+1. **The original lives in an encrypted, unlinked page file**, 4 bytes a pixel, one 64x64 tile per 16 KiB page. No copy in my memory, none in the X server.
 2. **Window: depth 24, no background, no backing store, bit gravity NorthWest.** A 32-bit window costs a full extra picture without a compositor. So the glow must be opaque pixels, or be dropped.
 3. **On an expose, repaint only the damaged part from the file**, in blocks of 128x64 output pixels. One code path with and without a compositor.
-4. **We scale ourselves, always from the original.** Integer weights, on sRGB values as stock does. Scale of 3/4 and more: Catmull-Rom. Below 3/4: area average. `antialiasingPinZoom=false`: nearest pixel.
+4. **I scale myself, always from the original.** Integer weights, on sRGB values as stock does. Scale of 3/4 and more: Catmull-Rom. Below 3/4: area average. `antialiasingPinZoom=false`: nearest pixel.
 5. **Zoom is a whole number `n`:** size = original x (100 + 3n) / 100. Nothing accumulates, so nothing drifts.
 6. **Rotation is two bits, applied when reading.** The file is never rewritten.
 7. **Merge wheel ticks before resizing.** Each resize makes the server allocate a new picture under a compositor, and glibc may keep the old ones (section 1, "The trap").
@@ -18,7 +18,7 @@ About 0.3 MiB of buffers serve all pins together, if one process shows them all.
 ## Memory budget
 |What|1920x1080 at 100%|3840x2160 at 100%|Kind|
 |---|---|---|---|
-|Our buffers, shared by all pins (table below)|0.29 MiB|0.29 MiB|private or shared strips [A]|
+|My buffers, shared by all pins (table below)|0.29 MiB|0.29 MiB|private or shared strips [A]|
 |Resident program as it is today|0.41 to 0.43 MiB|same|private [S: phase 4 results]|
 |X server, no compositor|**0.0**|**0.0**|[R]|
 |X server, with compositor: the window's own pixmap|**7.9**|**31.7**|unavoidable while mapped [R]|
@@ -41,10 +41,10 @@ The server part follows the **zoomed** size: a 4K pin at 200% would need 127 MiB
 The weights reach that size only for a 16,384 px original shrunk to 100 px. At 4K they need about 17 KB.
 
 ## 1. Where the original lives
-|Option|Our private memory|X server, no compositor / with|Page cache|Cost of an expose|Verdict|
+|Option|My private memory|X server, no compositor / with|Page cache|Cost of an expose|Verdict|
 |---|---|---|---|---|---|
 |RAM|7.9 (4K: 31.6) MiB|0 / 7.9|0|copy only|No: always resident|
-|Background pixmap, our copy freed|0|**7.9 / 15.8** [R]|0|none, server repaints|No: doubles the cost under a compositor|
+|Background pixmap, my copy freed|0|**7.9 / 15.8** [R]|0|none, server repaints|No: doubles the cost under a compositor|
 |Backing store `Always`|0|7.9 [R] / not run|0|none while mapped|No: the same picture under another name. Lost on unmap|
 |PNG decoded on demand|32 KiB window plus rows|0 / 7.9|0.3 to 6 MiB|decode from the top: 16 ms, 4K 61 ms [R]. Turned by 90 degrees: the whole picture per band|No|
 |Losslessly packed tiles|a table of offsets|0 / 7.9|about 1/9 for text [R], full size for noise|small|Not now. Saves only reclaimable memory and disk writes|
@@ -74,7 +74,7 @@ So the case where exposes are common is also the case where each is tiny. A back
 |Forget (the default)|everything|the desktop beneath: old picture gone, a flash [R]|
 |**NorthWest**|only the new edge|the old picture [R]|
 
-With either, we must repaint everything after a zoom, because every pixel changes. NorthWest is for the flash. Under a reparenting window manager the frame has its own gravity, which we do not control [G].
+With either, I must repaint everything after a zoom, because every pixel changes. NorthWest is for the flash. Under a reparenting window manager the frame has its own gravity, which I do not control [G].
 
 **Page cache.** `POSIX_FADV_DONTNEED` leaves dirty pages in the cache, so call `fdatasync` first (2 to 4 ms). After both, 0 MiB stayed cached. Reading 4K back from disk took 23 ms cold, 5.6 ms warm [R]. Do both once a pin has been idle for 2 s. The file must not be on tmpfs, as in `undo-tiles.md`.
 
@@ -88,7 +88,7 @@ With either, we must repaint everything after a zoom, because every pixel change
 |Up to 199% and back|59.7|59.7|**59.7**|
 |The same two, with `MALLOC_MMAP_THRESHOLD_=131072`|13.4; 46.2|7.9; 7.8|0.0; -0.1|
 
-[R], the same with picom and xcompmgr, after touching the compositor's own buffers first. glibc raises its `mmap` limit when a large block is freed, up to 32 MiB, so later pixmaps come from the heap and leave holes. The memory is reused, but not returned until the server ends. Any resized window does this, stock included. We cannot set the server's malloc. One resize per burst of ticks helps: 18.4 instead of 24.9 MiB with one per 5 ticks [R, without the priming step]. Servers that keep pixmaps on the GPU (glamor) behave differently; not measured.
+[R], the same with picom and xcompmgr, after touching the compositor's own buffers first. glibc raises its `mmap` limit when a large block is freed, up to 32 MiB, so later pixmaps come from the heap and leave holes. The memory is reused, but not returned until the server ends. Any resized window does this, stock included. I cannot set the server's malloc. One resize per burst of ticks helps: 18.4 instead of 24.9 MiB with one per 5 ticks [R, without the priming step]. Servers that keep pixmaps on the GPU (glamor) behave differently; not measured.
 
 ## 2. Scaling
 ### Who does it
@@ -97,7 +97,7 @@ With either, we must repaint everything after a zoom, because every pixel change
 |XRender transform and `bilinear`|the original as a pixmap: +7.9, 4K +31.6 MiB|Fine near 100%. Skips pixels when shrinking: SSIM 0.847 at 25%|5 ms, 4K 20 ms [R]|No|
 |XRender `good` or `best`|same|the same bilinear in glamor [S]; same speed here [R]|same|No|
 |XRender `convolution`|same|needs a kernel per size; glamor falls back to the CPU [S]|3x3 at 50%: 20 ms, 4K 78 ms [R]|No|
-|**Our blocks**|0|below|below|**Chosen**|
+|**My blocks**|0|below|below|**Chosen**|
 
 ### Which filter
 The reference is the same page (text of 11 to 24 px in dark and light, frames, 1 px lines) drawn at 8 times the size and averaged down to the target. It does not depend on the filters tested, but averaging favours area filters a little when shrinking. Numbers are PSNR in dB, then SSIM [R].
@@ -167,12 +167,12 @@ This excludes sending to X. Decryption is under a fifth of it, although small bl
 |Smallest|longest side 100|Stock bounds both sides to 100 and then keeps the aspect ratio [S]. A side may not become 0: 3000x20 at the minimum is 100x1|
 |Pins|32|One descriptor and one small record each. Under a compositor the pictures are the real cost|
 
-- **Differences from stock [S].** On X11 stock only ever adds 0.03 to its factor, because the branch that commits it is never reached. So steps are 3% of the original, as chosen here. But its factor runs on past the limits, and the wheel then seems dead on the way back. We clamp `n`.
-- Stock enlarges a pin smaller than 100 px at the first tick. We let small originals keep 100% and grow from there.
-- The area limit is ours and should be told to the user.
+- **Differences from stock [S].** On X11 stock only ever adds 0.03 to its factor, because the branch that commits it is never reached. So steps are 3% of the original, as chosen here. But its factor runs on past the limits, and the wheel then seems dead on the way back. I clamp `n`.
+- Stock enlarges a pin smaller than 100 px at the first tick. I let small originals keep 100% and grow from there.
+- The area limit is mine and should be told to the user.
 
 ## 5. Covered, or on another desktop
-|Situation|Server memory|What we learn|
+|Situation|Server memory|What I learn|
 |---|---|---|
 |No compositor, any state|0|VisibilityNotify 2 when fully covered [R]|
 |Compositor, covered|kept|**Nothing**: no VisibilityNotify at all [R]. The server treats a redirected window as visible|
@@ -182,7 +182,7 @@ This excludes sending to X. Decryption is under a fifth of it, although small bl
 |GNOME (mutter)|probably kept mapped [G]|not run|
 |Named pixmap held by a compositor|lives until the compositor frees it, also after unmapping [S: compositeproto]|-|
 
-- Unmapping ourselves when covered is wrong: we would not know when the cover goes, and an unmapped window is withdrawn from the window manager.
+- Unmapping myself when covered is wrong: I would not know when the cover goes, and an unmapped window is withdrawn from the window manager.
 - After unmap: stop painting, drop the page cache, and do nothing until the next expose. No code is needed beyond "paint only what was exposed".
 - With VisibilityNotify 2 and no compositor, skip repaints; the later expose covers them.
 

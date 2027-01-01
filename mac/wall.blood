@@ -40,7 +40,7 @@ pub fn Wall.pointer(w: Wall) -> (i64, i64) needs { Shots, Panes } fails { Error 
     (x, y)
 }
 
-/// Whether a window is one of ours. Others may open over them, such as the emoji palette.
+/// Whether a window is one of mine. Others may open over them, such as the emoji palette.
 pub fn Wall.owns(w: Wall, window: Object) -> bool {
     assert w.covers.len() <= DISPLAYS_MAX
     for i in 0u64..w.covers.len() { if w.covers[i].window == window { return true } }
@@ -73,7 +73,7 @@ pub fn Wall.has_keys(w: Wall) -> bool needs { Layers } {
 
 /// Takes the keyboard again if another program's window got it. Says if that was so.
 ///
-/// Such a window lies under ours, so nobody sees where the keys go: macOS's question whether we may
+/// Such a window lies under mine, so nobody sees where the keys go: macOS's question whether I may
 /// see the screen comes with the first capture, and a program that just starts steps in front.
 pub fn Wall.hold_keys(w: Wall) -> bool needs { Layers } {
     if w.has_keys() { return false }

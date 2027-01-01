@@ -32,7 +32,7 @@ priv fn open_resident(o: Options, address: x11.Address, signals: i32) -> Option<
     let name = new_name()?
     let door = host.listen_at(name)?
     let atom = c.atom("_SHOT_RESIDENT")?
-    // The name is in place before anybody can see that we are the resident.
+    // The name is in place before anybody can see that I am the resident.
     c.set_property(c.own, atom, x11.ATOM_STRING, 8u8, std.bytes.of_str(name).view_of())?
     if !c.lock_selection(atom)? {
         host.close(door)
@@ -68,7 +68,7 @@ priv fn stay_until_told(o: Options)
     needs { host.Sys, host.Spawn, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Env,
         std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio }
     fails { Failure, x11.Error, std.os.Errno } {
-    // Before anything else, so that no signal can end us halfway.
+    // Before anything else, so that no signal can end me halfway.
     let signals = host.watch_signals()?
     let again = false
     let (address, socket) = connect()?
@@ -175,7 +175,7 @@ priv fn Resident.leave(mut r: Resident, link: i32)
     r.keeper.leave()
     r.hotkey.let_go(mut r.link)?
     if r.owner.picture() is .Some(offer) {
-        // If this fails there is no one to tell. The clipboard then ends with us.
+        // If this fails there is no one to tell. The clipboard then ends with me.
         let _ = start_holder(
             mut r.keeper.mail, offer.file, offer.size, offer.since, -1i32,
         ) catch { _ => false }

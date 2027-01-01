@@ -193,7 +193,7 @@ panel() {
     else echo "FAIL the lists: $(tail -1 "$work/said")"; fi
     # The box was drawn 100 pixels large, 200 from the left and 300 from the top of the selection.
     want=$(sed -n 's/^picked: //p' "$work/said")
-    # Our own BMP holds the display's numbers. One made by sips would have them in sRGB.
+    # My own BMP holds the display's numbers. One made by sips would have them in sRGB.
     if [ -s "$work/panel.bmp" ] && [ -n "$want" ] &&
         [ "$(colour_at "$work/panel.bmp" 250 350)" = "$want" ]; then echo "PASS the picked colour was drawn"
     else echo "FAIL picked $want, drawn $(colour_at "$work/panel.bmp" 250 350)"; fi
@@ -292,10 +292,10 @@ unsaved() {
     chmod 755 "$work/shut"
 }
 
-# macOS lets go of what we gave it whenever it likes, even after we are done with it.
+# macOS lets go of what I gave it whenever it likes, even after I am done with it.
 crashes() {
     local i said failed=0
-    echo "== What macOS keeps for longer than we do, then 100 captures. Nothing shows, about a minute."
+    echo "== What macOS keeps for longer than I do, then 100 captures. Nothing shows, about a minute."
     if [ -x ./mac_check_before ]; then
         ./mac_check_before blocks > "$work/said" 2>&1
         if grep -q "crash: SIG" "$work/said"; then echo "PASS the program before the fix crashes: $(grep -m1 "crash: SIG" "$work/said")"

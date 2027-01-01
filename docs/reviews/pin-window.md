@@ -9,11 +9,11 @@ KWin 6.2 was read, not run. Clients were raw Python on the wire. Input was fake 
 1. **Managed window**, not override-redirect. Type `DIALOG`, state `ABOVE`, no decorations through `_MOTIF_WM_HINTS`, static gravity, depth 24.
 2. **Never take the focus on mapping.** Map with `WM_HINTS.input = 0`; set it to 1 about 300 ms after `MapNotify`. This differs from stock, whose kind of window took the focus on all seven window managers [R].
 3. **Any button press on the pin calls `SetInputFocus`** with the time of that event. This gives keys everywhere, including bspwm and no window manager.
-4. **Settle after mapping:** wait for quiet, compare place and size with what we wanted, ask again, at most 3 times. Accept what remains.
-5. **Drag: move the window ourselves.** Do not use `_NET_WM_MOVERESIZE`. Send `_NET_MOVERESIZE_WINDOW` when it is in `_NET_SUPPORTED`, otherwise `ConfigureWindow`.
+4. **Settle after mapping:** wait for quiet, compare place and size with what I wanted, ask again, at most 3 times. Accept what remains.
+5. **Drag: move the window myself.** Do not use `_NET_WM_MOVERESIZE`. Send `_NET_MOVERESIZE_WINDOW` when it is in `_NET_SUPPORTED`, otherwise `ConfigureWindow`.
 6. **Wheel: core buttons 4 and 5**, 3% a step as stock, but around the pointer. One request with all four numbers, one in flight.
-7. **Opacity:** `_NET_WM_WINDOW_OPACITY` on our own window only. Range 0.1 to 1.0.
-8. **Menu:** one override-redirect window of ours, with pointer and keyboard grabs, `owner_events` = 0.
+7. **Opacity:** `_NET_WM_WINDOW_OPACITY` on my own window only. Range 0.1 to 1.0.
+8. **Menu:** one override-redirect window of mine, with pointer and keyboard grabs, `owner_events` = 0.
 9. **Border:** 2 px plain line around the picture, in the interface colour, contrast colour when the pointer is inside. No ARGB window, no blur.
 10. `WM_DELETE_WINDOW` and `_NET_WM_PING`. No `WM_TAKE_FOCUS`, no `_NET_WM_SYNC_REQUEST`, no XInput2.
 
@@ -37,7 +37,7 @@ Others: ksnip uses a managed frameless window (`Qt::CoverWindow`) [S]. Deepin us
 | NOTIFICATION | good | loses ABOVE | no taskbar | good | **tiled** | title | unmanaged |
 | NORMAL | good | good | good | good | **tiled** | title | **tiled** |
 
-- DIALOG is the only type that is right everywhere. On awesome the default rules add a title bar although we ask for none.
+- DIALOG is the only type that is right everywhere. On awesome the default rules add a title bar although I ask for none.
 - The list `DIALOG, UTILITY` removes that title bar and still floats on i3 and bspwm [R]. It has more side effects to think about. Keep plain DIALOG; try the list only if awesome users complain.
 - i3 floats DIALOG and UTILITY (`manage.c:457`) [S]. bspwm floats and **centres** DIALOG (`rule.c:228`) [S].
 
@@ -80,17 +80,17 @@ Real Xorg with 1920x1080 beside 1600x1200 gave exact places on the second monito
 
 **Settle, exactly:** after `MapNotify` read events until 80 ms pass without one (limit 400 ms). Get size and `TranslateCoordinates`. If wrong, ask for the wanted place. If still wrong by the same kind of error, subtract the error and ask again. Keep that offset: on bspwm the drag needs it too [R].
 
-**A picture as large as a monitor:** KWin marks it maximised, and then ignores **every** later move and resize [R]. If the state contains `MAXIMIZED_*`, send `_NET_WM_STATE` remove for both, then ask for the place again. This fixed it for a picture of exactly that size [R]; with our 4 px of border on top it is not tested.
+**A picture as large as a monitor:** KWin marks it maximised, and then ignores **every** later move and resize [R]. If the state contains `MAXIMIZED_*`, send `_NET_WM_STATE` remove for both, then ask for the place again. This fixed it for a picture of exactly that size [R]; with my 4 px of border on top it is not tested.
 
 ## 2. Moving
 
 | Option | For | Against |
 |---|---|---|
 | `_NET_WM_MOVERESIZE` (stock) | Snapping, moving to another workspace at the edge, one message | Not in awesome 4.3 and bspwm, so the other way is needed as well. Stuck grabs, see below. KWin's snapping in a corner **resized the pin to 800x450** [R] |
-| **Move it ourselves** | One path everywhere, exact, cannot get stuck, no ungrab. ksnip and Deepin do this [S] | No snapping. Mutter does not let us leave the desktop |
+| **Move it myself** | One path everywhere, exact, cannot get stuck, no ungrab. ksnip and Deepin do this [S] | No snapping. Mutter does not let me leave the desktop |
 | Both, by name of the WM | Best on each | Name lists rot |
 
-**The race** [R]. The button is released, then our message arrives:
+**The race** [R]. The button is released, then my message arrives:
 
 | | openbox | xfwm4 | i3 | KWin | mutter |
 |---|---|---|---|---|---|
@@ -102,7 +102,7 @@ Real Xorg with 1920x1080 beside 1600x1200 gave exact places on the second monito
 - Mutter asks the server for the button state after grabbing [S]. Its fix from 2013 describes this very race. GTK sends CANCEL [S]. Qt 6.6 sends the message at once on press [S], so stock has the race on a quick click.
 - Forgetting `UngrabPointer` before the message broke the drag on every one that supports it, and left KWin in a broken state [R].
 
-**Our own move:**
+**My own move:**
 1. On press of button 1: `SetInputFocus`; remember pointer (root) and window place. The automatic grab of the press delivers all motion.
 2. Read all waiting motion, use the newest, ask for `place + pointer - start + offset`.
 3. End on release, or on motion whose state has no button 1.
@@ -132,7 +132,7 @@ Real Xorg with 1920x1080 beside 1600x1200 gave exact places on the second monito
 ## 4. Opacity [R]
 Black pin on white, 0.5 gives grey 127 or 128:
 
-| | Property on our window | Notes |
+| | Property on my window | Notes |
 |---|---|---|
 | xfwm4, mutter, KWin compositors | works | before mapping, changed live, removed = opaque |
 | picom + openbox, i3, awesome, bspwm, none | works | openbox and awesome copy it to the frame themselves |
@@ -146,15 +146,15 @@ Black pin on white, 0.5 gives grey 127 or 128:
 
 | Option | For | Against |
 |---|---|---|
-| **Core buttons 4 and 5** | Already in our event code. The server turns smooth scrolling into these, one per full step [S: `emulate_scroll_button_events`] | No fine steps on touchpads |
+| **Core buttons 4 and 5** | Already in my event code. The server turns smooth scrolling into these, one per full step [S: `emulate_scroll_button_events`] | No fine steps on touchpads |
 | XInput2 valuators | Smooth, pinch possible | New extension, device tracking. Stock takes a full 3% for **every** tiny event, so it zooms wildly on touchpads [S] |
 
-- Stock on X11 adds 3% of the original size per event and never commits (`scrollEvent`, no-phase branch) [S]. It keeps the top-left corner fixed. We zoom around the pointer, as Deepin does [S].
+- Stock on X11 adds 3% of the original size per event and never commits (`scrollEvent`, no-phase branch) [S]. It keeps the top-left corner fixed. I zoom around the pointer, as Deepin does [S].
 - Keep the scale as a number and the pointer's place as a fraction of the picture. Compute place and size from those each time. After 15 steps in and 30 out, place and size were as computed on all but bspwm (its 2 px) [R].
 - Ignore 6 and 7. Add up all waiting wheel presses, then send one request.
 - **Place and size in one request.** Two requests show a jump.
 - **Pacing.** 400 requests at once were all worked off, in 9 to 93 ms [R]: no harm, but wasted copies. Waiting for the matching `ConfigureNotify` cost 0.1 to 0.4 ms a step, awesome 2.1 ms and 7 ms at worst [R]. If nothing comes in 50 ms, go on: a refused or unchanged request may send no event.
-- **The answer decides the size.** Mutter cut 2400x1350 at -300,-200 to 1600x900 at 0,0 [R]; tiling and user rules do the same. Always draw for the size we **got**: same scale, cropped, never stretched.
+- **The answer decides the size.** Mutter cut 2400x1350 at -300,-200 to 1600x900 at 0,0 [R]; tiling and user rules do the same. Always draw for the size I **got**: same scale, cropped, never stretched.
 - Read the size from every `ConfigureNotify`. Its place is relative to the frame unless the event is synthetic [S]. Use `TranslateCoordinates` at the start of a drag or zoom instead.
 - **No flash:** background `None`, bit gravity north-west, repaint after `ConfigureNotify`. With a background colour and default gravity the colour was seen in 4 of 1,666 samples (openbox) and 22 of 1,680 (KWin); with `None`, 0 on openbox, xfwm4, mutter and KWin [R].
 - `_NET_WM_SYNC_REQUEST` only paces resizes made by the window manager. A pin has no resize handles. Leave it out.
@@ -167,7 +167,7 @@ Black pin on white, 0.5 gives grey 127 or 128:
 | Keys only (C, S, R, L, +, -) | Almost no code | Nobody finds them. Good as an addition |
 | Buttons inside the pin | No grabs | A pin may be 100 px wide |
 | Close on right click | Tiny | Loses copy, save, rotate |
-| Menu through D-Bus | We have menu code for the tray | No desktop opens such a menu for a window [G] |
+| Menu through D-Bus | I have menu code for the tray | No desktop opens such a menu for a window [G] |
 
 **Behaviour, same on all eight set-ups [R]:** mapping the popup while the button is still down and then grabbing succeeded at once; the release and outside clicks came to the menu; the program below saw neither clicks nor keys; the menu was above the pin; the focus did not move.
 
@@ -230,7 +230,7 @@ Each on openbox, i3 and "none"; KWin, mutter, xfwm4, awesome and bspwm at least 
 - **Real hardware.** Fake input only. No touchpad, touch, GPU or real monitor was used.
 - **xfwm4 with two monitors.** In my Xorg rig it saw only the first (`_NET_DESKTOP_GEOMETRY` 1920x1080), and pinned windows at x = 1891. Its own drag had the same limit, so I blame the rig, but the second monitor is untested there.
 - KWin 6 (read only), Cinnamon (muffin), MATE (marco), Enlightenment, dwm, fluxbox: not run. User configurations of i3 and awesome can change everything.
-- awesome's next version supports `_NET_WM_MOVERESIZE` (merged change 3859) [S]. This does not affect us.
+- awesome's next version supports `_NET_WM_MOVERESIZE` (merged change 3859) [S]. This does not affect Splat.
 - Settings for "focus follows mouse": not tested. The pin may then take the focus when it appears under the pointer.
 - Test 13 (WM restart) was not run. The settle step would be needed again after a new WM adopts the window [G].
 - Mixed scaling: the pin shows physical pixels 1:1. Stock divides by the device ratio.

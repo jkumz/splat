@@ -1,4 +1,4 @@
-/// Memory that another program of ours can read: a picture on its way there. Nothing of it reaches
+/// Memory that another program of mine can read: a picture on its way there. Nothing of it reaches
 /// the disk, and it is gone when both sides have closed it.
 ///
 /// macOS cannot read such memory like a file, so each call maps the part that it needs. Only that

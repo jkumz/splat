@@ -3,8 +3,8 @@ namespace shot
 
 /// The line around the picture.
 const BORDER: i64 = 2i64
-/// Window managers move and resize what appears. We look after they were quiet for this long, and
-/// ask for our own place at most this many times.
+/// Window managers move and resize what appears. I look after they were quiet for this long, and
+/// ask for my own place at most this many times.
 const SETTLE_MS: u64 = 80u64
 const SETTLE_MAX_MS: u64 = 400u64
 const SETTLE_TRIES: u64 = 3u64
@@ -37,7 +37,7 @@ pub struct Pin {
     pub given: pin.Size
     /// What must be painted, in pixels of the window.
     pub damage: raster.Rect
-    /// Added to every place we ask for, because the window manager takes it off again.
+    /// Added to every place I ask for, because the window manager takes it off again.
     pub shift_x: i64
     pub shift_y: i64
     pub tries: u64

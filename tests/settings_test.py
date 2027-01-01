@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
             said = subprocess.run([program], capture_output=True, text=True, check=True, user=65534, group=65534,
                                   env={"HOME": open_base, "XDG_CONFIG_HOME": open_base}).stdout
             assert f"folder={shut}\n" in said and f"pictures={shut}\n" in said, said
-    # Stock's file counts where our own says nothing or nonsense, and is never touched.
+    # Stock's file counts where my own says nothing or nonsense, and is never touched.
     stock.parent.mkdir()
     theirs = "[General]\ndisabledTrayIcon=true\ndrawColor=#00ff00\ndrawThickness=7\nfilenamePattern=%H\n"
     stock.write_text(theirs)

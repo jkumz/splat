@@ -1,4 +1,4 @@
-/// Where the untouched picture comes from. X11 keeps it packed in our memory; other systems keep
+/// Where the untouched picture comes from. X11 keeps it packed in my memory; other systems keep
 /// it in memory that they still show, in their own order of bytes.
 namespace core
 

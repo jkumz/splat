@@ -1,4 +1,4 @@
-/// How our programs find each other on Wayland: through one lock file for each desktop. Who has
+/// How my programs find each other on Wayland: through one lock file for each desktop. Who has
 /// the lock of a seat writes there under which name it listens.
 namespace shot
 
@@ -40,7 +40,7 @@ pub fn take_seat(socket: i32, seat: u64) -> host.Claim
 }
 
 /// Tells where to knock. The caller has the seat and listens already, so whoever reads the name
-/// finds us.
+/// finds me.
 pub fn write_door(file: i32, seat: u64, name: str)
     needs { host.Sys } fails { std.os.Errno } {
     assert name.len() == DOOR_NAME_SIZE

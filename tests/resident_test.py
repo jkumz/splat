@@ -9,7 +9,7 @@ from xclient import Client
 folder = tempfile.mkdtemp()
 PRINT, ESCAPE, CONTROL, SHIFT, ALT, SUPER, CAPS, NUM = (0xFF61, 0xFF1B, 0xFFE3, 0xFFE1, 0xFFE9,
                                                        0xFFEB, 0xFFE5, 0xFF7F)
-# Holders whose parent ended come to us, so that we can count and stop them.
+# Holders whose parent ended come to me, so that I can count and stop them.
 assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
 c = Client()
 
@@ -62,7 +62,7 @@ def tap(symbol, *mods, hold=0.0):
     c.sync()
 
 def lock_captures(on):
-    """With the lock in our hands every capture ends at once with a message, so the messages
+    """With the lock in my hands every capture ends at once with a message, so the messages
     count the starts."""
     atom = struct.unpack_from("<I", c.call(16, 0, struct.pack("<Hxx", 13) + b"_SHOT_CAPTURE"), 8)
     c.send(22, 0, struct.pack("<III", c.window if on else 0, atom[0], 0))
@@ -220,7 +220,7 @@ def test_taken():
         r = Resident()
         until(lambda: "already used" in r.said(), what=("a taken key was not told", state))
         assert r.said().count("already used") == 1
-        # No grab of ours may be left. Ours would refuse this one.
+        # No grab of mine may be left. Mine would refuse this one.
         for s in range(256):
             if s != state:
                 grab_key(c.codes[PRINT], s)

@@ -1,6 +1,6 @@
 """symbols.py SDK APPLE < link-log: writes the symbol lists that the linker needs.
 
-SDK is ours and holds only names that our programs use. A name is accepted only if Apple's own list
+SDK is mine and holds only names that my programs use. A name is accepted only if Apple's own list
 for macOS 15.5 has it, so a Linux call cannot slip in. APPLE keeps Apple's lists; they are fetched
 once, never committed and never given to the linker.
 `symbols.py --names APPLE FILE...` checks the names that a program looks up while running.
@@ -96,7 +96,7 @@ def link(sdk, apple):
 
 
 def selectors(apple):
-    """Every method of the headers that we use, and the two methods of every property."""
+    """Every method of the headers that I use, and the two methods of every property."""
     found = {"alloc", "init", "isKindOfClass:"}  # NSObject.h is in the runtime's folder
     for path in HEADERS:
         text = fetch(apple, "System/Library/Frameworks/" + path)

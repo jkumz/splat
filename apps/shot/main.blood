@@ -488,7 +488,7 @@ priv fn failed(text: str) -> (u8, str) {
     (EXIT_FAILED, text.clone())
 }
 
-/// Does what the command line says and reports it: to the resident if that started us, and to
+/// Does what the command line says and reports it: to the resident if that started me, and to
 /// the terminal otherwise.
 priv fn run(o: Options) -> u8
     needs { host.Sys, host.Spawn, typeset.Dl, typeset.Hb, std.Unsafe,

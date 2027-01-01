@@ -18,7 +18,7 @@ struct Settler {
     link: i32
     /// Where the desktop listens, for the connections of later pictures.
     path: str
-    /// The lock file with our seat, or negative.
+    /// The lock file with my seat, or negative.
     seat: i32
 }
 
@@ -55,13 +55,13 @@ priv fn open_settler(o: Options, link: i32, signals: i32) -> Settler
     needs { host.Sys, host.Spawn, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
         std.sys.Random } fails { Failure, std.os.Errno } {
     let name = new_name()?
-    // We listen before anybody can read the name.
+    // I listen before anybody can read the name.
     let door = host.listen_at(name)?
     errdefer { host.close(door) }
     let seat = match take_seat(link, SEAT_RESIDENT) {
         .Ours(file) => file,
         .Taken => fail Failure.Open,
-        // Nobody could find us.
+        // Nobody could find me.
         .Nowhere => fail Failure.NoServer,
     }
     errdefer { host.close(seat) }
@@ -108,7 +108,7 @@ priv fn Settler.turn(mut s: Settler)
     s.keeper.hear_desk()
 }
 
-/// The desktop has nothing to say to us, unless it ends.
+/// The desktop has nothing to say to me, unless it ends.
 priv fn Settler.hear_session(mut s: Settler) needs { host.Sys, std.os.Libc } {
     let bytes: [u8; 64] = [0u8; 64]
     assert s.link >= 0i32
@@ -131,7 +131,7 @@ priv fn Settler.leave(mut s: Settler)
     host.close(s.seat)
     s.seat = NO_ONE
     if s.link >= 0i32 && s.board.pass(now_ms()) is .Some(p) {
-        // If this fails there is no one to tell. The clipboard then ends with us.
+        // If this fails there is no one to tell. The clipboard then ends with me.
         let _ = start_holder(
             mut s.keeper.mail, p.file, p.size, p.source, p.socket,
         ) catch { _ => false }

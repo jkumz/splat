@@ -59,7 +59,7 @@ pub fn Front.begin_paste(mut s: Front) needs { x11.Wire } fails { x11.Error } {
     assert s.paste.place != 0u32
 }
 
-/// Looks at an event that is neither input nor about our windows.
+/// Looks at an event that is neither input nor about my windows.
 pub fn Front.hear_paste(mut s: Front) needs { x11.Wire } fails { x11.Error } {
     if s.paste.stage == Stage.Idle { return }
     assert s.paste.place != 0u32

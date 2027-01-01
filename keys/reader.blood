@@ -241,7 +241,7 @@ priv fn Reader.key_names(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Er
         r.need(WORD)?
         let code = r.words.number(0u64)?.to_u64()
         r.need(SEMICOLON)?
-        // X11 cannot reach higher ones either. Nothing on them is of use to us.
+        // X11 cannot reach higher ones either. Nothing on them is of use to me.
         if code < KEYS { r.keys[code].name = name }
     }
     fail keys.Error.Broken

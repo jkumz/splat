@@ -8,13 +8,13 @@ Only read: KWin 6, mutter main, Hyprland, niri, COSMIC, river, newer sway, all p
 ## Recommendations
 1. **Clipboard with data-control** (`ext_data_control_manager_v1`, else `zwlr_data_control_manager_v1`): resident and holder own it as on X11, without focus, surface or serial. Support both names, because KWin 6.5 dropped the old one.
 2. **When a program that owns the clipboard quits, it passes on its Wayland connection**, not a new claim. The new program goes on serving the same source. This replaces the X11 timestamp and leaves no gap and no race [R].
-3. **GNOME has no data-control.** The selector claims with `wl_data_device` while it still has the focus, serves mutter's own copy, and exits. Mutter then keeps the picture, so none of our programs stays [R].
-4. **Success means:** a `selection` event for our own offer came back, and no `cancelled`, before the answer to `wl_display.sync`. Two compositor families refuse a claim silently.
+3. **GNOME has no data-control.** The selector claims with `wl_data_device` while it still has the focus, serves mutter's own copy, and exits. Mutter then keeps the picture, so none of my programs stays [R].
+4. **Success means:** a `selection` event for my own offer came back, and no `cancelled`, before the answer to `wl_display.sync`. Two compositor families refuse a claim silently.
 5. **Hotkey:** the desktop's settings run `shot gui`. No portal in phase 6. The resident is therefore optional on Wayland; it still gives tray icon and notifications.
 6. **Finding each other:** one lock file per display in `XDG_RUNTIME_DIR`, never deleted, with one locked byte and one random socket name each for resident, selector and pins.
 7. **Pins on sway, Hyprland, KWin, labwc, niri, COSMIC, river:** one transparent layer surface per monitor that never moves, each pin a subsurface of it. Dragging was exact on all three compositors tried. Moving a layer surface by its margins ran away on sway.
 8. **Pins on GNOME:** the finished X11 pin program through Xwayland. Place, on top, focus and drag worked unchanged [R].
-9. **Pin memory:** draw once at the original size into a memfd, let the compositor zoom and turn, and discard our pixels after `wl_buffer.release`. Never before it. Never put this buffer in a file on the disk, because it is not encrypted.
+9. **Pin memory:** draw once at the original size into a memfd, let the compositor zoom and turn, and discard my pixels after `wl_buffer.release`. Never before it. Never put this buffer in a file on the disk, because it is not encrypted.
 10. Do the clipboard and the lock file first, then GNOME pins (almost no new code), then native pins.
 
 ## 1. Clipboard
@@ -39,7 +39,7 @@ Only read: KWin 6, mutter main, Hyprland, niri, COSMIC, river, newer sway, all p
 | data-control in resident or holder | No focus, no serial. Works for `full -c` too | Not on GNOME | **Yes, first choice** |
 | `wl_data_device` from the selector | Works everywhere, the selector has focus and a serial anyway | The claim must come before the surface goes | **Yes, for `gui` on GNOME** |
 | 1x1 window that takes the focus | What `wl-copy` does [S]. On mutter 46 it got the focus 2 to 15 ms after mapping [R] | The user's program loses the focus for a moment. GNOME Shell may refuse it [G] | For `full -c` and `screen -c` on GNOME |
-| Our X11 owner through Xwayland | Existing code. `shot hold` claimed on mutter without focus, a Wayland program read the exact PNG [R] | Starts Xwayland if it does not run (13 MiB private, 63 MiB in all [R]) | Fallback for the row above |
+| My X11 owner through Xwayland | Existing code. `shot hold` claimed on mutter without focus, a Wayland program read the exact PNG [R] | Starts Xwayland if it does not run (13 MiB private, 63 MiB in all [R]) | Fallback for the row above |
 
 Stock Flameshot uses KGuiAddons (data-control) if built with it. On GNOME it keeps the capture window alive until the data was fetched [S: `capturewidget.cpp`, `screenshotsaver.cpp`]. `wl-copy` forks and stays until `cancelled` [S].
 
@@ -47,7 +47,7 @@ Stock Flameshot uses KGuiAddons (data-control) if built with it. On GNOME it kee
 1. `get_registry`, `sync`. Bind the manager (version 1) and `wl_seat`.
 2. `manager.get_data_device(seat)`, `manager.create_data_source`, `source.offer("image/png")`, `device.set_selection(source)`, `sync`.
 3. Read until `done`. Seen on sway, labwc and KWin: `data_offer`, `offer`, `selection`, `done` [R]. A `selection` with an offer and no `cancelled` for this source means `OWNED`.
-4. Destroy the offer, the device and the manager. **The source lives on** and we then get only `send` and `cancelled` [R on all three]. If the device stays, every copy and every text selection of the user wakes us with a new offer to destroy.
+4. Destroy the offer, the device and the manager. **The source lives on** and I then get only `send` and `cancelled` [R on all three]. If the device stays, every copy and every text selection of the user wakes me with a new offer to destroy.
 5. A new picture: new device, new source, `set_selection`. The old source gets `cancelled` [R]. Drop its file after its last transfer, as on X11.
 
 ### Requests, GNOME
@@ -80,7 +80,7 @@ The connection is a socket, so `SCM_RIGHTS` can carry it. One process claimed, s
 | The pipe can be blocking (`wl-paste` on sway) or non-blocking (mutter) | [R] `EAGAIN` on the first full pipe |
 | `poll`, then at most 4,096 bytes (`PIPE_BUF`): does not block with one writer, needs no change of flags | [R]; KGuiAddons does it [S] |
 | 25 MB in 4,096-byte steps: 19 to 36 ms. In 16 KiB non-blocking steps: 13 to 25 ms | [R] |
-| **A reader cannot see that we stopped early.** We sent 1,000,000 of 2,000,004 bytes and died; mutter kept the cut picture and gave it to later readers | [R] |
+| **A reader cannot see that I stopped early.** I sent 1,000,000 of 2,000,004 bytes and died; mutter kept the cut picture and gave it to later readers | [R] |
 
 1. Ignore `SIGPIPE`. `EPIPE`, `POLLERR` or `POLLHUP` ends that transfer only.
 2. One 16 KiB page buffer for all. A slot holds only descriptor, picture and offset. Decrypt the page again on each wake.
@@ -90,8 +90,8 @@ The connection is a socket, so `SCM_RIGHTS` can carry it. One process claimed, s
 6. **EXP-2 is weaker here:** "exact or a clean failure" becomes "exact, or cut before `IEND`". To make cuts rare, check the tags of all pages once before claiming.
 - **Types:** `image/png` only. On GNOME text ranks above PNG [S], so never offer both.
 - **Klipper** stores no pictures unless told to or marked `x-kde-force-image-copy` [S]. Stock sets the mark; leave it out. Primary selection: no, as on X11.
-- **Xwayland:** an X11 program with the focus read our 25 MB in 84 ms on sway. Without the focus it got nothing [R]; wlroots refuses on purpose [S]. That is not our fault to fix.
-- **KWin sends `cancelled` twice** and also after we destroyed the source [R]. Ignore events for objects that are gone.
+- **Xwayland:** an X11 program with the focus read my 25 MB in 84 ms on sway. Without the focus it got nothing [R]; wlroots refuses on purpose [S]. That is not my fault to fix.
+- **KWin sends `cancelled` twice** and also after I destroyed the source [R]. Ignore events for objects that are gone.
 
 ## 2. Hotkey
 | Way | Where | For | Against |
@@ -99,7 +99,7 @@ The connection is a socket, so `SCM_RIGHTS` can carry it. One process claimed, s
 | **Desktop runs `shot gui`** | everywhere | No code, no idle program, no prompt | The user sets it up once |
 | Portal `GlobalShortcuts` | KDE from 5.27, GNOME from 48, Hyprland [S: tags]. Not wlr, not COSMIC | Works with a resident | Below |
 | KGlobalAccel over D-Bus | KDE | No prompt | Own argument types, needs the resident |
-| `.desktop` file with `X-KDE-Shortcuts` | KDE | KDE starts us, with an activation token [S] | Needs an installed file. Spectacle has Print |
+| `.desktop` file with `X-KDE-Shortcuts` | KDE | KDE starts Splat, with an activation token [S] | Needs an installed file. Spectacle has Print |
 
 **The portal, for later.** `CreateSession` gives a request whose `Response` signal carries the session (as a string, a known mistake of the interface). Then `BindShortcuts` once per session with a name, a description and `preferred_trigger`; the desktop shows a dialog. Then `Activated` signals, with `activation_token` where the backend gives one [S].
 - **App id:** GNOME drops requests with an empty id [S: `cc-global-shortcuts-provider.c`]. A program outside a sandbox gets one from its systemd unit name `app-...`, or from portal 1.20 on through `org.freedesktop.host.portal.Registry.Register`, called once before any other portal call [S]. The id must match an installed `.desktop` file.
@@ -172,7 +172,7 @@ The connection is a socket, so `SCM_RIGHTS` can carry it. One process claimed, s
 1. Per monitor: `create_surface`, `get_layer_surface(surface, output, top, "flameshot-pins")`, all four anchors, size 0x0, exclusive zone -1, keyboard `none`, **empty input region**, `commit`. Wait for `configure`, `ack_configure`.
 2. Attach one transparent 1x1 buffer and stretch it with `wp_viewport.set_destination` to the monitor's size. 4 bytes instead of 8 or 32 MiB.
 3. Per pin: subsurface, `set_desync`, empty input region, buffer, viewport with the shown size. The line is four more subsurfaces that share one 1x1 buffer [R]. One surface behind the picture would shine through a see-through pin.
-4. Input region of the parent: the union of all pins. A click beside a pin did not reach us [R].
+4. Input region of the parent: the union of all pins. A click beside a pin did not reach me [R].
 5. Move: `subsurface.set_position`, new input region, commit of the **parent**. At most one move per frame.
 6. Raise: `subsurface.place_above`.
 7. A pin over the edge appears on both monitors with the same buffer. During a drag the first monitor's surface keeps the pointer; add the monitor's place to its coordinates.
@@ -189,7 +189,7 @@ All [R] unless marked. **Rule:** map with `none`, set `on_demand` at a press on 
 
 ### Zoom, turn, opacity, menu
 - **Zoom** with `set_destination`, **turn** with `set_buffer_transform`: no new pixels, correct on sway [R]. Both belong in one commit. `buffer_scale` stays 1.
-- The compositor's filter is simpler than ours, and shrinking a lot will shimmer [G]. `antialiasingPinZoom` cannot be honoured.
+- The compositor's filter is simpler than mine, and shrinking a lot will shimmer [G]. `antialiasingPinZoom` cannot be honoured.
 - If shrinking looks bad, draw a buffer in the shown size about 300 ms after the last wheel tick. It costs a second picture for a moment.
 - **Fractional scale:** `wp_fractional_scale_v1` gives the scale. A pin shows captured pixels one to one if its destination is the size divided by the scale. Position it on whole physical pixels where possible, else it is blurred.
 - **Opacity:** `wp_alpha_modifier_v1` in KWin from 6.2, sway from 1.10, labwc from 0.9, Hyprland [S: tags]. niri 25.08 has none [S]. Without it, draw again with premultiplied pixels from the encrypted file.
@@ -198,17 +198,17 @@ All [R] unless marked. **Rule:** map with `none`, set `on_demand` at a press on 
 ### Memory
 One picture is 7.9 MiB at 1920x1080 and 31.6 MiB at 3840x2160. Measured with one buffer of that size [R]:
 
-| Compositor | `release` | Its own copy | Our copy after `release` and discard |
+| Compositor | `release` | Its own copy | My copy after `release` and discard |
 | --- | --- | --- | --- |
 | mutter 46, OpenGL | 14 ms, 54 ms at 4K | 8.0, 31.7 MiB | **0** |
 | KWin 5.27, OpenGL | never while shown | 7.9, 31.6 MiB | must stay: 7.9, 31.6 MiB |
-| sway, labwc, weston, software | never while shown | none, it uses ours | must stay |
+| sway, labwc, weston, software | never while shown | none, it uses mine | must stay |
 | sway, labwc with OpenGL | at the commit [S] | one | 0 |
 | Hyprland | at the commit [S] | one | 0 |
 | niri, COSMIC (Smithay), KWin main | with the next buffer [S] | one | must stay |
 
-- **Discard** with `fallocate(PUNCH_HOLE)` on the memfd after `release`. Do not shorten the file: that makes the compositor's read fail and would end our connection [G]. Discarding *before* `release` showed a wrong picture after the next repaint on sway and labwc [R].
-- After `release` the compositor may not read our pixels again. Moving, zooming and turning attach nothing, so nothing has to be drawn again. No compositor was available that both releases early and lets us read the screen, so this rests on the protocol [S].
+- **Discard** with `fallocate(PUNCH_HOLE)` on the memfd after `release`. Do not shorten the file: that makes the compositor's read fail and would end my connection [G]. Discarding *before* `release` showed a wrong picture after the next repaint on sway and labwc [R].
+- After `release` the compositor may not read my pixels again. Moving, zooming and turning attach nothing, so nothing has to be drawn again. No compositor was available that both releases early and lets me read the screen, so this rests on the protocol [S].
 - **A file on the disk instead of a memfd:** the kernel could write it out without swap, but the pixels are plain and would reach the disk. That breaks PRIV-1. A memfd can still go to swap.
 - A memfd does not count as private memory. `pins_memory.py` must also count its blocks (`st_blocks`), or MEM-3 would look better than it is.
 - **GNOME through Xwayland, one 1080p pin:** pin program 464 KiB, Xwayland +7.9 MiB, mutter +8.1 MiB [R]. Without another X11 program add Xwayland itself, about 13 MiB private.
@@ -216,7 +216,7 @@ One picture is 7.9 MiB at 1920x1080 and 31.6 MiB at 3840x2160. Measured with one
 
 | One pin of the whole screen | X11 with compositor | GNOME | sway or Hyprland, GPU | KDE, niri, COSMIC |
 | --- | --- | --- | --- | --- |
-| 1080p, ours + theirs | 0.5 + 8 MiB | 0.5 + 16 MiB | about 0.5 + 8 MiB | about 8.5 + 8 MiB |
+| 1080p, mine + theirs | 0.5 + 8 MiB | 0.5 + 16 MiB | about 0.5 + 8 MiB | about 8.5 + 8 MiB |
 | 4K | 0.5 + 32 MiB [G] | 0.5 + 64 MiB [G] | about 0.5 + 32 MiB | about 32 + 32 MiB |
 
 The two right columns are sums of measured parts and source reading, not runs.
@@ -232,7 +232,7 @@ The two right columns are sums of measured parts and source reading, not runs.
 | Activation token | 256 bytes, 5 s, used once |
 
 ## Leave out
-Portal hotkey, KGlobalAccel, portal clipboard, primary selection, more types, pins as `xdg_toplevel` (without Xwayland, `--pin` saves a file and exits with 1), our scaler for native pins, udmabuf, Plasma's own shell protocol.
+Portal hotkey, KGlobalAccel, portal clipboard, primary selection, more types, pins as `xdg_toplevel` (without Xwayland, `--pin` saves a file and exits with 1), my scaler for native pins, udmabuf, Plasma's own shell protocol.
 
 ## Fallback by desktop
 | Desktop | Clipboard | Hotkey | Pins |

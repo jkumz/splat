@@ -32,9 +32,9 @@ pub enum Answer { Chosen { path: str }, Cancelled, Missing }
 /// One connection for one dialog.
 pub struct Portal {
     priv link: bus.Bus
-    /// Where the answer comes: a path made of our name on the bus and our word.
+    /// Where the answer comes: a path made of my name on the bus and my word.
     priv place: str
-    /// Our window that the dialog belongs to, or empty.
+    /// My window that the dialog belongs to, or empty.
     priv parent: str
     /// The call, when it was made, and whether the portal has taken it.
     priv serial: u32
@@ -55,7 +55,7 @@ priv fn answer_place(own_name: [u8]) -> str {
     place
 }
 
-/// Logs in and asks for the news we need.
+/// Logs in and asks for the news I need.
 priv fn open_portal(files: bool) -> Portal
     needs { host.Sys, std.os.Libc, std.sys.Env } fails { bus.Error } {
     let place = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""

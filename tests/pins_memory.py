@@ -3,7 +3,7 @@
 import os, socket, subprocess, sys, time
 sys.argv = [sys.argv[0], sys.argv[1], "none", sys.argv[2], "none"] + sys.argv[3:]
 os.environ["ONLY"] = "nothing"
-# A program's stack holds its environment, so a long one would count as ours.
+# A program's stack holds its environment, so a long one would count as mine.
 for name in set(os.environ) - {"ONLY", "DISPLAY", "HOME", "PATH", "XAUTHORITY", "XCLIP", "XDG_RUNTIME_DIR"}: del os.environ[name]
 here = os.path.dirname(os.path.abspath(__file__))
 exec(open(f"{here}/pins_test.py").read())

@@ -1,10 +1,10 @@
 /// One answer from another thread: a block that writes what it got into a pipe.
 ///
 /// Blood can make blocks, but its package for that opens Foundation. A block that holds one number
-/// is five words, so we lay it out ourselves. The layout is part of Apple's ABI.
+/// is five words, so I lay it out myself. The layout is part of Apple's ABI.
 namespace mac
 
-/// The class, flags, function, description, and the pipe that belongs to us.
+/// The class, flags, function, description, and the pipe that belongs to me.
 const BLOCK_WORDS: u64 = 5u64
 /// The description: a word that is kept free, and the size of the block.
 const DESCRIPTION_WORDS: u64 = 2u64
@@ -26,7 +26,7 @@ pub shareable extern service Blocks {
 }
 
 /// A question to the system. `words` are copied when the system takes them. Their description is
-/// not: every copy points at the one that we made.
+/// not: every copy points at the one that I made.
 pub struct Question {
     priv words: Vec<u64>
     priv near: i32
@@ -83,7 +83,7 @@ pub fn Question.block(q: Question) -> [u64] from { q } {
     q.words.view_of()
 }
 
-/// Waits for the answer. The object is ours to release.
+/// Waits for the answer. The object is mine to release.
 ///
 /// When it does not come in time the pipe stays open on purpose: a late answer must find it.
 pub fn Question.wait(mut q: Question, wait_ms: i32) -> Object needs { System } fails { Error } {

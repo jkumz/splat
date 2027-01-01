@@ -73,7 +73,7 @@ pub fn Stream.read(mut s: Stream, mut to: [u8]) -> Got
     let zero: [u8; 1] = [0u8]
     let bytes = host.Sys.address(mut to, zero, none())
     let header = s.header(bytes, to.len, CONTROL_SIZE)
-    // 0x40 does not wait, 0x4000_0000 closes the files in programs we start.
+    // 0x40 does not wait, 0x4000_0000 closes the files in programs I start.
     let size = host.Sys.recvmsg(s.fd, mut header, 0x4000_0040i32) catch {
         std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => {
             return Got.Nothing
@@ -106,7 +106,7 @@ pub fn Stream.write(mut s: Stream, bytes: [u8], file: i32) -> u64
     needs { host.Sys } fails { std.os.Errno } {
     assert bytes.len > 0u64
     if file < 0i32 { return give(s.fd, bytes)? }
-    // `memcpy` of nothing gives an address only for bytes that we may change.
+    // `memcpy` of nothing gives an address only for bytes that I may change.
     let block: [u8; 64] = [0u8; 64]
     let zero: [u8; 1] = [0u8]
     assert bytes.len <= 64u64

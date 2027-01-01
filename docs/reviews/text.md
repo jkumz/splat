@@ -4,8 +4,8 @@
 
 ## Decision
 
-1. **Text tool: HarfBuzz alone, called from Blood, loaded only when the tool is first used.** No FreeType, no fontconfig, no C of our own. It costs about 170 kB, and nothing in sessions without text [M].
-2. **Finding fonts: our own directory scan in Blood**, which reads a few kB per file.
+1. **Text tool: HarfBuzz alone, called from Blood, loaded only when the tool is first used.** No FreeType, no fontconfig, no C of my own. It costs about 170 kB, and nothing in sessions without text [M].
+2. **Finding fonts: my own directory scan in Blood**, which reads a few kB per file.
 3. **Digits, icons, tooltips, size readout and help: outlines stored in the program as constants**, about 17.5 kB, shared and read-only. No font is opened for the toolbar.
 4. **The result is stored as outlines in font units.** Drawing, moving, recolouring, resizing, undo and export never call HarfBuzz.
 
@@ -15,13 +15,13 @@ Memory does not argue against HarfBuzz, and quality argues for it. Without shapi
 
 "Added private" is the extra over the same program without text.
 
-| Option | Added private | Our code | Quality | Risk |
+| Option | Added private | My code | Quality | Risk |
 |---|---|---|---|---|
 | **A. HarfBuzz, loaded on demand** | 0 until used, then 152 kB, 16 kB for the first font, 4 to 24 kB per further font [M] | about 1,500 lines [E], of which about 160 are the library calls [M] | Correct for every script with a font | Needs HarfBuzz 7.0. Allocates during editing |
 | B. HarfBuzz linked normally | The same 140 kB, but always, and 0.6 ms at start [M] | 40 lines fewer | Same | Program will not start if the library is missing |
 | C. HarfBuzz, FreeType and fontconfig, as in `pkg/ui` | A, plus about 515 kB for fontconfig start and 80 kB for one match, fallback and family list [M]. FreeType took 976 kB for one CJK font [M] | about 1,300 [E] | Same, and follows the user's fontconfig aliases | Three libraries reading fonts instead of one |
 | D. `pkg/text/font`, no shaping | 20 to 36 kB [M] | about 1,200 [E] | Right for Latin, Cyrillic, Greek, CJK. Wrong for Thai, Arabic, Hindi and more. No CFF fonts | Users see misspelled text |
-| E. D plus our own CFF reader and general GSUB/GPOS | about 50 kB [E] | 4,000 to 5,000 [E] | Thai good. Arabic fair. Indic, Khmer, Myanmar still wrong | Large new parser of outside data |
+| E. D plus my own CFF reader and general GSUB/GPOS | about 50 kB [E] | 4,000 to 5,000 [E] | Thai good. Arabic fair. Indic, Khmer, Myanmar still wrong | Large new parser of outside data |
 | F. A full shaper in Blood | about 60 kB [E] | 9,000 or more [E] | Goal: same as HarfBuzz | Months. HarfBuzz's script rules alone are 9,738 lines including tables [M] |
 | G. Only built-in outlines | 0, shared pages [M] | 300 [E] | Fixed English text and digits only | Cannot serve the text tool |
 
@@ -32,14 +32,14 @@ Why not D for simple scripts and HarfBuzz for the rest: two paths to test, D can
 ## What was measured
 
 ### HarfBuzz from Blood
-- `ws/lazy` opens `libharfbuzz.so.0` with `dlopen` and calls it through Blood's `@indirect` functions. It shapes Thai and collects outlines into a fixed array. The normally linked twin, `ws/hb`, does the same for Latin, Thai (two fonts), Arabic, Hindi and Chinese/Japanese. No C of ours in either.
+- `ws/lazy` opens `libharfbuzz.so.0` with `dlopen` and calls it through Blood's `@indirect` functions. It shapes Thai and collects outlines into a fixed array. The normally linked twin, `ws/hb`, does the same for Latin, Thai (two fonts), Arabic, Hindi and Chinese/Japanese. No C of mine in either.
 - Private memory: 332 kB before, 484 kB loaded, 500 kB after shaping Thai.
-- Loading also brings in FreeType, GLib, Graphite, PCRE and image libraries, because Ubuntu builds HarfBuzz that way. We call none of them. If no other program uses them, about 2 MB of clean library pages also belong to us; the system can drop those.
+- Loading also brings in FreeType, GLib, Graphite, PCRE and image libraries, because Ubuntu builds HarfBuzz that way. I call none of them. If no other program uses them, about 2 MB of clean library pages also belong to Splat; the system can drop those.
 - One 17-glyph Thai line: 41 to 92 us the first time, about 10 us after. Editing can reshape everything on every key.
 - Heap use per line: peak 8 to 31 kB. For 1,088 glyphs, 72 kB. The first use of a font makes 70 to 110 allocations.
 
 ### Pure-Blood font code in the Blood tree
-| Piece | Useful? | Can we import it? |
+| Piece | Useful? | Can I import it? |
 |---|---|---|
 | `pkg/text/font` | Outlines, metrics, cmap, `kern`, names. No GSUB, GPOS, CFF or variable fonts [S] | **Not from the 0.0.26 release.** It is in the source tree but not in the v0.0.26 tag; the lock command says "not found". Works as a copied folder |
 | `ui.tokens` | Right-to-left ordering (`bidi.blood`) | Yes, from the 0.0.26 tag. No C linked, checked with `ldd` [M] |
@@ -78,14 +78,14 @@ See `pic.png`: left is shaped, right is not.
 
 ### Finding fonts
 - Reading only the table directory, `name` and `OS/2` of 460 files (488 faces, 265 families): **2 ms from cache, 55 ms after the files were pushed out of it**, 20 kB private [M, C probe]. A sleeping hard disk will be slower [E].
-- HarfBuzz can do the same scan, with no parser of ours, in 13 ms. Asking it for weight and slant raised that to about 100 ms.
+- HarfBuzz can do the same scan, with no parser of mine, in 13 ms. Asking it for weight and slant raised that to about 100 ms.
 - The `OS/2` script bits claim too much but missed nothing here. 80 faces claimed Devanagari and 15 had it; 42 claimed Thai and 22 had it. Use the bits to skip fonts, then ask the font itself.
 
 ### Security
-- HarfBuzz is fuzzed by its own project, with shaping and drawing targets [S]. Our small run of 600 damaged fonts gave no crash in HarfBuzz or in `text/font`, and nothing took longer than 4 ms [M]. That is a smoke test, not proof.
-- Two 2026 flaws (CVE-2026-113679, out-of-bounds write, and CVE-2026-113680, crash) are in HarfBuzz's experimental WebAssembly shaper, versions 8.0.0 to 14.6.0. Debian does not build it. **We ask for the shaper named `ot` only**, so neither it nor Graphite can be chosen by a font.
-- CVE-2026-22693 is a crash when memory runs out, before 12.3.0. CVE-2023-25193 is slow input, up to 6.0.0, which we do not accept anyway.
-- FreeType had CVE-2025-27363: memory overwrite in variable fonts, possible code execution, reported as possibly exploited. Not calling FreeType keeps us out of that code.
+- HarfBuzz is fuzzed by its own project, with shaping and drawing targets [S]. My small run of 600 damaged fonts gave no crash in HarfBuzz or in `text/font`, and nothing took longer than 4 ms [M]. That is a smoke test, not proof.
+- Two 2026 flaws (CVE-2026-113679, out-of-bounds write, and CVE-2026-113680, crash) are in HarfBuzz's experimental WebAssembly shaper, versions 8.0.0 to 14.6.0. Debian does not build it. **I ask for the shaper named `ot` only**, so neither it nor Graphite can be chosen by a font.
+- CVE-2026-22693 is a crash when memory runs out, before 12.3.0. CVE-2023-25193 is slow input, up to 6.0.0, which I do not accept anyway.
+- FreeType had CVE-2025-27363: memory overwrite in variable fonts, possible code execution, reported as possibly exploited. Not calling FreeType keeps me out of that code.
 - Fonts come from system folders and the user's own folders. Whoever can write there can usually already run programs as the user. The leftover risk is a font downloaded and installed on purpose.
 
 ## Version one
@@ -98,7 +98,7 @@ See `pic.png`: left is shaped, right is not.
 | Colour emoji | Shown in one colour if some font has an outline, else as a box, with a notice. Stock shows colour |
 | Input methods | Already decided for X11 in phase 0. Chinese, Japanese and Korean can be pasted, not typed. **Thai typing needs none**: the keyboard layout sends the characters |
 | Translated tooltips | Stock's Thai file has 439 of 634 texts. Later: shape them at build time with the same record format, so no run-time cost |
-| Fontconfig rules and aliases | The user picks a real family. "Sans" uses our own preference list |
+| Fontconfig rules and aliases | The user picks a real family. "Sans" uses my own preference list |
 | Vertical text, justification, font feature switches | Stock has none either |
 | Explicit direction control characters | Ignored. Normal mixed text works |
 | Hinting | Outlines are unhinted, so small text looks slightly softer |
@@ -159,7 +159,7 @@ The header holds everything a repaint needs, so a missing font later changes not
 5. Shape each run with script, direction and the text around it, using the `ot` shaper only. Read glyphs and positions once, check counts, and copy them.
 6. Collect each different glyph once through the draw callbacks into the point buffer. Callbacks check the limit and set a flag; they never stop the program.
 7. Put runs in visual order, lines under each other. Align in the widest line's box, with stock's 5 px margin.
-8. Draw with our tile: the same pixels as after commit. The caret comes from glyph clusters.
+8. Draw with my tile: the same pixels as after commit. The caret comes from glyph clusters.
 
 **On commit:** write the payload, close all fonts, keep the font list. **On repaint and export:** read the payload, scale, fill. No library call.
 
@@ -186,9 +186,9 @@ The memory rule: HarfBuzz allocates while text is edited. This exception is alre
 
 ## Licences
 
-- **Icons:** the README in `data/img/material` and the main README both say Apache-2.0, Google's Material icons. Ship the licence text and say that we changed the format. Some icons (pixelate, for example) are Flameshot's own additions or edits, under the same folder statement.
+- **Icons:** the README in `data/img/material` and the main README both say Apache-2.0, Google's Material icons. Ship the licence text and say that I changed the format. Some icons (pixelate, for example) are Flameshot's own additions or edits, under the same folder statement.
 - **Logo:** Free Art License 1.3, which is copyleft. Keep it as a separate file with its licence, not mixed into the icon table.
-- **Letters and digits:** from Noto Sans, SIL Open Font License 1.1. Bundling with software is allowed, and the copyright line, licence notice and licence text must be included. Call our table by a neutral name. The licence FAQ treats a cut-down font as a modified version, so the table itself stays under that licence.
+- **Letters and digits:** from Noto Sans, SIL Open Font License 1.1. Bundling with software is allowed, and the copyright line, licence notice and licence text must be included. Call my table by a neutral name. The licence FAQ treats a cut-down font as a modified version, so the table itself stays under that licence.
 - **Material Symbols** is also Apache-2.0. Not needed.
 - **HarfBuzz** is loaded from the system and not shipped.
 
@@ -196,9 +196,9 @@ The memory rule: HarfBuzz allocates while text is edited. This exception is alre
 
 Tools for tests only: Python with uharfbuzz, freetype-py, fontTools.
 
-1. **Shaping:** 3,000 words for each of 15 scripts and fonts. Glyph numbers, positions and outline points equal uharfbuzz *using the same library version*. This tests our splitting and copying, not HarfBuzz.
-2. **Picture:** our fill against FreeType at 16 times the size, averaged. Limit 16 of 255, as in `drawing.md`.
-3. **Outlines, second opinion:** `text/font` areas against ours for every TrueType glyph.
+1. **Shaping:** 3,000 words for each of 15 scripts and fonts. Glyph numbers, positions and outline points equal uharfbuzz *using the same library version*. This tests my splitting and copying, not HarfBuzz.
+2. **Picture:** my fill against FreeType at 16 times the size, averaged. Limit 16 of 255, as in `drawing.md`.
+3. **Outlines, second opinion:** `text/font` areas against mine for every TrueType glyph.
 4. **Thai list by eye:** ที่ นี้ น้ำ ปู่ ปี่ ฟ้า ญู ฐุ กุ้ง เก้า in four Thai fonts. A Thai reader should look once.
 5. **Mixed text:** Thai, Arabic, digits and Latin on one line; compare the order with an independent bidi tool.
 6. **Font list:** families equal `fc-list` for the same folders. Damaged, empty, looping, unreadable and 3,000-file folders.
@@ -212,7 +212,7 @@ Tools for tests only: Python with uharfbuzz, freetype-py, fontTools.
 
 - **Old systems.** Ubuntu 22.04 has HarfBuzz 2.7.4 and Debian 12 has 6.0.0: both too old. Ubuntu 24.04 (8.3.0) and Debian 13 (10.2.0) work. Supporting 6.0 needs an older drawing call as a second path; not measured.
 - **`@indirect` has no type check.** A wrong signature corrupts memory. Keep all of them in one file, tested against the header.
-- Stock's look depends on Qt's font choice for "Sans" and on its hinting. Our default may be a different font.
+- Stock's look depends on Qt's font choice for "Sans" and on its hinting. My default may be a different font.
 - Whether right-to-left text flips left alignment in stock was not checked.
 - Unshaped percentages depend on the word lists (wordfreq, PyThaiNLP) and one font per script, except Thai.
 - The Blood scanner, fallback order and editor are estimates, not built. The probes cover the library calls, outlines and the scan in C.

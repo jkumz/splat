@@ -37,7 +37,7 @@ fn Desk.on_board(mut d: Desk) needs { host.Sys, std.os.Libc } fails { way.Error 
             d.link.meet(object, Kind.Bid)?
             d.pasting.best[(object - THEIRS).to_u64()] = TEXT_TYPES.len
         }
-        // Something is dragged over us. We want nothing of it.
+        // Something is dragged over me. I want nothing of it.
         1u32 => {
             for _ in 0u64..4u64 { let _ = d.link.word()? }
             let object = d.link.word()?
@@ -84,7 +84,7 @@ pub fn Desk.ask_text(mut d: Desk) -> Option<i32>
     let best = d.pasting.best[(object - THEIRS).to_u64()]
     if best >= TEXT_TYPES.len { return .None }
     let (ours, theirs) = host.pipe() catch { _ => return .None }
-    // The end for the writer must close here, or we would never see the end of the text.
+    // The end for the writer must close here, or I would never see the end of the text.
     defer { host.close(theirs) }
     errdefer { host.close(ours) }
     d.link.begin(object, 1u32)?

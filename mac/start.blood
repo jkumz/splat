@@ -177,7 +177,7 @@ pub fn Starter.save_memory(s: Starter) needs { std.sys.Env, Start } {
 /// impossible.
 pub fn Starter.begin_again(s: Starter) needs { Start } {
     assert s.state[PATH] != 0u64
-    // The hotkey may still be ours for a moment.
+    // The hotkey may still be mine for a moment.
     let _ = Start.set(c"SPLAT_AGAIN", c"1", 1i32)
     let failed = Start.replace(s.state[PATH], word_at(Start.arguments()))
     assert failed == -1i32

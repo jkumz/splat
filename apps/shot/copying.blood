@@ -1,5 +1,5 @@
 /// Putting the picture on the clipboard: the capture makes a file, and a program that
-/// stays takes it over. That is the resident, or else a small copy of ourselves (`splat hold`).
+/// stays takes it over. That is the resident, or else a small copy of myself (`splat hold`).
 namespace shot
 
 const ANSWER_MS: u64 = 2_000u64
@@ -127,7 +127,7 @@ pub fn find_resident() -> i32
     find_door("_SHOT_RESIDENT")?
 }
 
-/// Connects to the program of ours that owns a selection. Its window tells where to knock.
+/// Connects to the program of mine that owns a selection. Its window tells where to knock.
 pub fn find_door(selection: str) -> i32
     needs { std.os.Libc, x11.Kernel, std.sys.Env, std.sys.Fs, host.Sys }
     fails { Failure, x11.Error, std.os.Errno } {
@@ -149,7 +149,7 @@ pub fn find_door(selection: str) -> i32
             std.text.push_byte(mut name, letter)
         }
     }
-    // Only an abstract name can be ours.
+    // Only an abstract name can be mine.
     if name.byte(0u64) != 64u8 { fail Failure.NoServer }
     let resident = host.connect_to(name, true, ANSWER_MS)?
     if host.is_from(resident, user()) { return resident }

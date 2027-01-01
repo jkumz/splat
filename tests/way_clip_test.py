@@ -10,7 +10,7 @@ sys.path[:0] = [packages, os.path.dirname(os.path.abspath(__file__))]
 import paged
 from wayland_rig import Client, sway, text, words
 PNG = b"\x89PNG\r\n\x1a\n"
-# Holders whose parent ended come to us, so that we can count and stop them.
+# Holders whose parent ended come to me, so that I can count and stop them.
 assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
 
 class Board(Client):

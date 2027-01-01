@@ -1,4 +1,4 @@
-/// The selector on Wayland. The compositor shows the captured picture and darkens it. We draw
+/// The selector on Wayland. The compositor shows the captured picture and darkens it. I draw
 /// only the pixels that differ from that.
 namespace shot
 
@@ -257,7 +257,7 @@ priv fn Cover.paint(mut s: Cover)
 }
 
 /// Tells the compositor what to darken. Gives the part that it leaves, which may be a few pixels
-/// larger than the selection: its units can be larger than a pixel. The pixels between are ours.
+/// larger than the selection: its units can be larger than a pixel. The pixels between are mine.
 /// They lie in the same squares as the selection's border, so they are drawn whenever it moves.
 priv fn Cover.darken(mut s: Cover) -> raster.Rect
     needs { host.Sys, std.os.Libc } fails { way.Error } {

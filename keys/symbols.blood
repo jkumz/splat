@@ -26,7 +26,7 @@ pub fn Reader.read_key(mut r: Reader) needs { std.os.FdAtSys } fails { keys.Erro
     }
     if sign != CLOSE { fail keys.Error.Broken }
     r.need(SEMICOLON)?
-    // Keys out of reach and keys without any symbol for us take no room.
+    // Keys out of reach and keys without any symbol for me take no room.
     let real = code ?? KEYS
     let useful = given.key.has_virtual
     for i in symbols..r.symbols.len() { if r.symbols[i] != SYMBOL_NONE { useful = true } }

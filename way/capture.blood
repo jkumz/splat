@@ -1,4 +1,4 @@
-/// Takes pictures of whole monitors. The compositor writes them into one file of ours, by the
+/// Takes pictures of whole monitors. The compositor writes them into one file of mine, by the
 /// newer of the two protocols that it offers.
 namespace way
 
@@ -218,7 +218,7 @@ priv fn Desk.fetch(mut d: Desk, i: u64, pool: u32, newer: bool)
     d.link.begin(frame, 1u32)?
     d.link.put(buffer)
     d.link.finish()
-    // Our buffer holds nothing yet, so all of it is wanted.
+    // My buffer holds nothing yet, so all of it is wanted.
     d.link.begin(frame, 2u32)?
     d.link.put(0u32)
     d.link.put(0u32)
@@ -245,7 +245,7 @@ fn Desk.on_take(mut d: Desk) fails { way.Error } {
     fail way.Error.Broken
 }
 
-/// Remembers the best format that we can read.
+/// Remembers the best format that I can read.
 priv fn Desk.offer_format(mut d: Desk, i: u64, format: u32) -> bool {
     assert i < d.count
     for k in 0u64..FORMATS_MAX {
@@ -290,7 +290,7 @@ priv fn Desk.on_picture(mut d: Desk, i: u64) fails { way.Error } {
     }
 }
 
-/// "Ready" before we asked for a copy would leave us with an empty picture.
+/// "Ready" before I asked for a copy would leave me with an empty picture.
 priv fn Desk.end_copy(mut d: Desk, i: u64, stage: Stage) fails { way.Error } {
     assert stage == Stage.Ready
     assert i < d.count

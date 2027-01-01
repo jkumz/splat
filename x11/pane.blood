@@ -1,4 +1,4 @@
-/// Ordinary windows of ours, which a window manager looks after: a pinned picture is one.
+/// Ordinary windows of mine, which a window manager looks after: a pinned picture is one.
 ///
 /// They get no background, so the display holds no picture for them unless a compositor runs.
 namespace x11
@@ -20,7 +20,7 @@ const EVENTS_PANE: u32 = 0x2_813Du32
 /// What window managers listen to on the root window.
 const EVENTS_MANAGER: u32 = 0x18_0000u32
 
-/// What happens to a window of ours. Places of the pointer are desktop pixels.
+/// What happens to a window of mine. Places of the pointer are desktop pixels.
 @derive(Copy)
 pub enum PaneEvent {
     Press { window: u32, button: u8, x: i64, y: i64, time: u32 }
@@ -153,7 +153,7 @@ pub fn Connection.tell_manager(mut c: Connection, window: u32, kind: u32, data: 
     x11.Wire.send(c.out[0u64..44u64])?
 }
 
-/// Sends the message in `head` back, which tells the window manager that we are alive.
+/// Sends the message in `head` back, which tells the window manager that I am alive.
 pub fn Connection.answer_ping(mut c: Connection) needs { x11.Wire } fails { x11.Error } {
     assert (c.head[0u64] & 127u8) == 33u8
     assert c.root != 0u32

@@ -1,7 +1,7 @@
 """python3 wish_test.py PRESS_CHECK [ROUNDS]: when the emoji window is opened.
 
-The rule, from tries on a Mac: 200 ms after we came in front, once, and only while we still are.
-Nothing if we are not in front within a second."""
+The rule, from tries on a Mac: 200 ms after I came in front, once, and only while I still am.
+Nothing if I am not in front within a second."""
 import random
 import subprocess
 import sys

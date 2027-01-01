@@ -235,7 +235,7 @@ priv fn run(o: Options)
     if o.gui {
         let rest = draw(o, opening)?
         say(rest.words)
-        // The other program takes our place, so it is told even if it starts slowly.
+        // The other program takes my place, so it is told even if it starts slowly.
         let _ = mac.System.alarm(0u32)
         if rest.script.len() == 0u64 { return }
         if is_practice() { say(rest.script) } else { mac.become_shell(rest.script) }
@@ -248,7 +248,7 @@ priv fn run(o: Options)
     if std.sys.Env.var("SPLAT_STATS") is .Some(_) { say_footprint() }
 }
 
-/// The picture is safe, whoever has closed our output.
+/// The picture is safe, whoever has closed my output.
 priv fn say(words: str) needs { std.sys.Stdio } {
     assert words.len() < 65_536u64
     if words.len() > 0u64 { std.sys.Stdio.write_out("${words}\n") catch { _ => () } }

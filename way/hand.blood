@@ -37,7 +37,7 @@ pub struct Hand {
     pub inside: Option<u64>
     x: i64
     y: i64
-    /// Allows us to set the pointer's shape.
+    /// Allows me to set the pointer's shape.
     serial: u32
     shape: u32
     /// What the wheel or a finger moved since the last step, and within this frame.
@@ -50,7 +50,7 @@ pub struct Hand {
     next_ns: u64
     rate: i64
     delay_ms: i64
-    /// Our question whether the compositor keeps up, or 0. Held keys wait for the answer.
+    /// My question whether the compositor keeps up, or 0. Held keys wait for the answer.
     question: u32
     events: Vec<Event>
     first: u64

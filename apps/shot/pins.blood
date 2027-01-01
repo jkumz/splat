@@ -17,7 +17,7 @@ const PIN_BROKEN: u32 = 0x80_8080u32
 const BLOCK_BYTES: u64 = pin.BLOCK * pin.BLOCK_ROWS * 4u64
 const KEY_ESCAPE: u32 = 0xFF1Bu32
 
-/// The server's numbers for the names we use.
+/// The server's numbers for the names I use.
 @derive(Copy)
 struct PinNames {
     protocols: u32
@@ -131,7 +131,7 @@ priv fn open_pins(address: x11.Address, smooth: bool, move tile: raster.Tile) ->
     }
 }
 
-/// Lets later captures find us. If another program already shows pins here, ours stay without a
+/// Lets later captures find me. If another program already shows pins here, mine stay without a
 /// door, and later ones go there.
 priv fn open_door(mut c: x11.Connection) -> i32
     needs { x11.Wire, std.os.Libc, std.sys.Random, host.Sys } fails { x11.Error, std.os.Errno } {
@@ -334,7 +334,7 @@ pub fn Pins.paint_strip(mut p: Pins, i: u64)
     if end >= damage.bottom { p.pins[i].damage = NO_AREA }
 }
 
-/// The line around the picture, and whatever more the window manager gave us.
+/// The line around the picture, and whatever more the window manager gave me.
 pub fn Pins.paint_line(mut p: Pins, one: Pin, strip: raster.Rect)
     needs { x11.Wire } fails { x11.Error } {
     let picture = one.picture()

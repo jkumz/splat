@@ -112,9 +112,9 @@ I ran both, and I recommend A. It is honest, and capture stays available on the 
 `clicked` can arrive while the host's menu still holds the pointer or is still on screen. In GNOME, `clicked` came before `closed`. [ran] In KDE, `closed` came first, in the same 10 ms. [ran] After a menu click, wait a short time (suggest 150 ms; chosen, not measured), then grab, and retry if the grab fails. Left click does not have this problem.
 
 ## 4. Minimum set that works in all hosts
-"All hosts" means those in the evidence table. swaybar never shows a menu. **We call** `RegisterStatusNotifierItem`, in `s` (our unique name), out empty. Destination and interface `org.kde.StatusNotifierWatcher`, path `/StatusNotifierWatcher`.
+"All hosts" means those in the evidence table. swaybar never shows a menu. **I call** `RegisterStatusNotifierItem`, in `s` (my unique name), out empty. Destination and interface `org.kde.StatusNotifierWatcher`, path `/StatusNotifierWatcher`.
 
-**We serve at `/StatusNotifierItem`, interface `org.kde.StatusNotifierItem`**
+**I serve at `/StatusNotifierItem`, interface `org.kde.StatusNotifierItem`**
 
 | Property | Type | Value |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ I ran both, and I recommend A. It is honest, and capture stays available on the 
 
 Signals, only if the icon or status changes: `NewIcon` (empty), `NewStatus` (`s`).
 
-**We serve at `/MenuBar`, interface `com.canonical.dbusmenu`**
+**I serve at `/MenuBar`, interface `com.canonical.dbusmenu`**
 
 | Member | In | Out |
 | --- | --- | --- |
@@ -147,7 +147,7 @@ Signals, only if the icon or status changes: `NewIcon` (empty), `NewStatus` (`s`
 
 Item properties: root has `children-display` `s` = `submenu`. Entries have `label` `s`. Separators have `type` `s` = `separator`. Use exact types, because GNOME checks them. [read] `dbusMenu.js`
 
-**We serve on both objects**
+**I serve on both objects**
 - `org.freedesktop.DBus.Properties`: `Get` `ss` -> `v`, `GetAll` `s` -> `a{sv}`
 - `org.freedesktop.DBus.Introspectable`: `Introspect` -> `s`, also on `/`
 - `org.freedesktop.DBus.Peer`: `Ping`
@@ -217,7 +217,7 @@ Exec=/usr/bin/<program> <resident option>
 - Prepare the capture object **before** `RequestName`, because queued calls arrive as soon as the name is owned.
 - Autostart uses a plain `Exec` of the resident in `/etc/xdg/autostart/` or `~/.config/autostart/`. Do not add a delay. The watcher rule in section 1 handles a panel that starts later. i3 does not read this directory itself [known], so document an `exec` line.
 
-**When to use `NO_AUTO_START`:** set it for the tray watcher and for "is it running?" or "quit" commands. Leave it off for notifications, and for capture commands to our own resident, so that they start it.
+**When to use `NO_AUTO_START`:** set it for the tray watcher and for "is it running?" or "quit" commands. Leave it off for notifications, and for capture commands to my own resident, so that they start it.
 
 ## 8. Test plan
 **Automatic, with fakes (private bus from `dbus-run-session`)**

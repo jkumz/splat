@@ -64,7 +64,7 @@ pub struct Trace {
     priv slow: [u64; 6]
     /// When the oldest key was pressed that is not on the screen yet, or 0.
     priv key_ns: u64
-    /// How often another window had the keyboard and we took it back.
+    /// How often another window had the keyboard and I took it back.
     priv lost: u64
 }
 

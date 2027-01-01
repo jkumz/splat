@@ -1,4 +1,4 @@
-"""`splat full` against a compositor of ours that lies, stops, splits and floods.
+"""`splat full` against a compositor of mine that lies, stops, splits and floods.
 Usage: way_hostile_test.py SHOT [SEEDS]"""
 import array, io, mmap, os, random, socket, struct, subprocess, sys, tempfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor

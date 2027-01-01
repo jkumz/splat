@@ -1,4 +1,4 @@
-/// Local sockets between our own programs, with an open file in a message, and starting the
+/// Local sockets between my own programs, with an open file in a message, and starting the
 /// program that shows the pins.
 ///
 /// macOS has no local sockets that keep messages apart, so every message has a fixed size. All
@@ -193,7 +193,7 @@ priv fn listen_as(name: str) -> Line needs { Local, System } fails { Error } {
     let fd = Local.socket(LOCAL, STREAM, 0i32)
     if fd < 0i32 { fail Error.Memory }
     let line = line_from(fd, 1_000u64)?
-    // We hold the lock, so whoever made this file is gone.
+    // I hold the lock, so whoever made this file is gone.
     let _ = Local.unlink(address[2u64..ADDRESS_SIZE])
     if Local.bind(fd, address, size) != 0i32 || Local.listen(fd, 8i32) != 0i32 {
         line.close()
@@ -226,14 +226,14 @@ pub fn Door.close(move d: Door) needs { System } {
 /// Something can be read, or the other side is gone.
 priv fn is_ready(fd: i32) -> bool needs { System } {
     assert fd >= 0i32
-    // `struct pollfd`: the number, then what we want to know, then what happened.
+    // `struct pollfd`: the number, then what I want to know, then what happened.
     let one: [i32; 2] = [fd, 1i32]
     let count = System.poll(mut one, 1u32, 0i32)
     assert count <= 1i32
     count == 1i32
 }
 
-/// Lets the system forget programs that we started and that have ended.
+/// Lets the system forget programs that I started and that have ended.
 pub fn forget_ended() needs { Start } {
     assert CHILDREN_MAX > 0u64
     for _ in 0u64..CHILDREN_MAX { if Start.look(-1i32, 0u64, DO_NOT_WAIT) <= 0i32 { return } }

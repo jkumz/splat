@@ -79,7 +79,7 @@ pub fn Encoder.memory_bytes(e: png.Encoder) -> u64 {
     e.flate.memory_bytes() + e.above.len() + e.filtered.len() + e.chunk.len()
 }
 
-/// Starts a picture. An unfinished earlier picture is abandoned, so an error never wedges us.
+/// Starts a picture. An unfinished earlier picture is abandoned, so an error never wedges me.
 pub fn Encoder.begin(mut e: png.Encoder, width: u64, height: u64, colour: png.Colour)
     needs { png.Sink } fails { png.Error } {
     assert e.chunk.len() == CHUNK_SIZE_MAX

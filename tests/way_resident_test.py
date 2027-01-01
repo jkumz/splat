@@ -171,7 +171,7 @@ def reap():
     return holders()
 
 def test_quit_race():
-    """Somebody else copies, or we do, in the moment when the resident quits. The last one wins."""
+    """Somebody else copies, or I do, in the moment when the resident quits. The last one wins."""
     chance = random.Random(4)
     for n in range(rounds * 2):
         r = Resident()
@@ -282,7 +282,7 @@ def test_selectors():
         assert p.wait(8) == 0, p.stderr.read()
         image = Image.open(io.BytesIO(paste()))
         assert image.size == (x.width, x.height) and not holders()
-        # The wall is what the picture shows, and nothing of our own.
+        # The wall is what the picture shows, and nothing of my own.
         screen = numpy.frombuffer(x.picture(), numpy.uint8).reshape(x.height, x.width, 4)[..., 2::-1]
         assert (numpy.asarray(image.convert("RGB")) == screen).all()
     r.end()

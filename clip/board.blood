@@ -1,4 +1,4 @@
-/// The clipboard owner on Wayland. Whoever pastes gives us a pipe, and gets the picture through
+/// The clipboard owner on Wayland. Whoever pastes gives me a pipe, and gets the picture through
 /// it a piece at a time, so that a slow reader holds up nobody.
 ///
 /// Every picture has a connection to the desktop of its own. It ends with the picture, or goes on
@@ -32,7 +32,7 @@ priv struct Sender {
     touched_ms: u64
 }
 
-/// What another program needs to go on with a picture. The files stay ours.
+/// What another program needs to go on with a picture. The files stay mine.
 pub struct Passed {
     pub file: i32
     pub size: u64
@@ -83,7 +83,7 @@ pub fn Board.is_busy(b: Board) -> bool {
 }
 
 /// Offers a picture over `socket`, a new connection. Takes over `file` and `socket`. `source` is
-/// 0, or the number of a picture that another program of ours offered there already.
+/// 0, or the number of a picture that another program of mine offered there already.
 ///
 /// The old picture stays on offer until the desktop confirms the new one.
 pub fn Board.offer(
@@ -106,7 +106,7 @@ pub fn Board.offer(
     if !good {
         // Who reads already gets nothing, and not a part.
         b.drop_picture(slot)
-        // The desktop may have taken the clipboard from the old picture before it refused us.
+        // The desktop may have taken the clipboard from the old picture before it refused me.
         b.hear_all(std.perf.now_ns() / 1_000_000u64)
         return false
     }
@@ -161,7 +161,7 @@ priv fn Board.load(mut b: Board, slot: u64, at: u64) -> bool
 /// be used here, so `leave` has to follow.
 pub fn Board.pass(mut b: Board, now_ms: u64) -> Option<Passed> needs { host.Sys, std.os.Libc } {
     let given: Option<u32> = .None
-    // Whoever asks in this moment is still served by us.
+    // Whoever asks in this moment is still served by me.
     for _ in 0u64..SENDERS {
         b.hear_all(now_ms)
         if b.current == NONE { return .None }

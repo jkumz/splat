@@ -198,7 +198,7 @@ def lies():
         def act(p):
             p.show()
             p.respond(0, answer)
-        # The last one does not fit into our buffer, so it is as good as none.
+        # The last one does not fit into my buffer, so it is as good as none.
         if i == len(bad) - 1:
             def act(p):
                 p.show()

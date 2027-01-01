@@ -50,7 +50,7 @@ priv fn show_shelf(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoErr
 }
 
 /// `wish START TIME...`: when the emoji window is asked for at START, and the loop looks at each
-/// TIME, `+` in front when we are the program in front. Prints when it is opened.
+/// TIME, `+` in front when I am the program in front. Prints when it is opened.
 priv fn show_wish(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed,
     std.Overflow } {
     let wish = mac.Wish.Asked { since: std.text.parse_u64(args[1u64])? }

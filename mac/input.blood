@@ -81,7 +81,7 @@ pub fn App.next(a: App, w: Wall, mut i: Input, mut s: Scribe, wait_ms: u64) -> O
     let event = if foreign { Event.Other } else if Hands.kind(e) == KEY_DOWN && s.is_on() {
         a.write(mut i, mut s, e)?
     } else { i.read(w, e)? }
-    // Ours are handled here. AppKit gets the rest, such as changes of the screen.
+    // Mine are handled here. AppKit gets the rest, such as changes of the screen.
     if event is .Other { Kit.send_event(a.app, e) }
     assert pool != 0u64
     .Some(event)

@@ -44,11 +44,11 @@ pub struct Connection {
     pub root: u32
     /// The whole desktop, all monitors together.
     pub desktop: raster.Rect
-    /// The first number we may name server objects with.
+    /// The first number I may name server objects with.
     pub resource: u32
     /// The name of the newest shared segment.
     priv segment: u32
-    /// A window of ours without a picture, and the server's time when its property last changed.
+    /// A window of mine without a picture, and the server's time when its property last changed.
     pub own: u32
     pub stamp: u32
     /// The keyboard's key numbers.
@@ -84,7 +84,7 @@ pub fn Connection.new() -> Connection {
 pub fn Connection.take(mut c: Connection, size: u64)
     needs { x11.Wire } fails { x11.Error } {
     assert size <= BUFFER_SIZE
-    // The server announced less than the fields we need.
+    // The server announced less than the fields I need.
     if size > c.left { fail x11.Error.Broken }
     x11.Wire.receive(mut c.in.slice_mut(0u64, size))?
     c.left -= size
@@ -160,7 +160,7 @@ priv fn Connection.read_setup(mut c: Connection, wanted: u64)
     assert c.desktop.bottom <= 65_535i64
 }
 
-/// Reads a screen's visuals and says if ours has the masks FF0000, FF00 and FF.
+/// Reads a screen's visuals and says if mine has the masks FF0000, FF00 and FF.
 priv fn Connection.find_visual(mut c: Connection, visual: u32, depths: u64) -> bool
     needs { x11.Wire } fails { x11.Error } {
     assert depths <= 255u64
@@ -206,7 +206,7 @@ pub fn Connection.arg16(mut c: Connection, at: u64, value: i64) {
 }
 
 /// Waits for the reply to the last request, dropping events. More than `size_max` bytes after
-/// the head is an error, so a wrong length cannot make us read for ever.
+/// the head is an error, so a wrong length cannot make me read for ever.
 pub fn Connection.reply(mut c: Connection, size_max: u64) needs { x11.Wire } fails { x11.Error } {
     assert c.left == 0u64
     for _ in 0u64..EVENTS_MAX {
@@ -240,7 +240,7 @@ pub fn Connection.reply(mut c: Connection, size_max: u64) needs { x11.Wire } fai
 priv fn Connection.keep_event(mut c: Connection) {
     assert c.queue_count <= QUEUE_MAX
     assert c.queue_first < QUEUE_MAX
-    // Only a change of a property of ours, not a deletion.
+    // Only a change of a property of mine, not a deletion.
     if (c.head[0u64] & 127u8) == 28u8 && c.head[16u64] == 0u8 {
         if get32(c.head, 4u64) == c.own { c.stamp = get32(c.head, 12u64) }
     }
@@ -270,7 +270,7 @@ pub fn Connection.read_event(mut c: Connection, wait_ms: u64) -> bool
     }
     if !x11.Wire.wait(wait_ms)? { return false }
     x11.Wire.receive(mut c.head)?
-    // Nobody waits for a reply here, so one would mean that we lost count.
+    // Nobody waits for a reply here, so one would mean that I lost count.
     if c.head[0u64] == 1u8 { fail x11.Error.Broken }
     if c.head[0u64] == 0u8 {
         c.late = LateError { code: c.head[1u64], sequence: get16(c.head, 2u64) }

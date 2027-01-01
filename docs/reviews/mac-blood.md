@@ -5,7 +5,7 @@
 ## Recommendations
 
 1. **Build on Linux every day, build and run on the Mac for proof.** The whole present program and two AppKit test programs cross-build here to arm64 Mach-O with a valid ad hoc signature [R]. The Mac then needs nothing installed to run them [G, M1].
-2. **Keep a reviewed list of allowed Apple symbols as our `.tbd` files.** lld accepts any name in the list. My generated list let `memfd_create` and `accept4` through; such a program links [R], and dyld would refuse it at start [G]. Do not copy Apple's SDK to Linux.
+2. **Keep a reviewed list of allowed Apple symbols as my `.tbd` files.** lld accepts any name in the list. My generated list let `memfd_create` and `accept4` through; such a program links [R], and dyld would refuse it at start [G]. Do not copy Apple's SDK to Linux.
 3. **Mark every foreign symbol with `@target(os: ...)`.** The compiler then refuses a build that can reach a Linux symbol on macOS [R]. This guard works without any symbol list.
 4. **Two programs, shared packages.** Keep `apps/shot` for Linux, add `apps/shot_mac`. A `Dep` has no target field, and the two programs share logic, not system calls.
 5. **Use `pkg/objc`, not `pkg/ui`.** `pkg/objc` is Blood only. `pkg/ui` is Objective-C and Metal in two files of over 7,000 lines each.
@@ -13,7 +13,7 @@
 7. **Own `mmap` for every large buffer, `munmap` when done.** Freed large `malloc` blocks stay counted on macOS [S]. Never leave a capture in `Vec`.
 8. **Keep the selector a child process.** AppKit, fonts and capture memory then end with it. This is the only sure way back to a small resident.
 9. **One `kqueue` replaces `signalfd`, child signals and `poll`.** Feed it to the run loop through one `CFFileDescriptor`.
-10. **CoreText replaces HarfBuzz and the font scan.** The outline callback has the same buffer shape as ours [R, compiles].
+10. **CoreText replaces HarfBuzz and the font scan.** The outline callback has the same buffer shape as mine [R, compiles].
 11. **Sign with one fixed certificate made on the Mac before the first real use.** With ad hoc signing the Screen Recording permission is lost at every rebuild [D, M7].
 12. **A person must grant Screen Recording once.** No honest script can do it on a normal Mac. A hosted macOS 26 runner has it already granted [D].
 
@@ -24,7 +24,7 @@
 | Target | `macos-arm64`, CPU apple-m1, lowest system 15.0 (`docs/blood-defaults.md:83`). `MACOSX_DEPLOYMENT_TARGET` may lower it to 14.4 [S] |
 | Plain `blood build --target macos-arm64` on Linux | Compiles, then fails at the link: clang hands the options to GNU ld [R] |
 | With a wrapper as `BLOOD_CC` | Links. The wrapper adds `-fuse-ld=ld64.lld -isysroot sdk -Wl,-platform_version,macos,15.0,26.0` [R] |
-| SDK | None. One short text file per library names the symbols we use. Foundation's file must re-export `libobjc.A.dylib`, as Apple's does [R] |
+| SDK | None. One short text file per library names the symbols I use. Foundation's file must re-export `libobjc.A.dylib`, as Apple's does [R] |
 | Signing | Blood signs every Apple image itself (`compiler/drive_core/toolchain/link_exec.blood:1087`, `link_apple.blood:905`). No `codesign` needed [S] |
 | Is the signature right? | I recomputed every page hash: none wrong. Flags 0x20002, ad hoc and linker-signed; name = file name [R] |
 
@@ -46,7 +46,7 @@
 All of these are in `probe` or `parts`, pass `blood check` and link [R]. Behaviour is for M2 to M5.
 
 ```
-@derive(Copy) @repr(transparent) pub struct Object { priv raw: u64 }     // our handle, not owned
+@derive(Copy) @repr(transparent) pub struct Object { priv raw: u64 }     // my handle, not owned
 @derive(Copy) @repr(C) pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 
 @target(os: "macos")
@@ -59,7 +59,7 @@ pub extern service Kit {
     fn bounds(display: u32) -> Rect = "CGDisplayBounds"                    // C function
     @c_symbol("NSDefaultRunLoopMode") fn mode() -> std.ffi.Ptr<Object>     // constant: .read()
     @objc_block("once") fn on_content(f: (u64, u64) -> ()) -> objc.OnceBlock<fn(u64, u64) -> ()>
-    @c_symbol("probe_action")                                              // address of our export
+    @c_symbol("probe_action")                                              // address of my export
     fn action_call() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, Object) -> ()>
 }
 @c_fn("probe_action")
@@ -78,9 +78,9 @@ pub fn on_action(_this: std.ffi.Ptr<u8>, _name: objc.ObjcSel, sender: Object) { 
 - **Struct passing is right.** `Rect` goes in four floating registers, `Point` in two, and a returned `CGRect` comes the same way. The IR has the same types as clang's for `arm64-apple` [R]. There is no `objc_msgSend_stret` on arm64 [S].
 - **A capturing closure works only as a block.** Everything else is a `@c_fn` with the C name. A function type with a struct needs `move Rect` in it [R].
 - **Blocks can run on another thread.** ScreenCaptureKit's does. Captures must be copyable. A "once" block called twice stops the program (`docs/guide/ffi.md`) [S]. In `parts` the block retains the object and writes its address to a pipe; the main loop reads it.
-- **Main thread.** Blood's `main` runs on the real main thread and starts no other [S]. Keep all AppKit calls there. `pkg/objc/main_thread.blood` has a queue helper; we do not need it.
+- **Main thread.** Blood's `main` runs on the real main thread and starts no other [S]. Keep all AppKit calls there. `pkg/objc/main_thread.blood` has a queue helper; I do not need it.
 - `provide` for a foreign service belongs in `main` and in each `@c_fn`. Other functions say `needs { Kit }`.
-- Ownership is by hand. `alloc`, `new`, `copy` and `Create` give one reference for us to release. Keep one small wrapper per kind with a `release`, or use `pkg/objc/retained.blood`.
+- Ownership is by hand. `alloc`, `new`, `copy` and `Create` give one reference for me to release. Keep one small wrapper per kind with a `release`, or use `pkg/objc/retained.blood`.
 
 ### What pkg/ui teaches (`pkg/ui/mac/shell_mac.m`)
 
@@ -114,13 +114,13 @@ Nothing there can be reused as code.
 | `munmap` | Falls at once. Use this [D, M3] |
 | `madvise(7)`, MADV_FREE_REUSABLE | Falls, mapping stays. Blood's own slabs use it (`slab.blood:52-59`). For a buffer used again soon |
 | `madvise(5)`, MADV_FREE | Pages stay counted until the system is short. Do not use |
-| `vm_deallocate` | Same as `munmap` for our memory. Not needed |
+| `vm_deallocate` | Same as `munmap` for my memory. Not needed |
 
 Pages are 16 KiB. Strips must be a multiple of that, or neighbours keep pages alive. Blood gives no public slice over foreign memory, so copy strips with `memcpy` between a map and a fixed buffer. `parts` does so [R, compiles].
 
-**In `std.os` on macOS.** `FdAtSys` has open, openat, read, pread, write, pwrite, lseek, stat (`std/os/fd.blood:31-59`). `poll` exists. `KqueueSys` exists (`std/os/poll.blood:141`). `getdents64` answers ENOSYS (`fd.blood:90-92`), so `typeset/fonts.blood:151` would find no font. Flags and errno are per target when we use the std names. Our own literals are not.
+**In `std.os` on macOS.** `FdAtSys` has open, openat, read, pread, write, pwrite, lseek, stat (`std/os/fd.blood:31-59`). `poll` exists. `KqueueSys` exists (`std/os/poll.blood:141`). `getdents64` answers ENOSYS (`fd.blood:90-92`), so `typeset/fonts.blood:151` would find no font. Flags and errno are per target when I use the std names. My own literals are not.
 
-## 4. Our files
+## 4. My files
 
 ### Portable or not
 
@@ -145,7 +145,7 @@ New for macOS [G]: window and input 700, capture 300, pasteboard 120, menu bar, 
 | `sockaddr_un` | Length byte, family byte, path of 104 bytes. `$TMPDIR` is long, so check the length |
 | `msghdr`, 56 bytes | 48 bytes: `iovlen` and `controllen` are 32-bit |
 | `cmsghdr`, 16 bytes, file at 16 | 12 bytes, file at 12, length 16. `SOL_SOCKET` is 0xffff |
-| `accept4`, `dup3`, `SOCK_CLOEXEC`, `MSG_CMSG_CLOEXEC` | `accept`, `dup2`, then `fcntl(FD_CLOEXEC)`. Safe: one thread, and we alone spawn |
+| `accept4`, `dup3`, `SOCK_CLOEXEC`, `MSG_CMSG_CLOEXEC` | `accept`, `dup2`, then `fcntl(FD_CLOEXEC)`. Safe: one thread, and I alone spawn |
 | `MSG_DONTWAIT` 0x40, `MSG_TRUNC` 0x20, `MSG_CTRUNC` 8 | 0x80, 0x10, 0x20 |
 | `MSG_NOSIGNAL` | `setsockopt(SO_NOSIGPIPE)`, 0x1022. The std constant is 0 here (`std/os/net.blood:216`); new Apple headers have 0x80000, from which version is unknown |
 | `SO_PEERCRED`, `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | `getpeereid`, 0x1006, 0x1005 |
@@ -198,16 +198,16 @@ mac        mac (window, capture, pasteboard, menu) host_mac text_mac      apps/s
 
 **Without a person clicking**
 
-- *Input.* The test posts `NSEvent`s into its own process with `postEvent:atStart:`. No permission needed. It checks our loop, not the system's delivery. `CGEventPost` checks delivery and the hotkey too, but needs Accessibility.
-- *Pixels of ours.* Read the IOSurface back and compare with `overlay` output. Exact, no permission.
+- *Input.* The test posts `NSEvent`s into its own process with `postEvent:atStart:`. No permission needed. It checks my loop, not the system's delivery. `CGEventPost` checks delivery and the hotkey too, but needs Accessibility.
+- *Pixels of mine.* Read the IOSurface back and compare with `overlay` output. Exact, no permission.
 - *Pixels on screen.* `screencapture -x -t png f.png`, then compare inside one flat colour patch. The file is in the display's colour space, so allow a tolerance.
-- *Footprint.* `footprint -p PID`, `vmmap -summary PID`, and our own word 9 printed at each step. Limits belong in the test, as on Linux.
+- *Footprint.* `footprint -p PID`, `vmmap -summary PID`, and my own word 9 printed at each step. Limits belong in the test, as on Linux.
 - *Leaks and threads.* `leaks PID`; `ps -M PID` lists threads. Expect AppKit to add some.
 - *Permission.* `CGPreflightScreenCaptureAccess` asks nothing and shows nothing. The test prints it and stops with its own exit code when it is false.
 
 **The one grant.** Screen Recording is stored for a signature. An ad hoc file is known by its hash, so each build is a new program [D]. A self-made certificate in the login keychain and `codesign -s NAME` keep one identity; set it up once, grant once. `tccutil reset ScreenCapture ID` tests refusal. macOS 15 and later also asks again from time to time [D].
 
-**A Mac without a person.** GitHub's `macos-26` arm64 runner has Screen Recording set for `/bin/bash` and its agent, and the repeated question switched off in its setup script [D, `actions/runner-images`, `configure-tccdb-macos.sh`]. It can test capture and windows on every push. It is virtual, with one plain display: no notch, no second screen, and its footprint is not proof for a real Mac [G]. Our repository has no remote today, so this is the owner's choice.
+**A Mac without a person.** GitHub's `macos-26` arm64 runner has Screen Recording set for `/bin/bash` and its agent, and the repeated question switched off in its setup script [D, `actions/runner-images`, `configure-tccdb-macos.sh`]. It can test capture and windows on every push. It is virtual, with one plain display: no notch, no second screen, and its footprint is not proof for a real Mac [G]. My repository has no remote today, so this is the owner's choice.
 
 ## 6. Experiments for the Mac
 
@@ -222,7 +222,7 @@ Copy first: `scp /tmp/p7/build/out/{hello,probe,parts} mac:/tmp/`. Run in a term
 | M5 | `/tmp/parts` with and without permission | Completion block on another thread, content or error. If it hangs, the block never came; stop it with Ctrl-C |
 | M6 | `footprint -p $(pgrep -x probe)`, `ps -M` while M2 is open | The least cost of AppKit with one full-screen window |
 | M7 | Grant, run `parts`, rebuild with one changed string, run again. Then the same with the certificate | Whether permission survives a build |
-| M8 | Build `probe` on the Mac with its own SDK, compare `dyld_info -imports` | Our symbol list is right |
+| M8 | Build `probe` on the Mac with its own SDK, compare `dyld_info -imports` | My symbol list is right |
 | M9 | `parts` by ssh and by LaunchAgent | Who is asked for permission |
 
 **M2 and M6 decide most.** If the bare AppKit process is already large, the resident must be a program without AppKit windows that starts children. Measure before designing it.

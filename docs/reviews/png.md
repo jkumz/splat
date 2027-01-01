@@ -2,9 +2,9 @@
 
 ## Decision
 
-**Encoder: write our own, an estimated 400 lines.** RGB8 rows, adaptive filters, short hash chains, lazy matching, dynamic Huffman, 32 KiB IDAT chunks. It needs 465,933 bytes.
+**Encoder: write my own, an estimated 400 lines.** RGB8 rows, adaptive filters, short hash chains, lazy matching, dynamic Huffman, 32 KiB IDAT chunks. It needs 465,933 bytes.
 
-**Decoder: write our own pull-style inflate and row unfilter.** It needs 238,480 bytes. It refuses Adam7, whose rows arrive out of order.
+**Decoder: write my own pull-style inflate and row unfilter.** It needs 238,480 bytes. It refuses Adam7, whose rows arrive out of order.
 
 **Reuse from Blood:** CRC32, Adler32 and the row filter. None allocates. Nothing in Blood streams PNG rows within fixed memory.
 
@@ -42,7 +42,7 @@ Sizes are bytes, measured on filtered RGB rows. "Text" is the left half of the 4
 - QOI is not PNG; libdeflate needs whole buffers.
 - Minimum match 6 is two RGB pixels. On a noisy picture, minimum 4 gave 14.17 MB against 13.39 MB.
 
-**Fallback:** if our Blood encoder misses 0.5 s, vendor std's level 1/2 matcher (MIT) and add a "final" argument.
+**Fallback:** if my Blood encoder misses 0.5 s, vendor std's level 1/2 matcher (MIT) and add a "final" argument.
 
 ## Memory, bytes, for width up to 16,384
 
@@ -131,7 +131,7 @@ The prototype passed sanitizer runs from 1 to 16,384 pixels wide.
 
 - The 4K picture is synthetic and about 3 MB of its size is random noise. Collect real screenshots.
 - I could not reproduce 3.7 MB. Pillow level 6 gives 4,241,588.
-- Low-colour pictures lose: on a flat map, filter 0 gave 155,654, we gave 230,627, Pillow 225,134.
+- Low-colour pictures lose: on a flat map, filter 0 gave 155,654, I gave 230,627, Pillow 225,134.
 - I did not establish whether portals save 16-bit or interlaced files.
 - Colour profiles are ignored. RGBA output was not measured.
 - Timings come from one shared 2.3 GHz Xeon and vary by about 30%. Without AVX2 the prototype took 0.34 s.

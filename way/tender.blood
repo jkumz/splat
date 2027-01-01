@@ -1,5 +1,5 @@
 /// Offers one picture on the clipboard, on a connection of its own. Such a connection needs no
-/// window and no focus, and it can be passed on whole to another program of ours.
+/// window and no focus, and it can be passed on whole to another program of mine.
 ///
 /// `ext_data_control_manager_v1` and the older `zwlr_data_control_manager_v1` have the same
 /// requests and events under two names. Compositors drop the older one step by step.
@@ -19,10 +19,10 @@ pub struct Tender {
     seat: Offer
     older: Offer
     newer: Offer
-    /// The answer to our last question, and whether it came.
+    /// The answer to my last question, and whether it came.
     question: u32
     answered: bool
-    /// Our object for the picture, or 0.
+    /// My object for the picture, or 0.
     source: u32
     /// What is on the clipboard now, or 0.
     selected: u32
@@ -83,7 +83,7 @@ pub fn Tender.claim(mut t: Tender, fd: i32) -> bool
     } else { fail way.Error.Missing { name: "a clipboard for programs without a window" } }
     let board = t.link.make(Kind.Board)?
     t.tell(boards, 1u32, [board, seat])?
-    // What is there now is told first. It must not pass for ours.
+    // What is there now is told first. It must not pass for mine.
     t.sync()?
     t.drop_selected()?
     t.source = t.link.make(Kind.Tender)?
@@ -103,7 +103,7 @@ pub fn Tender.claim(mut t: Tender, fd: i32) -> bool
     ours && !t.lost
 }
 
-/// Goes on with a picture that another program of ours offered on this connection.
+/// Goes on with a picture that another program of mine offered on this connection.
 pub fn Tender.adopt(mut t: Tender, fd: i32, source: u32) -> bool needs { std.os.Libc } {
     if source < 2u32 || source.to_u64() >= OBJECTS_FEW { return false }
     t.restart(fd)
@@ -240,7 +240,7 @@ priv fn Tender.on_board(mut t: Tender) needs { host.Sys, std.os.Libc } fails { w
         }
         // The seat went away.
         2u32 => { t.lost = true }
-        // What the middle button pastes. It is no concern of ours.
+        // What the middle button pastes. It is no concern of mine.
         3u32 => {
             if object != 0u32 && object != t.selected && t.link.is_alive(object) {
                 t.link.destroy(object, 1u32)?

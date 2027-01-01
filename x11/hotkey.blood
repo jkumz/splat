@@ -1,7 +1,7 @@
 /// One key combination that starts something from anywhere on the desktop.
 ///
 /// The keyboard map says which key numbers and which modifier bits belong to the names. Both
-/// can change while we run, so they are looked up again when the server says so.
+/// can change while I run, so they are looked up again when the server says so.
 namespace x11
 
 const LOCK: u32 = 2u32
@@ -313,7 +313,7 @@ priv fn grab_all(mut c: Connection, g: Grabs, on: bool)
     }
 }
 
-/// GNOME grabs keys through XInput 2, which never collides with our kind of grab: ours would
+/// GNOME grabs keys through XInput 2, which never collides with my kind of grab: mine would
 /// silently win. So ask with a grab of the same kind, and drop it at once.
 priv fn is_taken_elsewhere(mut c: Connection, g: Grabs) -> bool
     needs { x11.Wire } fails { x11.Error } {
@@ -372,7 +372,7 @@ pub fn Hotkey.let_go(mut h: Hotkey, mut c: Connection) needs { x11.Wire } fails 
 
 /// Handles a key event in `head`. Says if the hotkey was pressed anew.
 ///
-/// The press gave us the whole keyboard until the key comes up. The capture needs it now, on
+/// The press gave me the whole keyboard until the key comes up. The capture needs it now, on
 /// its own connection, so this waits until the server has really let go.
 pub fn Hotkey.is_pressed(mut h: Hotkey, mut c: Connection) -> bool
     needs { x11.Wire } fails { x11.Error } {

@@ -1,5 +1,5 @@
 /// Taking messages apart. Nothing from outside is trusted: every length is checked against what
-/// is left, and every type against what we asked for.
+/// is left, and every type against what I asked for.
 namespace bus
 
 pub enum Error {
@@ -215,7 +215,7 @@ priv fn Reader.type_end(r: Reader, kind: Text, i: u64) -> u64 fails { bus.Error 
     fail bus.Error.Malformed
 }
 
-/// Looks at the first bytes. Gives the size of the message, and whether we can keep it.
+/// Looks at the first bytes. Gives the size of the message, and whether I can keep it.
 pub fn Reader.measure(r: Reader) -> (u64, bool) fails { bus.Error } {
     assert r.have == HEAD_SIZE
     assert HEAD_SIZE <= MESSAGE_MAX
@@ -270,7 +270,7 @@ priv fn Reader.parse_field(mut r: Reader) fails { bus.Error } {
         5u8 | 9u8 => "u",
         8u8 => "g",
         2u8 | 3u8 | 4u8 | 6u8 | 7u8 => "s",
-        // The bus is asked to keep unknown fields out. We could not even skip one.
+        // The bus is asked to keep unknown fields out. I could not even skip one.
         _ => fail bus.Error.Malformed,
     }
     if !r.is(kind, wanted) { fail bus.Error.Malformed }

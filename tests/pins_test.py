@@ -7,7 +7,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 from xclient import Client
 shot, check, folder = sys.argv[1:4]
 wm = sys.argv[4] if len(sys.argv) > 4 else "none"
-assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # Orphans come to us.
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # Orphans come to me.
 c = Client()
 B = 2
 ESCAPE = 0xFF1B
@@ -47,7 +47,7 @@ def tree(w=None):
     return out
 
 def pins():
-    # A window that gets its frame while we look can be seen twice.
+    # A window that gets its frame while I look can be seen twice.
     return list(dict.fromkeys(w for w in tree() if prop(w, 39) == b"flameshot-pin"))
 
 def place(w):
@@ -211,7 +211,7 @@ def test_close():
     look_a, look_b = part(X + 20, Y + 20, 100, 100), part(X + 200, Y + 20, 100, 100)
     a, b = pin(X + 20, Y + 20, 100, 100), pin(X + 200, Y + 20, 100, 100)
     time.sleep(0.4)
-    for w in (a, b):  # Elsewhere, so that we see the pins and not what is below them.
+    for w in (a, b):  # Elsewhere, so that I see the pins and not what is below them.
         x, y = place(w)[:2]
         c.drag((x + 30, y + 30), (x + 40, y + 100), (x + 50, y + 180))
         # A window manager holds the press back to raise the window. What follows within that
@@ -363,7 +363,7 @@ def test_broken_file():
     x, y = X + 10, Y + 10
     win = pin(x, y, 200, 130)
     pid, = processes()
-    # Hidden from us as long as we are not root.
+    # Hidden from me as long as I am not root.
     names = [n for n in os.listdir(f"/proc/{pid}/fd")
              if "scratch" in os.readlink(f"/proc/{pid}/fd/{n}")]
     fd = os.open(f"/proc/{pid}/fd/{names[0]}", os.O_WRONLY)
@@ -383,7 +383,7 @@ DOWN, UP, ENTER = 0xFF54, 0xFF52, 0xFF0D
 ENTRIES = ["copy", "save", "right", "left", "more", "less", "close"]
 
 def menu():
-    """Our popup: a window on the root that no window manager handles, with a menu's type."""
+    """My popup: a window on the root that no window manager handles, with a menu's type."""
     kind = atom("_NET_WM_WINDOW_TYPE_POPUP_MENU")
     ours = {w >> 21 for w in pins()}
     return [w for w in tree() if w >> 21 in ours and words(w, "_NET_WM_WINDOW_TYPE") == (kind,)]

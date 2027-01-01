@@ -156,8 +156,8 @@ priv fn hand_over(area: raster.Rect, file: i32) -> Pinned
 
 /// Sends the packet and waits for the answer.
 ///
-/// An answer can come just when we give up. Then there would be two windows, or one that nobody
-/// knows about. So we stop listening first, and then look once more: the other side drops its
+/// An answer can come just when I give up. Then there would be two windows, or one that nobody
+/// knows about. So I stop listening first, and then look once more: the other side drops its
 /// window if its answer finds nobody listening.
 priv fn send_pin(mut m: host.Mail, socket: i32, area: raster.Rect, file: i32) -> Pinned
     needs { host.Sys, std.os.Libc } {
