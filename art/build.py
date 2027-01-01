@@ -120,15 +120,16 @@ tray.write_text(text)
 
 # The window of the disk image. Labels are black or white with the system's look, and can be read
 # on the red in both.
-W, H, TOP, ROW = 640, 400, 164, 268
+W, H, LEFT = 640, 400, 384
+X, Y = (W + LEFT) // 2, 192
 # The numbers of .background and window.tiff on the disk. tests/dmg_test.py checks them.
 IDS = (18, 19)
-PLACES = {"Install Splat.app": (148, ROW), "LICENSE": (372, ROW), "licences": (524, ROW)}
+PLACES = {"Install Splat.app": (X, Y)}
 window = svg(W, H, f'<rect width="{W}" height="{H}" fill="{RED}"/>'
-             f'<rect width="{W}" height="{TOP}" fill="{INK}"/>'
-             f'<g transform="translate(22 14) scale(.36)">{LOCKUP}</g>'
-             f'<g transform="translate(28 78)">{WORDS}</g>'
-             + corners(148, ROW + 10, 172, 176, 16))
+             f'<rect width="{LEFT}" height="{H}" fill="{INK}"/>'
+             f'<g transform="translate(22 22) scale(.4)">{LOCKUP}</g>'
+             f'<g transform="translate(28 156) scale(1.3)">{WORDS}</g>'
+             + corners(X, Y + 10, 192, 192, 16))
 (ART / "window.svg").write_text(window + "\n")
 pages = [render(window, W * k, H * k).convert("RGB") for k in (1, 2)]
 # One file with both sizes: the second page has twice the pixels for the same inches.

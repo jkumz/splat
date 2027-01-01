@@ -43,6 +43,8 @@ _, disk, date, _, _, parent, name, number = struct.unpack_from(
 print("record:", disk, date, parent, name, number, "- disk:", made, folder, picture)
 assert (disk, name) == (b"Splat", b"window.tiff") and (parent, number) == (folder, picture)
 assert date == made, "the date of the disk"
-for name in ("Install Splat.app", "LICENSE", "licences"):
-    assert (2, name) in found and name.encode("utf-16-be") in store, name
+seen = [name for parent, name in found if parent == 2 and name[0] != "."]
+assert seen == ["Install Splat.app"] and seen[0].encode("utf-16-be") in store, seen
+inside = {name for _, name in found}
+assert {"LICENSE"} | {f.name for f in (tools.parent.parent / "licences").iterdir()} <= inside
 print("ok")

@@ -37,7 +37,7 @@ def run(answer, options=None, fails=False, called="splat"):
             text = text.replace(path, home + "/" + name)
             open(home + "/" + name, "w").write(body)
             os.chmod(home + "/" + name, 0o755)
-        record = '#!/bin/bash\ncd "$(dirname "$0")"; [ "$(cat icons/a@2x)" = icon ] || exit 1; echo "%s $* $(cat splat)" >> "$LOG"\n'
+        record = '#!/bin/bash\ncd "$(dirname "$0")"; [ "$(cat icons/a@2x LICENSE licences/b)" = icontermsmore ] || exit 1; echo "%s $* $(cat splat)" >> "$LOG"\n'
         install = record % "install"
         end = "echo 'install.sh: Flameshot is running.' >&2; exit 1\n" if fails else "exit 0\n"
         for name, body in (("setup.sh", text), ("install.sh", install + end),
@@ -45,7 +45,9 @@ def run(answer, options=None, fails=False, called="splat"):
             open(inside + "/" + name, "w").write(body)
         gzip.open(inside + "/splat.gz", "wb").write(b"program")
         os.mkdir(inside + "/icons")
-        open(inside + "/icons/a@2x", "w").write("icon")
+        os.mkdir(inside + "/licences")
+        for name, body in (("icons/a@2x", "icon"), ("LICENSE", "terms"), ("licences/b", "more")):
+            open(inside + "/" + name, "w").write(body)
         if options is not None:
             app = home + "/Applications/%s.app/Contents" % called.capitalize()
             os.makedirs(app)

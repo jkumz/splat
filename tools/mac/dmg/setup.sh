@@ -5,6 +5,7 @@
 # ~/Applications/Splat.app, however it got there. An update keeps the hotkey and --no-tray.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+cd "$here" || exit 1
 app="$HOME/Applications/Splat.app"
 agent="$HOME/Library/LaunchAgents/splat.hotkey.plist"
 
@@ -37,8 +38,8 @@ trap 'rm -rf "$work"' EXIT
 gunzip -c < "$here/splat.gz" > "$work/splat" || exit 1
 for f in install.sh uninstall.sh; do cat "$here/$f" > "$work/$f" || exit 1; done
 chmod 755 "$work"/*
-mkdir "$work/icons" || exit 1
-for f in "$here"/icons/*; do cat "$f" > "$work/icons/${f##*/}" || exit 1; done
+mkdir "$work/icons" "$work/licences" || exit 1
+for f in LICENSE icons/* licences/*; do cat "$f" > "$work/$f" || exit 1; done
 
 case "$choice" in
 Install | Update)

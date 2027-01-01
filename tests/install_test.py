@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         shutil.copy(tools / name, pack)
 
     shutil.copytree(tools / "icons", pack / "icons")
+    shutil.copytree(tools.parent.parent / "licences", pack / "licences")
+    shutil.copy(tools.parent.parent / "LICENSE", pack)
 
     def program(note):
         (pack / "splat").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" stay "${{@:2}}"\n')
@@ -58,6 +60,8 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
         assert not (home / f"Applications/{name}.app").exists()
         assert not (home / f"Library/LaunchAgents/{name.lower()}.hotkey.plist").exists()
     assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "local.splat"
+    for name in ("LICENSE", "licences/OFL-1.1.txt"):
+        assert (app / "Contents/Resources" / name).read_bytes() == (pack / name).read_bytes()
     assert plistlib.loads(agent.read_bytes())["ProgramArguments"] == [
         str(app / "Contents/MacOS/splat"), "stay"]
     # The same build again keeps the permission, another one asks anew.

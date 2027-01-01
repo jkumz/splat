@@ -9,7 +9,7 @@
       builds = {
         aarch64-darwin = {
           name = "splat-macos-arm64";
-          sha256 = "622077f29a0fdb95d61d09722b50fefbb6dc4910a05fed06b3611573d2811d63"; # macos
+          sha256 = "b37e4b018d7af2d30ea99bf29c63d2d2cdcadf2a25ea96de3305330ae8a780de"; # macos
         };
         x86_64-linux = {
           name = "splat-linux-x86_64";
@@ -42,7 +42,7 @@
             cp -R LICENSE licences $out/share/licenses/splat/
           '' + (if mac then ''
             mkdir -p $out/libexec
-            cp -R splat install.sh uninstall.sh icons $out/libexec/
+            cp -R splat install.sh uninstall.sh icons LICENSE licences $out/libexec/
             makeWrapper $out/libexec/splat $out/bin/splat
             makeWrapper $out/libexec/install.sh $out/bin/splat-install
             makeWrapper $out/libexec/uninstall.sh $out/bin/splat-uninstall

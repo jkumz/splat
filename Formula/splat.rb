@@ -2,15 +2,14 @@ class Splat < Formula
   desc "Memory-efficient port of the Flameshot screenshot tool"
   homepage "https://github.com/jkumz/splat"
   url "https://github.com/jkumz/splat/releases/download/v0.1.0/splat-macos-arm64.tar.gz"
-  sha256 "622077f29a0fdb95d61d09722b50fefbb6dc4910a05fed06b3611573d2811d63"
+  sha256 "b37e4b018d7af2d30ea99bf29c63d2d2cdcadf2a25ea96de3305330ae8a780de"
   license "GPL-3.0-or-later"
 
   depends_on arch: :arm64
   depends_on macos: :sequoia
 
   def install
-    libexec.install "splat", "install.sh", "uninstall.sh", "icons"
-    prefix.install "licences"
+    libexec.install "splat", "install.sh", "uninstall.sh", "icons", "LICENSE", "licences"
     bin.write_exec_script libexec/"splat"
     (bin/"splat-install").write_env_script libexec/"install.sh", {}
     (bin/"splat-uninstall").write_env_script libexec/"uninstall.sh", {}

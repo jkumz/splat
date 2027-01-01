@@ -39,11 +39,12 @@ sleep 1
 
 old=$(shasum "$app/Contents/MacOS/splat" 2> /dev/null | cut -d' ' -f1)
 rm -rf "$app.new"
-mkdir -p "$app.new/Contents/MacOS" "$app.new/Contents/Resources" || fail "cannot write to ~/Applications"
+mkdir -p "$app.new/Contents/MacOS" "$app.new/Contents/Resources/licences" || fail "cannot write to ~/Applications"
 cp splat "$app.new/Contents/MacOS/splat" || fail "cannot copy the program"
 # Homebrew and Nix keep it read-only, and codesign has to write to it.
 chmod 755 "$app.new/Contents/MacOS/splat"
 for f in icons/*; do cat "$f" > "$app.new/Contents/Resources/${f##*/}" || fail "cannot copy the icons"; done
+for f in LICENSE licences/*; do cat "$f" > "$app.new/Contents/Resources/$f" || fail "cannot copy the licences"; done
 cat > "$app.new/Contents/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">

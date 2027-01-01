@@ -20,7 +20,7 @@ install -m 755 tools/mac/dmg/setup.sh tools/mac/install.sh tools/mac/uninstall.s
     "$app/Contents/Resources"
 cp -R tools/mac/icons "$app/Contents/Resources/"
 cp tools/mac/icons/Splat.icns "$app/Contents/Resources/"
-cp -R LICENSE licences "$work/disk/"
+cp -R LICENSE licences "$app/Contents/Resources/"
 # The window: its picture, where things stand in it, and the icon of the disk. art/build.py made them.
 mkdir "$work/disk/.background"
 cp tools/mac/dmg/window.tiff "$work/disk/.background/"
