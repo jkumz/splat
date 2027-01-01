@@ -20,8 +20,8 @@ pack() { # NAME PROGRAM [FILE...]
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=u+rw,go=rX \
         -C "$work" -cf - "$1" | gzip -9n > "$out/$1.tar.gz"
 }
-pack splat-macos-arm64 "$mac" tools/mac/install.sh tools/mac/uninstall.sh
-pack splat-linux-x86_64 "$linux"
+pack splat-macos-arm64 "$mac" tools/mac/install.sh tools/mac/uninstall.sh tools/mac/icons
+pack splat-linux-x86_64 "$linux" tools/linux/splat.desktop art/splat.svg
 tools/mac/dmg.sh "$mac" "$setup" "$out/splat-macos-arm64.dmg"
 (cd "$out" && sha256sum splat-*.tar.gz splat-*.dmg > SHA256SUMS)
 

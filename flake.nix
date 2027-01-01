@@ -9,11 +9,11 @@
       builds = {
         aarch64-darwin = {
           name = "splat-macos-arm64";
-          sha256 = "3fc9099f8f6bb65308250a3d82b3ab209024fdc1c63e1a0feed3c97b7fadad0f"; # macos
+          sha256 = "622077f29a0fdb95d61d09722b50fefbb6dc4910a05fed06b3611573d2811d63"; # macos
         };
         x86_64-linux = {
           name = "splat-linux-x86_64";
-          sha256 = "5adef827fc483654df7eb832a8dab164504f1cb6451327e52b9c5481a7bc6f11"; # linux
+          sha256 = "6516742020f0757007d91cf05e1ddb5818f0b6648a43399afc26b644f7203e7e"; # linux
         };
       };
       package = system:
@@ -42,12 +42,14 @@
             cp -R LICENSE licences $out/share/licenses/splat/
           '' + (if mac then ''
             mkdir -p $out/libexec
-            cp splat install.sh uninstall.sh $out/libexec/
+            cp -R splat install.sh uninstall.sh icons $out/libexec/
             makeWrapper $out/libexec/splat $out/bin/splat
             makeWrapper $out/libexec/install.sh $out/bin/splat-install
             makeWrapper $out/libexec/uninstall.sh $out/bin/splat-uninstall
           '' else ''
             install -Dm755 splat $out/libexec/splat
+            install -Dm644 splat.desktop -t $out/share/applications
+            install -Dm644 splat.svg -t $out/share/icons/hicolor/scalable/apps
             makeWrapper $out/libexec/splat $out/bin/splat \
               --set-default SPLAT_HARFBUZZ ${pkgs.lib.getLib pkgs.harfbuzz}/lib/libharfbuzz.so.0
           '') + ''
