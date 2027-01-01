@@ -44,12 +44,21 @@ brew install jkumz/splat/splat
 splat-install
 ```
 
+Or download the DMG from the [latest release](https://github.com/jkumz/splat/releases/latest), drag Splat into Applications, and open it.
+
+I don't have a paid Apple developer account, so macOS says it "could not verify" Splat and blocks it the first time. To allow it:
+
+1. Click Done, not Move to Trash.
+2. Open System Settings > Privacy & Security and scroll down to Security.
+3. Click Open Anyway next to the message about Splat, and confirm.
+
+You need to do this again for each DMG you download. The curl, Nix, and Homebrew installs don't need it.
+
 Each one starts Splat now and every time you log in. Then set it up:
 
 1. If Flameshot is running, quit it. Both programs use Cmd+Shift+X.
-2. Press Cmd+Shift+X.
-3. Allow Splat under Screen Recording in System Settings.
-4. Press Cmd+Shift+X again.
+2. System Settings opens with a small Splat window beside it. Drag Splat from there into the list.
+3. Press Cmd+Shift+X.
 
 The app has no paid Apple certificate, so macOS asks for this permission again after every update.
 
