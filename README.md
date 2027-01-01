@@ -70,6 +70,8 @@ curl -fsSL https://raw.githubusercontent.com/jkumz/splat/main/install.sh | bash 
 
 To uninstall, use `--uninstall` in the same place. With Homebrew, run `splat-uninstall` before `brew uninstall`.
 
+If you installed from the DMG, don't just move Splat to the Trash, because its login entry would stay. Open the DMG again, double-click Splat, and choose Uninstall. The curl command with `--uninstall` works too.
+
 On x86-64 Linux, the curl command puts `splat` in `~/.local/bin` and does not start it.
 
 ## Use
@@ -92,7 +94,7 @@ The drawing tools are pencil, line, arrow, box, filled box, ellipse, marker, tex
 
 You can save as PNG, WebP, JPEG, BMP, PPM, or TIFF, and as HEIC on macOS. For a small file, choose WebP. My whole display took 234 KB as WebP and 463 KB as PNG, and WebP keeps every pixel as it was. HEIC took 292 KB, and Apple's encoder needed about 67 MB of memory to make it, against under 6 MB for the other two.
 
-The settings window opens from the menu bar or tray icon. Splat also reads your existing Flameshot settings, but never changes them. Its own settings go in `~/.config/splat/splat.ini` and win where the two differ.
+The settings window opens from the menu bar or tray icon. Its Hotkeys page lists every shortcut. Click one and press the new key. Splat also reads your existing Flameshot settings, but never changes them. Its own settings go in `~/.config/splat/splat.ini` and win where the two differ.
 
 Run `splat --help` for the command line options.
 
@@ -208,4 +210,4 @@ However, Blood looked like a fun and interesting language with great agent ergon
 
 Splat is under the [GPL v3.0](LICENSE), the same licence as Flameshot. Credit for the design goes to the Flameshot authors.
 
-The toolbar icons are Material Design Icons, under Apache 2.0. The built-in letters come from Noto Sans, under the SIL Open Font License. Both licences are in `licences`.
+The toolbar icons are Material Design Icons, under Apache 2.0. The built-in letters come from Noto Sans, under the SIL Open Font License. The released programs also contain parts of Blood, under the MIT License. All three licences are in `licences`.
