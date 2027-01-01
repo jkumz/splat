@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Splat
+GenericName=Screenshot Tool
+Comment=Take a screenshot and draw on it
+Exec=splat gui
+Icon=splat
+Terminal=false
+StartupNotify=false
+StartupWMClass=Splat
+Categories=Utility;
+Keywords=screenshot;screen;capture;annotate;
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=splat settings

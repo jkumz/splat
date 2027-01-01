@@ -1,5 +1,5 @@
 /// A menu under the pointer. The system draws it and follows the pointer; the choice comes back
-/// as an event of our own, because a callback has nowhere to keep anything.
+/// as an event of my own, because a callback has nowhere to keep anything.
 namespace mac
 
 const ENTRIES_MAX: u64 = 16u64
@@ -25,6 +25,8 @@ pub shareable extern service Menus {
     @objc("setToolTip:") fn set_tip(button: Object, text: Object)
     @objc("imageWithSystemSymbolName:accessibilityDescription:")
     fn symbol(c: Object, name: Object, about: Object) -> Option<Object>
+    @objc("imageNamed:") fn image_named(c: Object, name: Object) -> Option<Object>
+    @objc("setAccessibilityDescription:") fn describe(image: Object, about: Object)
     @objc("popUpMenuPositioningItem:atLocation:inView:")
     fn open(menu: Object, item: u64, move at: Point, view: u64) -> bool
 }
@@ -110,8 +112,14 @@ pub fn Menu.stand_in_bar(m: Menu, a: App, entries: [Entry], first: u64)
     let button = Kit.button(item)
     let texts = class(c"NSString")?
     let name = Kit.text(texts, c"Splat")
-    // One of the system's own drawings, so it follows light and dark by itself.
-    let drawn = Menus.symbol(class(c"NSImage")?, Kit.text(texts, c"camera.viewfinder"), name)
+    // The app's own picture, a template by its name, so macOS draws it light or dark. A program
+    // that runs outside the app has none, and gets one of the system's drawings.
+    let images = class(c"NSImage")?
+    let own = Menus.image_named(images, Kit.text(texts, c"SplatTemplate"))
+    if own is .Some(image) { Menus.describe(image, name) }
+    let drawn = if own is .Some(image) { Option.Some(image) } else {
+        Menus.symbol(images, Kit.text(texts, c"camera.viewfinder"), name)
+    }
     if drawn is .Some(image) { Menus.set_image(button, image) } else { Kit.set_title(button, name) }
     Menus.set_tip(button, name)
     let menu = m.build(entries, first)?

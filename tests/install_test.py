@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     for name in ("install.sh", "uninstall.sh"):
         shutil.copy(tools / name, pack)
 
+    shutil.copytree(tools / "icons", pack / "icons")
+
     def program(note):
         (pack / "splat").write_text(f'#!/bin/bash\n# {note}\n[ "$1" = login ] && exec "{check}" "$HOME" "$0" stay "${{@:2}}"\n')
         (pack / "splat").chmod(0o755)

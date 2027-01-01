@@ -1,4 +1,4 @@
-/// `splat settings`: a window for the settings, drawn by us. A program of its own, so that the
+/// `splat settings`: a window for the settings, drawn by me. A program of its own, so that the
 /// waiting one stays small.
 namespace shot
 
@@ -9,7 +9,7 @@ const FORM_TITLE: str = "Splat Settings"
 /// The window is painted this many rows at a time.
 const FORM_STRIP: i64 = 16i64
 const FORM_PASTE_MAX: u64 = 1_000u64
-/// Tells the waiting program, which started us, to start again.
+/// Tells the waiting program, which started me, to start again.
 const EXIT_RENEW: u8 = 4u8
 const KEY_TAB: u32 = 0xFF09u32
 const KEY_BACK_TAB: u32 = 0xFE20u32
@@ -500,6 +500,7 @@ priv fn Board.open(mut b: Board) needs { x11.Wire, host.Sys } fails { x11.Error 
     b.set_words("_NET_WM_WINDOW_TYPE", x11.ATOM_ATOM,
         [b.link.atom("_NET_WM_WINDOW_TYPE_DIALOG")?])?
     b.set_words("_NET_WM_PID", x11.ATOM_CARDINAL, [host.own_pid()])?
+    set_icon(mut b.link, b.window)?
     b.link.map_pane(b.window)?
 }
 
@@ -546,7 +547,7 @@ priv fn Board.turn(mut b: Board, link: i32)
         if b.next is .Some(_) || !b.link.read_event(0u64)? { break }
         if (b.link.head[0u64] & 127u8) == 0u8 { continue }
         b.hear() catch {
-            // The window went while we asked about it. Its end is reported as well.
+            // The window went while I asked about it. Its end is reported as well.
             x11.Error.Refused { .. } => {}
             _ => ?
         }

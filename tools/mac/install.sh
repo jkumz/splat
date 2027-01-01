@@ -39,10 +39,11 @@ sleep 1
 
 old=$(shasum "$app/Contents/MacOS/splat" 2> /dev/null | cut -d' ' -f1)
 rm -rf "$app.new"
-mkdir -p "$app.new/Contents/MacOS" || fail "cannot write to ~/Applications"
+mkdir -p "$app.new/Contents/MacOS" "$app.new/Contents/Resources" || fail "cannot write to ~/Applications"
 cp splat "$app.new/Contents/MacOS/splat" || fail "cannot copy the program"
 # Homebrew and Nix keep it read-only, and codesign has to write to it.
 chmod 755 "$app.new/Contents/MacOS/splat"
+for f in icons/*; do cat "$f" > "$app.new/Contents/Resources/${f##*/}" || fail "cannot copy the icons"; done
 cat > "$app.new/Contents/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -50,6 +51,8 @@ cat > "$app.new/Contents/Info.plist" << 'PLIST'
   <key>CFBundleIdentifier</key>
   <string>local.splat</string>
   <key>CFBundleName</key>
+  <string>Splat</string>
+  <key>CFBundleIconFile</key>
   <string>Splat</string>
   <key>CFBundleExecutable</key>
   <string>splat</string>
@@ -71,6 +74,8 @@ PLIST
 codesign --force --sign - --identifier local.splat "$app.new" || fail "codesign failed"
 rm -rf "$app"
 mv "$app.new" "$app" || fail "cannot put Splat.app in its place"
+# Without this the Finder may go on showing the icon of the app that was here before.
+touch "$app"
 
 # macOS knows the program by its content. After a change the old permission looks switched on in
 # the settings but does not count, so it is taken away and asked for anew.

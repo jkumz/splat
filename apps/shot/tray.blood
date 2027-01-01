@@ -7,6 +7,8 @@ namespace shot
 const SMALL: u64 = 22u64
 const LARGE: u64 = 44u64
 const ICONS_SIZE: u64 = SMALL * SMALL * 4u64 + LARGE * LARGE * 4u64
+const TILE: u32 = 0xBF_2843u32
+const MARK_COLOUR: u32 = 0xF7_F1E9u32
 const MENU_VERSION: u32 = 2u32
 /// The menu never changes.
 const MENU_REVISION: u32 = 1u32
@@ -81,19 +83,92 @@ const MENU_XML: str = "<node><interface name=\"com.canonical.dbusmenu\">
 <signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal>
 </interface></node>"
 
-/// One pixel of the icon, a selection frame around a dot on a coloured tile. Its place is given
-/// in 44ths, so both sizes come from the same drawing.
-priv fn pixel(x: u64, y: u64) -> u32 {
-    assert x < LARGE
-    assert y < LARGE
+/// How much of each pixel the mark covers, 0 to f, at the larger size. Made by art/build.py.
+const MARK: str = "00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+000000000000000000000000000000269a8300000000
+00000000000000000000000000003affffffb0000000
+0000000000000000000000000019fffffffff6000000
+00000000000000000000000005effffffffff8000000
+000000000000000000000001affffffffffff6000000
+00000000000000000000006efffffffffffff2000000
+000000000000000000016dffffffffffffffb0000000
+000000000000000027bfffffffffffffffff50000000
+000000000000017cfffffffffffffffffffd00000000
+0000000000004dfffffffffffffffffffff700000000
+000000000006fffd888888888888bffffff400000000
+00000000007ffffa0000000000006ffffff700000000
+000000002bfffffa0000000000006ffffffe20000000
+00000018effffffa0000000000006fffffffd2000000
+000004dffffffffa0000000000006ffffffffe400000
+00005ffffffffffa0000000000006fffffffffe30000
+0000dffffffffffa0000000000006ffffffffffc0000
+0000effffffffffa0000000000006ffffffffffe0000
+00008ffffffffffa0000000000006ffffffffffb0000
+000007effffffffa0000000000006fffffffffd20000
+0000001afffffffa0000000000006ffffffe94000000
+00000000cffffffa0000000000006ffffb5000000000
+000000009ffffffeccccccccccccdfff700000000000
+00000000cffffffffffffffffffffffa000000000000
+00000002fffffffffffffffffffffff3000000000000
+00000009fffffffffffffffffffffff0000000000000
+0000003fffffffffffffffffffffffd0000000000000
+000000bfffffffffffffffffffffffb0000000000000
+000003ffffffffffffffffffffffff90000000000000
+00000afffffffffffb88cfffffffff60000000000000
+00000dffffffffe8200002afffffff20000000000000
+00000cfffffff92000000003bffff700000000000000
+000004fffffa30000000000004895000000000000000
+00000027862000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000"
+
+/// One pixel of the icon, the mark on a tile without corners. Its place is given in 44ths; `step`
+/// of them in each direction are one pixel. No opacity but full and none: swaybar needs that.
+priv fn pixel(x: u64, y: u64, step: u64) -> u32 {
+    assert x + step <= LARGE
+    assert y + step <= LARGE
     // Distance from the nearest edge, the same on all four sides.
     let across = std.num.min(x, LARGE - 1u64 - x)
     let down = std.num.min(y, LARGE - 1u64 - y)
     if across + down < 6u64 { return 0u32 }
-    let on_side = across >= 8u64 && across < 12u64 && down >= 8u64 && down < 18u64
-    let on_top = down >= 8u64 && down < 12u64 && across >= 8u64 && across < 18u64
-    if on_side || on_top || across >= 18u64 && down >= 18u64 { return 0xFFFF_FFFFu32 }
-    0xFF1F_7A8Cu32
+    let covered: u32 = 0u32
+    for i in 0u64..step * step {
+        // A row ends with a line break.
+        let digit = MARK.byte((y + i / step) * (LARGE + 1u64) + x + i % step).to_u32()
+        covered += if digit >= 97u32 { digit - 87u32 } else { digit - 48u32 }
+    }
+    let whole = 15u32 * (step * step).to_u32()
+    assert covered <= whole
+    let colour: u32 = 0xFFu32
+    for shift in [16u32, 8u32, 0u32] {
+        let tile = (TILE >> shift) & 255u32
+        let mark = (MARK_COLOUR >> shift) & 255u32
+        colour = (colour << 8u32) | (tile * (whole - covered) + mark * covered) / whole
+    }
+    colour
+}
+
+/// Gives a window the larger icon, for task bars and lists of windows.
+pub fn set_icon(mut c: x11.Connection, window: u32) needs { x11.Wire } fails { x11.Error } {
+    assert window != 0u32
+    let bytes: [u8; 7752] = [0u8; 7752]
+    assert bytes.len == 8u64 + LARGE * LARGE * 4u64
+    // Width, height, then the pixels.
+    x11.put32(mut bytes, 0u64, LARGE.to_u32())
+    x11.put32(mut bytes, 4u64, LARGE.to_u32())
+    for i in 0u64..LARGE * LARGE {
+        x11.put32(mut bytes, 8u64 + i * 4u64, pixel(i % LARGE, i / LARGE, 1u64))
+    }
+    let name = c.atom("_NET_WM_ICON")?
+    assert name != 0u32
+    c.set_property(window, name, x11.ATOM_CARDINAL, 32u8, bytes)?
 }
 
 /// Both sizes, as alpha, red, green, blue.
@@ -104,7 +179,7 @@ pub fn draw_icons() -> Vec<u8> {
     for k in 0u64..2u64 {
         let scale = LARGE / sizes[k]
         for i in 0u64..sizes[k] * sizes[k] {
-            let colour = pixel(i % sizes[k] * scale, i / sizes[k] * scale)
+            let colour = pixel(i % sizes[k] * scale, i / sizes[k] * scale, scale)
             for shift in 0u32..4u32 {
                 all[at] = ((colour >> (24u32 - shift * 8u32)) & 255u32).to_u8()
                 at += 1u64
@@ -274,7 +349,7 @@ priv fn Desk.put_icons(mut d: Desk) {
     d.link.out.close(list)
 }
 
-/// `Get`, `GetAll` and `Set` for one of our interfaces.
+/// `Get`, `GetAll` and `Set` for one of my interfaces.
 priv fn Desk.answer_properties(mut d: Desk, interface: str, menu: bool, item: bool) {
     assert interface.len() > 0u64
     let asked = d.link.in.get_text() catch {

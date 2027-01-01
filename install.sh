@@ -5,7 +5,8 @@
 #
 # macOS: makes ~/Applications/Splat.app and starts it now and at every login. Options go to
 # tools/mac/install.sh: `| bash -s -- --no-tray Ctrl+Alt+S`.
-# Linux: puts the program into ~/.local/bin (or $BIN) and starts nothing.
+# Linux: puts the program into ~/.local/bin (or $BIN), adds it to the menu of programs, and starts
+# nothing.
 # `| bash -s -- --uninstall` takes it away again. Nothing here needs an administrator.
 set -euo pipefail
 
@@ -13,6 +14,9 @@ set -euo pipefail
 main() {
     local from="${SPLAT_URL:-https://github.com/jkumz/splat/releases/latest/download}"
     local bin="${BIN:-$HOME/.local/bin}" name
+    local share="${XDG_DATA_HOME:-$HOME/.local/share}"
+    local entry="$share/applications/splat.desktop"
+    local icon="$share/icons/hicolor/scalable/apps/splat.svg"
     case "$(uname -s) $(uname -m)" in
         "Darwin arm64") name=splat-macos-arm64 ;;
         "Linux x86_64") name=splat-linux-x86_64 ;;
@@ -23,7 +27,7 @@ main() {
         fail "macOS 15 or later is needed"
     fi
     if [ "$name" = splat-linux-x86_64 ] && [ "${1:-}" = --uninstall ]; then
-        rm -f "$bin/splat"
+        rm -f "$bin/splat" "$entry" "$icon"
         echo "Removed $bin/splat. Saved pictures stay where they are."
         return
     fi
@@ -52,6 +56,13 @@ main() {
     # A new file, because a running program cannot be overwritten.
     cp "$name/splat" "$bin/splat.new"
     mv -f "$bin/splat.new" "$bin/splat"
+    # The menu may not look in $bin, so the entry names the whole path.
+    mkdir -p "${entry%/*}" "${icon%/*}"
+    while IFS= read -r line; do
+        case "$line" in "Exec=splat "*) line="Exec=\"$bin/splat\" ${line#Exec=splat }" ;; esac
+        printf '%s\n' "$line"
+    done < "$name/splat.desktop" > "$entry"
+    cp "$name/splat.svg" "$icon"
     echo "Installed $bin/splat. Start it with your desktop, or run: splat gui"
     case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not in your PATH." ;; esac
 }

@@ -1,4 +1,4 @@
-/// macOS as we use it: Objective-C objects, frameworks opened on demand, footprint, windows.
+/// macOS as I use it: Objective-C objects, frameworks opened on demand, footprint, windows.
 ///
 /// Only libSystem and libobjc are linked. Everything else is opened by hand by the program that
 /// uses it, because a framework that is only loaded already costs written memory. No SDK, no
@@ -53,6 +53,7 @@ Package {
             "setKeyEquivalentModifierMask:", "separatorItem", "addItem:", "data1",
             "setMenu:", "setImage:", "setToolTip:",
             "imageWithSystemSymbolName:accessibilityDescription:",
+            "imageNamed:", "setAccessibilityDescription:",
             "class_addIvar", "class_addProtocol", "object_setInstanceVariable",
             "object_getInstanceVariable", "isKindOfClass:", "string", "getCharacters:range:",
             "attribute:atIndex:effectiveRange:", "integerValue", "stringWithCharacters:length:",

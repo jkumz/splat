@@ -184,6 +184,10 @@ def test_item():
         assert (w1, h1, len(pixels)) == (size, size, size * size * 4)
         assert set(pixels[::4]) == {0, 255}, "only full or no opacity, for swaybar"
         assert bytes(pixels[:4]) == bytes(4)
+        # The tile near an edge, and the mark to the left of its hole.
+        at = lambda x, y: bytes(pixels[(y * size // 44 * size + x * size // 44) * 4:][:4])
+        assert at(22, 2) == b"\xff\xbf\x28\x43" and at(10, 22) == b"\xff\xf7\xf1\xe9"
+        assert at(22, 22) == at(22, 2), "the hole"
     for name, value in all.items():
         assert r.call(ITEM[0], PROPS, "Get", V("(ss)", (ITEM[1], name))) == (value,), name
     menu, = r.call(MENU[0], PROPS, "GetAll", V("(s)", (MENU[1],)))
@@ -392,7 +396,7 @@ def test_notices():
     until(lambda: len(n.calls) == 2)
     assert words(n.calls[1]) == ("Screenshot copied", "", 41), n.calls[1]
     until(lambda: not r.children())
-    # Words that are no text would make the bus throw us out.
+    # Words that are no text would make the bus throw me out.
     for raw, shown in ((b"a\xffb\xc0\x80c\xed\xa0\x80d\xf4\x90\x80\x80e\xe2\x82", "a?b??c???d????e??"),
                        (b"a\0b\nc\x7f", "a?b?c?"), ("é€😀".encode(), "é€😀"),
                        (b"&" * 1024, "&amp;" * 1023)):

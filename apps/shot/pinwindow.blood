@@ -68,6 +68,7 @@ priv fn Pins.describe(mut p: Pins, window: u32, frame: raster.Rect)
     // A window manager may only offer to end a program that hangs if it knows which one it is.
     let pid = p.link.atom("_NET_WM_PID")?
     p.set_words(window, pid, x11.ATOM_CARDINAL, [host.own_pid()])?
+    set_icon(mut p.link, window)?
 }
 
 pub fn Pins.set_words(mut p: Pins, window: u32, name: u32, kind: u32, words: [u32])
@@ -116,7 +117,7 @@ pub fn Pins.hear_display(mut p: Pins)
         if !p.link.read_event(0u64)? { break }
         if (p.link.head[0u64] & 127u8) == 0u8 { continue }
         p.handle(p.link.pane_event(p.names.protocols)) catch {
-            // The window went while we asked about it. Its end is reported as well.
+            // The window went while I asked about it. Its end is reported as well.
             x11.Error.Refused { .. } => {}
             _ => ?
         }
@@ -195,7 +196,7 @@ priv fn Pins.press(mut p: Pins, i: u64, button: u8, x: i64, y: i64, time: u32)
     assert !p.pins[i].moved
 }
 
-/// We move the window ourselves. A window manager asked to do it can miss the release of a quick
+/// I move the window myself. A window manager asked to do it can miss the release of a quick
 /// click, and then keeps the pointer.
 priv fn Pins.drag(mut p: Pins, i: u64, x: i64, y: i64) {
     let one = p.pins[i]
