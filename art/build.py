@@ -12,7 +12,7 @@ import subprocess
 
 import ds_store
 import mac_alias
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, TiffImagePlugin
 
 ART = pathlib.Path(__file__).resolve().parent
 MAC = ART.parent / "tools/mac"
@@ -118,20 +118,27 @@ text, count = re.subn(r'(const MARK: str = ")[0-9a-f\n]*"', lambda m: m[1] + "\n
 assert count == 1
 tray.write_text(text)
 
-# The window of the disk image. Labels are black or white with the system's look, and can be read
-# on the red in both.
+# The window of the disk image. The Finder neither scales nor repeats the picture, and leaves white
+# around it. So the picture is larger than a screen, and both colours go on when somebody stretches
+# the window. Above a picture the Finder writes in black, in dark mode as well, so the name of the
+# app gets a light plate. It has room for ".app", which the Finder shows if the user wants it.
 W, H, LEFT = 640, 400, 384
 X, Y = (W + LEFT) // 2, 192
+ALL_W, ALL_H = 3840, 2160
+LABEL = 75  # from the middle of the icon down to the middle of its name
 # The numbers of .background and window.tiff on the disk. tests/dmg_test.py checks them.
 IDS = (18, 19)
 PLACES = {"Install Splat.app": (X, Y)}
-window = svg(W, H, f'<rect width="{W}" height="{H}" fill="{RED}"/>'
-             f'<rect width="{LEFT}" height="{H}" fill="{INK}"/>'
+window = svg(ALL_W, ALL_H, f'<rect width="{ALL_W}" height="{ALL_H}" fill="{RED}"/>'
+             f'<rect width="{LEFT}" height="{ALL_H}" fill="{INK}"/>'
              f'<g transform="translate(22 22) scale(.4)">{LOCKUP}</g>'
              f'<g transform="translate(28 156) scale(1.3)">{WORDS}</g>'
+             + f'<rect x="{X - 62}" y="{Y + LABEL - 12}" width="124" height="24" rx="3" fill="{PAPER}"/>'
              + corners(X, Y + 10, 192, 192, 16))
 (ART / "window.svg").write_text(window + "\n")
-pages = [render(window, W * k, H * k).convert("RGB") for k in (1, 2)]
+pages = [render(window, ALL_W * k, ALL_H * k).convert("RGB") for k in (1, 2)]
+# Few long strips, because each one starts its compression anew.
+TiffImagePlugin.STRIP_SIZE = 1 << 24
 # One file with both sizes: the second page has twice the pixels for the same inches.
 pages[1].encoderinfo = {"dpi": (144, 144), "compression": "tiff_lzw", "icc_profile": SRGB}
 pages[0].save(MAC / "dmg/window.tiff", save_all=True, append_images=pages[1:], dpi=(72, 72),
@@ -158,7 +165,8 @@ with ds_store.DSStore.open(str(store), "w+") as d:
     d["."]["icvp"] = {
         "viewOptionsVersion": 1, "backgroundType": 2, "arrangeBy": "none",
         "backgroundImageAlias": mac_alias.Alias(volume=disk, target=picture).to_bytes(),
-        "backgroundColorRed": 1.0, "backgroundColorGreen": 1.0, "backgroundColorBlue": 1.0,
+        **{"backgroundColor" + name: int(RED[i:i + 2], 16) / 255
+           for name, i in (("Red", 1), ("Green", 3), ("Blue", 5))},
         "gridOffsetX": 0.0, "gridOffsetY": 0.0, "gridSpacing": 100.0, "iconSize": 112.0,
         "labelOnBottom": True, "scrollPositionX": 0.0, "scrollPositionY": 0.0,
         "showIconPreview": True, "showItemInfo": False, "textSize": 13.0}
