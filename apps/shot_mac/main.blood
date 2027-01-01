@@ -11,6 +11,7 @@ const EXIT_CANCELLED: u8 = 2u8
 const ALARM_SECONDS: u32 = 60u32
 
 const APP_PART: str = ".app/Contents/MacOS/"
+const PROGRAM_PART: str = "/MacOS/splat"
 
 pub enum Failure {
     Permission, Several, Outside, Missing { count: u64 }, Cancelled
@@ -270,20 +271,16 @@ priv fn choose_displays(o: Options, mut numbers: [u32; 16]) -> (u64, u64)
     (one, one + 1u64)
 }
 
-/// Has macOS start the waiting program as its login file says: with the user's own hotkey, and
-/// again whenever it ends.
-const START_AGAIN: str = "me=gui/$$(/usr/bin/id -u)
-/bin/launchctl kickstart $$me/splat.hotkey ||
-exec /bin/launchctl bootstrap $$me \"$$HOME/Library/LaunchAgents/splat.hotkey.plist\""
-
-/// Says if somebody opened Splat.app itself, as macOS does after a change of its permissions.
-/// Such a start knows nothing of the hotkey and would only take its place.
-priv fn is_opened() -> bool needs { mac.Start, std.os.Libc, std.sys.Env } {
-    if std.os.args().len() > 0u64 { return false }
-    let program = mac.own_path() catch { _ => return false }
+/// The script for somebody who opened Splat.app itself, or nothing. macOS opens it as well, after a
+/// change of its permissions. Such a start knows nothing of the login entry and the hotkey in it.
+priv fn script_if_opened() -> str needs { mac.Start, std.os.Libc, std.sys.Env } {
+    if std.os.args().len() > 0u64 { return "" }
+    let program = mac.own_path() catch { _ => return "" }
     assert program.len() > 0u64
-    assert APP_PART.len() > 0u64
-    program.contains(APP_PART) && files.starts_at_login(std.sys.Env.var("HOME") ?? "")
+    if !program.contains(APP_PART) || !program.ends_with(PROGRAM_PART) { return "" }
+    let contents = program[0u64..program.len() - PROGRAM_PART.len()]
+    assert contents.len() > 0u64
+    "exec /bin/bash ${mac.quoted("${contents}/Resources/open.sh")}"
 }
 
 /// Makes macOS start the waiting program at login, or no more.
@@ -301,7 +298,7 @@ priv fn change_login(o: Options) -> u8
     assert program.len() > 0u64
     // Started by macOS, a plain file is not in the list of programs that may see the screen.
     if !program.contains(APP_PART) {
-        return stop("only works from inside Splat.app, which install.sh makes")
+        return stop("only works from inside Splat.app")
     }
     let words: Vec<str> = [program.clone(), "stay"]
     if o.no_tray { words.push("--no-tray") }
@@ -384,15 +381,17 @@ pub fn main() -> u8
             mac.System, mac.Shots, mac.Blocks, mac.Kit, mac.Layers, mac.Hands,
         mac.Layout, mac.Inputs, mac.Stage, mac.Pasteboard, mac.Local, mac.Start,
             mac.Memory, mac.Keys, mac.Panes, mac.Menus, mac.Panels, files.Folders, std.os.FdAtSys,
-            mac.Forms, mac.Photos, typeset.Dl, typeset.Hb,
+            mac.Forms, mac.Guides, mac.Photos, typeset.Dl, typeset.Hb,
         } {
             if o.login != Login.None { return change_login(o) }
-            if is_opened() {
-                mac.become_shell(START_AGAIN)
+            let opened = script_if_opened()
+            if opened.len() > 0u64 {
+                mac.become_shell(opened)
                 return stop("cannot start a shell")
             }
             if o.stay { return stay(o) }
             if o.edit { return show_settings() }
+            if o.allowed || o.guide { return show_permission(o.guide) }
             if o.show_folder { return open_folder() }
             use_settings(mut o)
             if o.pack { return if pack(o) { 0u8 } else { 1u8 } }

@@ -89,6 +89,11 @@ Package {
             "standardWindowButton:", "setAction:", "setKeyEquivalent:", "center",
             "runModalForWindow:", "UTF8String", "setCanChooseDirectories:", "setCanChooseFiles:",
             "setCanCreateDirectories:",
+            "URLWithString:", "setDelegate:", "openURL:", "addSubview:", "setFont:", "boldSystemFontOfSize:",
+            "setTitlebarAppearsTransparent:", "setTitleVisibility:", "isVisible",
+            "initWithPasteboardWriter:", "setDraggingFrame:contents:",
+            "beginDraggingSessionWithItems:event:source:",
+            "runningApplicationsWithBundleIdentifier:", "valueForKeyPath:", "doubleValue",
             "popUpMenuPositioningItem:atLocation:inView:",
             "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
         ]

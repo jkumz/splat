@@ -24,7 +24,6 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 | `select` | The selector without window system code: X11 and macOS share it |
 | `files` | Names saved pictures, and writes the file for starting at login on macOS |
 | `apps/shot_mac` | The same program for macOS |
-| `apps/setup_mac` | `Install Splat.app` on the disk image. It runs `tools/mac/dmg/setup.sh`, which asks and then runs the same `install.sh` or `uninstall.sh` as every other way to install |
 | `apps/shot` | Screenshots from the command line, the selector (`splat gui`), and the program that stays in the background (`splat`) |
 | `apps/replay` | Replays an edit script and writes a PNG |
 | `apps/*_check`, `tests` | Test programs, and the independent checks that run them |
@@ -50,9 +49,9 @@ Design reviews are in `reviews`. They still describe encrypted temporary files w
 ## macOS
 For Apple silicon, macOS 15 or later. It was run on one Mac, an M3 Pro with macOS 26.
 
-- `splat` stays in the background and waits for Cmd+Shift+X, or for the key after `--hotkey`. `tools/mac/install.sh [--no-tray] [KEY]` makes `~/Applications/Splat.app` and starts it now and at every login, `uninstall.sh` takes all of it away. Stock Flameshot takes the same key, so quit it first or choose another.
+- `splat` stays in the background and waits for Cmd+Shift+X, or for the key after `--hotkey`. `tools/mac/install.sh [--no-tray] [KEY]` makes `~/Applications/Splat.app` and starts it now and at every login, `uninstall.sh` takes all of it away. The disk image holds the same app, to be dragged into Applications. When somebody opens the app, it runs `tools/mac/open.sh` inside it, which makes the login entry and starts Splat, and offers to put the app into Applications if it lies anywhere else. Only one copy stays, the one that was installed or opened last. Stock Flameshot takes the same key, so quit it first or choose another.
 - The waiting program has an icon in the menu bar; `--no-tray` or `disabledTrayIcon=true` leaves it out and saves some memory. Its menu opens the settings window, and so does `splat settings`. The window is a program of its own that ends when it closes, so it costs the waiting program nothing. Apple's window for colours takes up to 200 MB while it opens, so it is only made after a press on "Choose…". `mac/form.blood` draws it, `apps/shot_mac/preferences.blood` has its rows.
-- macOS asks at the first capture whether Splat may see the screen. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
+- When the app is opened and macOS does not let it see the screen yet, it opens System Settings at the right list and shows a small window beside it with its icon, to be dragged into the list (`mac/guide.blood`, a program of its own). Without that, macOS asks at the first capture. Started from a terminal, the terminal's permission counts. A program without a certificate is known by its content, so each new build has to be allowed again.
 - In the selector, Cmd does what Ctrl does on Linux. Accents, Chinese, Japanese and Korean input, and the emoji palette (Ctrl+Cmd+Space) work in the text tool. For pins see `splat --help`.
 - Cmd+Shift+S opens the save panel, `savePathFixed=false` makes Cmd+S do so, too. Cmd+O and its button save the picture and open it in a program from a menu. `mac/panel.blood` has both; they run after the selector is gone, in the capture's own process.
 - BMP and PPM files have no colour profile, as in stock: Apple's programs refuse a BMP with one. So their colours look slightly different on a wide display; the other kinds are exact.
@@ -81,14 +80,13 @@ Build one program with `blood build replay.main -o replay`. Each script in `test
 Typing text needs `libharfbuzz.so.0` 7 or later. Where the system has no library folder, as on NixOS, set `SPLAT_HARFBUZZ` to the file. Everything else works without it.
 
 ## Releasing
-1. Write the new version into `VERSION`, and into `CFBundleShortVersionString` in `tools/mac/install.sh`.
+1. Write the new version into `VERSION`, and into `CFBundleShortVersionString` in `tools/mac/Info.plist`.
 2. Build the programs. The names of the files count, because a Mac signature holds its own.
 
 	```sh
 	blood build shot.main -o linux/splat
 	tools/mac/build.sh shot_mac mac/splat
-	tools/mac/build.sh setup_mac mac/setup
 	```
 
-3. Run `tools/release.sh mac/splat mac/setup linux/splat dist`. It packs both, makes the disk image, which needs xorriso, hfsprogs and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`. `tests/dmg_test.py dist/splat-macos-arm64.dmg` checks that the Finder can find the picture of its window.
+3. Run `tools/release.sh mac/splat linux/splat dist`. It packs both, makes the disk image, which needs xorriso, hfsprogs and `cargo install apple-codesign`, and writes the version and the checksums into `flake.nix` and `Formula/splat.rb`. `tests/dmg_test.py dist/splat-macos-arm64.dmg` checks that the Finder can find the picture of its window.
 4. Commit, tag the commit `v<version>`, push both, and upload everything in `dist` to a GitHub release with that tag.

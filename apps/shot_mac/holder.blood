@@ -26,12 +26,14 @@ const TASKS: [Option<Task>; 7] = [
     .Some(Task.Quit),
 ]
 
-struct Holder { gui: mac.Starter, folder: mac.Starter, settings: mac.Starter }
+struct Holder {
+    gui: mac.Starter, folder: mac.Starter, settings: mac.Starter, permission: mac.Starter
+}
 
 /// Waits for the hotkey for ever. Comes back only when that is impossible, or at the user's wish.
 pub fn stay(o: Options) -> u8
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
-        mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+        mac.Guides, mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     assert o.stay
     let gui = mac.Starter.new("gui") catch { _ => return stop("cannot find my own file") }
     gui.save_memory()
@@ -60,15 +62,17 @@ priv fn tell_end(done: mac.Registered) -> u8 needs { std.sys.Stdio } {
 /// The icon, its menu and the hotkey in one loop.
 priv fn show_menu(move gui: mac.Starter, key: mac.Chord) -> u8
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
-        mac.Start, std.sys.Env, std.sys.Stdio } fails { mac.Error } {
+        mac.Guides, mac.Start, std.sys.Env, std.sys.Stdio } fails { mac.Error } {
     let h = Holder {
         gui: move gui, folder: mac.Starter.new("folder")?, settings: mac.Starter.new("settings")?,
+        permission: mac.Starter.new("permission")?,
     }
     let app = mac.App.start()?
     let done = h.gui.listen(key.key, key.modifiers)?
     if done != mac.Registered.Yes { return tell_end(done) }
     let pool = app.open_pool()
     mac.Menu.new()?.stand_in_bar(app, TASK_ENTRIES, 1u64)?
+    app.hear_reopening()?
     app.close_pool(pool)
     let input = mac.Input.new()
     // Every turn waits for an event, so this ends only with a choice.
@@ -87,6 +91,8 @@ priv fn show_menu(move gui: mac.Starter, key: mac.Chord) -> u8
 priv fn Holder.does(mut h: Holder, tag: u64) -> bool
     needs { mac.System, mac.Start, std.sys.Env } {
     assert TASKS.len == TASK_ENTRIES.len
+    // It shows nothing if the permission is there.
+    if tag == mac.REOPENED { h.permission.start_now() }
     if tag == 0u64 || tag > TASKS.len { return false }
     let .Some(task) = TASKS[tag - 1u64] else { return false }
     match task {

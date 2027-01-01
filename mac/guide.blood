@@ -1,0 +1,389 @@
+/// A small window beside System Settings with this app in it, to be dragged into the list of
+/// programs that may see the screen.
+///
+/// The list takes an app that is dropped on it and switches it on. It also shows an app that has
+/// asked before. I don't ask here, because macOS would then open a window of its own on top.
+namespace mac
+
+const GUIDE_WIDTH: f64 = 264.0
+const GUIDE_HEIGHT: f64 = 252.0
+const APP_SIDE: f64 = 112.0
+/// The middle of the app's icon, from the bottom left.
+const APP_X: f64 = 132.0
+const APP_Y: f64 = 144.0
+/// The marks of a selection around it: how far apart, how long and how thick.
+const MARKS_SIDE: f64 = 148.0
+const MARK_LENGTH: f64 = 16.0
+const MARK_LINE: f64 = 1.5
+const GAP: f64 = 12.0
+/// NSWindowStyleMaskFullSizeContentView
+const UNDER_TITLE: u64 = 0x8000u64
+const NO_TITLE: i64 = 1i64
+const CENTRED: i64 = 1i64
+/// Copy and generic, which leaves the app where it is.
+const MAY_COPY: u64 = 5u64
+const LEFT_DOWN: u64 = 1u64
+/// On the screen, without the desktop.
+const SHOWN_WINDOWS: u32 = 17u32
+const WINDOWS_MAX: u64 = 1_000u64
+/// Smaller windows of System Settings are its questions.
+const SETTINGS_WIDTH_MIN: f64 = 400.0
+const TICK_SECONDS: f64 = 0.25
+/// So many ticks between two looks at the permission.
+const LOOK_TICKS: u64 = 4u64
+/// System Settings may need this long to open.
+const PATIENCE_TICKS: u64 = 40u64
+const GUIDE_TICKS: u64 = 4_800u64
+const EVENTS_PER_TICK: u64 = 1_000u64
+const LIST_ADDRESS: str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+
+@target(os: "macos")
+pub shareable extern service Guides {
+    @objc("URLWithString:") fn address(c: Object, text: Object) -> Option<Object>
+    @objc("openURL:") fn open(workspace: Object, url: Object) -> bool
+    @objc("initWithFrame:") fn init_view(o: Object, move at: Rect) -> Object
+    @objc("setImage:") fn set_image(view: Object, image: Object)
+    @objc("addSubview:") fn add_view(to: Object, view: Object)
+    @objc("setFrame:") fn set_place(view: Object, move at: Rect)
+    @objc("setFont:") fn set_font(view: Object, font: Object)
+    @objc("boldSystemFontOfSize:") fn bold(c: Object, size: f64) -> Object
+    @objc("setTitlebarAppearsTransparent:") fn clear_title(window: Object, yes: bool)
+    @objc("setTitleVisibility:") fn show_title(window: Object, how: i64)
+    @objc("isVisible") fn is_visible(window: Object) -> bool
+    @objc("initWithPasteboardWriter:") fn init_drag(o: Object, thing: Object) -> Object
+    @objc("setDraggingFrame:contents:") fn set_look(item: Object, move at: Rect, image: Object)
+    @objc("beginDraggingSessionWithItems:event:source:")
+    fn drag(view: Object, items: Object, e: Object, source: Object) -> Object
+    @objc("runningApplicationsWithBundleIdentifier:") fn running(c: Object, name: Object) -> Object
+    @objc("processIdentifier") fn pid(program: Object) -> i32
+    @objc("valueForKeyPath:") fn part(thing: Object, name: Object) -> Option<Object>
+    @objc("doubleValue") fn number(thing: Object) -> f64
+    @indirect fn windows(f: u64, which: u32, of: u32) -> Option<Object>
+    fn add_method(c: u64, name: u64, call: std.ffi.CFn<fn(u64, u64, u64, i64) -> u64>,
+        types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_reopened(c: u64, name: u64, call: std.ffi.CFn<fn(u64, u64, u64, u8) -> u8>,
+        types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("mac_reopened") fn reopened_call() -> std.ffi.CFn<fn(u64, u64, u64, u8) -> u8>
+    @objc("setDelegate:") fn set_delegate(app: Object, to: Object)
+    @c_symbol("mac_may_copy") fn copy_call() -> std.ffi.CFn<fn(u64, u64, u64, i64) -> u64>
+}
+
+/// The tag of the event that says that somebody opened the app again while it runs.
+pub const REOPENED: u64 = 100u64
+
+/// macOS starts no second copy then, but tells the one that runs.
+@c_fn("mac_reopened")
+pub fn on_reopened(_this: u64, _name: u64, _app: u64, _visible: u8) -> u8 {
+    provide { std.Unsafe } { provide { Shots, Kit, Panes } { post_own(REOPENED.to_i64()) } }
+    0u8
+}
+
+/// From now on `REOPENED` comes as a choice whenever somebody opens the app again.
+pub fn App.hear_reopening(a: App) needs { Shots, Kit, Layers, Guides } fails { Error } {
+    let made = Layers.make_class(class(c"NSObject")?, c"SplatDelegate", 0u64)
+    if made == 0u64 { fail Error.Memory }
+    let name = Layers.selector(c"applicationShouldHandleReopen:hasVisibleWindows:")
+    let added = Guides.add_reopened(made, name, Guides.reopened_call(), c"B@:@B")
+    assert added
+    Layers.use_class(made)
+    // The application does not keep its delegate, so this one is never dropped.
+    Guides.set_delegate(a.app, Kit.init(Kit.alloc(Object { raw: made })))
+}
+
+/// What may be done with the app that is dragged.
+@c_fn("mac_may_copy")
+pub fn on_drag(_this: u64, _name: u64, _session: u64, _where: i64) -> u64 { MAY_COPY }
+
+/// An object that AppKit asks about a drag.
+priv fn drag_source() -> Object needs { Shots, Kit, Layers, Inputs, Guides } fails { Error } {
+    let made = Layers.make_class(class(c"NSObject")?, c"SplatDrag", 0u64)
+    if made == 0u64 { fail Error.Memory }
+    let name = Layers.selector(c"draggingSession:sourceOperationMaskForDraggingContext:")
+    let added = Guides.add_method(made, name, Guides.copy_call(), c"Q@:@q")
+    assert added
+    let rules = Inputs.protocol(c"NSDraggingSource")
+    if rules != 0u64 { let _ = Inputs.add_protocol(made, rules) }
+    Layers.use_class(made)
+    Kit.init(Kit.alloc(Object { raw: made }))
+}
+
+pub struct Guide {
+    priv window: Object
+    priv icon: Object
+    priv url: Object
+    priv source: Object
+    /// Gives the list of all windows.
+    priv windows: u64
+    /// Where System Settings was last, or nothing while nobody sees it.
+    priv beside: Option<Rect>
+}
+
+/// The bundle that this program runs from, or nothing.
+priv fn own_bundle() -> Option<str> needs { Start } fails { Error } {
+    let path = own_path()?
+    assert path.len() > 0u64
+    let tail = "/Contents/MacOS/splat"
+    if !path.ends_with(tail) { return .None }
+    .Some(path[0u64..path.len() - tail.len()].clone())
+}
+
+priv fn guide_label(words: str, colour: Object, y: f64, height: f64) -> Object
+    needs { Shots, Kit, Panels, Forms, Guides } fails { Error } {
+    assert words.len() > 0u64
+    assert height > 0.0
+    let label = Forms.label(class(c"NSTextField")?, shown(words)?)
+    Forms.set_text_colour(label, colour)
+    Forms.set_alignment(label, CENTRED)
+    Guides.set_place(label, move Rect { x: 0.0, y: y, width: GUIDE_WIDTH, height: height })
+    label
+}
+
+/// The four corners of a selection, as thin layers.
+priv fn add_marks(view: Object) needs { System, Shots, Kit, Layers } fails { Error } {
+    let make = symbol(open_framework("CoreGraphics")?, c"CGColorCreateGenericRGB")?
+    let .Some(colour) = Layers.paint(make, 0.957, 0.796, 0.741, 1.0) else { fail Error.Memory }
+    let layers = class(c"CALayer")?
+    let half = MARKS_SIDE / 2.0
+    assert half > MARK_LENGTH
+    for i in 0u64..8u64 {
+        let right = i % 2u64 == 1u64
+        let top = (i / 2u64) % 2u64 == 1u64
+        let flat = i < 4u64
+        let width = if flat { MARK_LENGTH } else { MARK_LINE }
+        let height = if flat { MARK_LINE } else { MARK_LENGTH }
+        let layer = Kit.init(Kit.alloc(layers))
+        Layers.set_background(layer, colour)
+        Layers.set_frame(layer, move Rect {
+            x: if right { APP_X + half - width } else { APP_X - half },
+            y: if top { APP_Y + half - height } else { APP_Y - half },
+            width: width, height: height,
+        })
+        Layers.add(Kit.layer(view), layer)
+        Kit.drop(layer)
+    }
+}
+
+/// Makes the window, which nobody sees yet. Fails outside an app, where there is nothing to drag.
+pub fn App.open_guide(a: App) -> Guide
+    needs { System, Shots, Kit, Layers, Panes, Menus, Panels, Forms, Inputs, Start, Stage, Guides }
+    fails { Error } {
+    assert a.app.raw != 0u64
+    let .Some(path) = own_bundle()? else { fail Error.NoSymbol }
+    let workspace = Stage.workspace(class(c"NSWorkspace")?)
+    let image = Kit.keep(Panels.icon(workspace, shown(path)?))
+    Panels.set_icon_size(image, move Point { x: APP_SIDE, y: APP_SIDE })
+    let window = Kit.init_panel(
+        Kit.alloc(class(c"NSPanel")?),
+        move Rect { x: 0.0, y: 0.0, width: GUIDE_WIDTH, height: GUIDE_HEIGHT },
+        TITLED | CLOSABLE | UNDER_TITLE | BORDERLESS_NONACTIVATING, BUFFERED, false,
+    )
+    assert window.raw != 0u64
+    Kit.set_released(window, false)
+    Kit.set_title(window, shown("Splat")?)
+    Guides.clear_title(window, true)
+    Guides.show_title(window, NO_TITLE)
+    Kit.set_level(window, FLOATING)
+    Kit.set_hides(window, false)
+    // System Settings may open on another space than the one in front.
+    Kit.set_spaces(window, EVERYWHERE)
+    let colours = class(c"NSColor")?
+    // The dark ground, the paper and the pale red of the Strike mark.
+    Forms.fill(window, Forms.mix(colours, 0.129, 0.098, 0.114, 1.0))
+    let paper = Forms.mix(colours, 0.969, 0.945, 0.914, 1.0)
+    let pale = Forms.mix(colours, 0.957, 0.796, 0.741, 1.0)
+    let view = Kit.view_of(window)
+    Kit.wants_layer(view, true)
+    add_marks(view)?
+    let icon = Guides.init_view(Kit.alloc(class(c"NSImageView")?), move app_place())
+    Guides.set_image(icon, image)
+    Guides.add_view(view, icon)
+    let first = guide_label("Drag Splat into the list", paper, 34.0, 20.0)?
+    Guides.set_font(first, Guides.bold(class(c"NSFont")?, 14.0))
+    Guides.add_view(view, first)
+    Guides.add_view(view, guide_label("or switch it on if it is there", pale, 15.0, 17.0)?)
+    Guide {
+        window: window, icon: icon,
+        url: Kit.keep(Panels.folder(class(c"NSURL")?, shown(path)?, true)),
+        source: drag_source()?, beside: .None,
+        windows: symbol(open_framework("CoreGraphics")?, c"CGWindowListCopyWindowInfo")?,
+    }
+}
+
+priv fn app_place() -> Rect {
+    assert APP_X >= APP_SIDE / 2.0
+    assert APP_Y >= APP_SIDE / 2.0
+    Rect {
+        x: APP_X - APP_SIDE / 2.0, y: APP_Y - APP_SIDE / 2.0, width: APP_SIDE, height: APP_SIDE,
+    }
+}
+
+/// Opens System Settings at the list. Says if macOS knew the way.
+pub fn App.open_list(a: App) -> bool needs { Shots, Kit, Panels, Stage, Guides } fails { Error } {
+    assert a.app.raw != 0u64
+    let .Some(url) = Guides.address(class(c"NSURL")?, shown(LIST_ADDRESS)?) else { return false }
+    Guides.open(Stage.workspace(class(c"NSWorkspace")?), url)
+}
+
+priv fn number_in_part(thing: Object, name: std.ffi.CStr) -> f64 needs { Shots, Kit, Guides }
+    fails { Error } {
+    assert thing.raw != 0u64
+    let .Some(found) = Guides.part(thing, Kit.text(class(c"NSString")?, name)) else { return 0.0 }
+    Guides.number(found)
+}
+
+/// System Settings, if it runs. It ends when its window is closed.
+priv fn settings_pid() -> Option<i32> needs { Shots, Kit, Guides } fails { Error } {
+    let name = Kit.text(class(c"NSString")?, c"com.apple.systempreferences")
+    let programs = Guides.running(class(c"NSRunningApplication")?, name)
+    assert name.raw != 0u64
+    if Shots.count(programs) == 0u64 { return .None }
+    .Some(Guides.pid(Shots.item(programs, 0u64)))
+}
+
+/// Where the front window of a program is, counted from the bottom left of the first screen. None
+/// if it is on a space that is not shown. macOS tells places, but no names, to a program that may
+/// not see the screen.
+priv fn Guide.place_of(g: Guide, pid: i32) -> Option<Rect>
+    needs { Shots, Kit, Layers, Guides } fails { Error } {
+    assert pid > 0i32
+    let .Some(all) = Guides.windows(g.windows, SHOWN_WINDOWS, 0u32) else { return .None }
+    defer Kit.drop(all)
+    let screens = Layers.screens(class(c"NSScreen")?)
+    if Shots.count(screens) == 0u64 { return .None }
+    let first = Kit.frame(Shots.item(screens, 0u64))
+    let count = std.num.min(Shots.count(all), WINDOWS_MAX)
+    for i in 0u64..count {
+        let one = Shots.item(all, i)
+        if number_in_part(one, c"kCGWindowOwnerPID")? != pid.to_f64() { continue }
+        let height = number_in_part(one, c"kCGWindowBounds.Height")?
+        let place = Rect {
+            x: number_in_part(one, c"kCGWindowBounds.X")?,
+            y: first.height - number_in_part(one, c"kCGWindowBounds.Y")? - height,
+            width: number_in_part(one, c"kCGWindowBounds.Width")?, height: height,
+        }
+        if place.width >= SETTINGS_WIDTH_MIN { return .Some(place) }
+    }
+    assert count <= WINDOWS_MAX
+    .None
+}
+
+/// A place for the guide next to a window: on its right, else on its left, else over its lower
+/// right corner, which leaves the top of the list free.
+pub fn place_beside(window: Rect, screen: Rect) -> Point {
+    assert window.width > 0.0
+    assert screen.width > 0.0
+    let right = window.x + window.width + GAP
+    let left = window.x - GAP - GUIDE_WIDTH
+    let y = window.y + (window.height - GUIDE_HEIGHT) / 2.0
+    if right + GUIDE_WIDTH <= screen.x + screen.width { return Point { x: right, y: y } }
+    if left >= screen.x { return Point { x: left, y: y } }
+    Point { x: window.x + window.width - GUIDE_WIDTH - GAP, y: window.y + GAP }
+}
+
+/// The screen under the middle of a window, or the first one.
+priv fn screen_under(window: Rect) -> Rect needs { Shots, Kit, Layers } fails { Error } {
+    let screens = Layers.screens(class(c"NSScreen")?)
+    let count = Shots.count(screens)
+    if count == 0u64 || count > DISPLAYS_MAX { fail Error.NoDisplay }
+    let x = window.x + window.width / 2.0
+    let y = window.y + window.height / 2.0
+    for i in 0u64..count {
+        let f = Kit.frame(Shots.item(screens, i))
+        if x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height { return f }
+    }
+    assert count > 0u64
+    Kit.frame(Shots.item(screens, 0u64))
+}
+
+/// Keeps beside System Settings, and out of sight while that is. Says if it runs.
+priv fn Guide.follow(mut g: Guide) -> bool needs { Shots, Kit, Layers, Panes, Guides }
+    fails { Error } {
+    let .Some(pid) = settings_pid()? else { return false }
+    let .Some(now) = g.place_of(pid)? else {
+        if g.beside is .Some(_) { Kit.hide(g.window, 0u64) }
+        g.beside = .None
+        return true
+    }
+    assert now.width >= SETTINGS_WIDTH_MIN
+    if g.beside is .Some(old) {
+        if old.x == now.x && old.y == now.y && old.width == now.width && old.height == now.height {
+            return true
+        }
+    }
+    let to = place_beside(now, screen_under(now)?)
+    Panes.set_place(
+        g.window, move Rect { x: to.x, y: to.y, width: GUIDE_WIDTH, height: GUIDE_HEIGHT }, true,
+    )
+    if g.beside is .None { Kit.show(g.window) }
+    g.beside = .Some(now)
+    true
+}
+
+/// Lets the app follow the pointer, if the press was on it.
+priv fn Guide.pick_up(g: Guide, e: Object) -> bool
+    needs { Shots, Kit, Hands, Panes, Panels, Stage, Guides } fails { Error } {
+    let .Some(window) = Panes.window_of(e) else { return false }
+    if window.raw != g.window.raw { return false }
+    let at = Hands.place(e)
+    let area = app_place()
+    let on = at.x >= area.x && at.x < area.x + area.width && at.y >= area.y
+        && at.y < area.y + area.height
+    if !on { return false }
+    let item = Kit.lend(Guides.init_drag(Kit.alloc(class(c"NSDraggingItem")?), g.url))
+    let image = Panels.icon(
+        Stage.workspace(class(c"NSWorkspace")?), Panels.file_path(g.url),
+    )
+    Panels.set_icon_size(image, move Point { x: APP_SIDE, y: APP_SIDE })
+    Guides.set_look(
+        item, move Rect { x: 0.0, y: 0.0, width: APP_SIDE, height: APP_SIDE }, image,
+    )
+    let items = Shots.no_items(class(c"NSMutableArray")?)
+    Panels.append(items, item)
+    let session = Guides.drag(g.icon, items, e, g.source)
+    assert session.raw != 0u64
+    true
+}
+
+/// Handles events for one tick.
+priv fn App.guide_tick(a: App, g: Guide)
+    needs { Shots, Kit, Hands, Panes, Panels, Stage, Guides, std.sys.Clock } fails { Error } {
+    let dates = class(c"NSDate")?
+    let from = std.perf.now_ns()
+    for _ in 0u64..EVENTS_PER_TICK {
+        let left = TICK_SECONDS - (std.perf.now_ns() - from).to_f64() / 1_000_000_000.0
+        if left <= 0.0 { return }
+        let until = Kit.date_in(dates, left)
+        let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { return }
+        if Hands.kind(e) == LEFT_DOWN && g.pick_up(e)? { continue }
+        Kit.send_event(a.app, e)
+    }
+    assert EVENTS_PER_TICK > 0u64
+}
+
+/// Shows the window until the permission is there, until somebody closes it or System Settings,
+/// or for 20 minutes. Says if the permission is there.
+///
+/// A program learns of its permission only when it starts, so `looker` starts one that looks.
+pub fn App.guide(a: App, mut g: Guide, mut looker: Starter) -> bool
+    needs { System, Shots, Kit, Hands, Layers, Panes, Panels, Stage, Start, Guides,
+        std.sys.Clock } fails { Error } {
+    let missed = 0u64
+    for tick in 0u64..GUIDE_TICKS {
+        let pool = a.open_pool()
+        defer a.close_pool(pool)
+        if g.follow()? { missed = 0u64 } else { missed += 1u64 }
+        if missed > PATIENCE_TICKS { return false }
+        a.guide_tick(g)?
+        if g.beside is .Some(_) && !Guides.is_visible(g.window) { return false }
+        if looker.has_good_end() { return true }
+        if tick % LOOK_TICKS == 0u64 { looker.start_now() }
+    }
+    assert GUIDE_TICKS > PATIENCE_TICKS
+    false
+}
+
+pub fn Guide.close(g: Guide) needs { Kit } {
+    assert g.window.raw != 0u64
+    Kit.hide(g.window, 0u64)
+}

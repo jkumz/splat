@@ -47,7 +47,8 @@ assert (disk, name) == (b"Splat", file.name.encode()) and (parent, number) == (f
 assert date == made == struct.unpack_from(">I", image, top[1] + 12)[0], "the date of the disk"
 assert made != 2082844800, "1970, as in every build before: an older disk would be mixed up with it"
 seen = [name for parent, name in found if parent == 2 and name[0] != "."]
-assert seen == ["Install Splat.app"] and seen[0].encode("utf-16-be") in store, seen
+assert sorted(seen) == ["Applications", "Splat.app"], seen
+assert all(name.encode("utf-16-be") in store for name in seen), seen
 inside = {name for _, name in found}
 assert {"LICENSE"} | {f.name for f in (tools.parent.parent / "licences").iterdir()} <= inside
 print("ok")

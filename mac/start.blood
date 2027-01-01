@@ -194,6 +194,20 @@ pub fn Starter.start_now(mut s: Starter) needs { Start } {
     assert s.words.len() == 3u64
 }
 
+/// Says if the program that was started last has ended, and ended well.
+pub fn Starter.has_good_end(mut s: Starter) -> bool needs { System, Start } {
+    let child = s.state[CHILD].to_i32()
+    assert child >= 0i32
+    if child == 0i32 { return false }
+    // The system writes a number of four bytes, and 0 means a good end.
+    let end = std.Vec.filled<u64>(1u64, 1u64)
+    let at = System.fill(mut end, 0i32, std.ffi.CSize.from_u64(0u64))
+    if Start.look(child, at, DO_NOT_WAIT) == 0i32 { return false }
+    s.state[CHILD] = 0u64
+    assert end.len() == 1u64
+    end[0u64] == 0u64
+}
+
 /// Registers the key and waits for it for ever. Comes back only when the key cannot be had.
 pub fn Starter.wait(mut s: Starter, key: u32, modifiers: u32) -> Registered
     needs { System, Keys, Start, std.sys.Env } fails { Error } {

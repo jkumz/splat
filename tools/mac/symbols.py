@@ -29,7 +29,7 @@ HEADERS = [
          "NSResponder NSWorkspace NSRunningApplication NSImage NSTextInputContext NSTextInputClient "
          "NSSavePanel NSOpenPanel NSControl NSTextField NSPopUpButton NSFontManager NSColor "
          "NSColorWell NSColorPanel NSColorSpace NSGridView NSStackView NSLayoutAnchor "
-         "NSLayoutConstraint NSText"),
+         "NSLayoutConstraint NSText NSImageView NSDraggingItem NSDragging NSFont"),
         ("Foundation", "C", "NSArray NSData NSDate NSString NSError NSValue NSKeyValueCoding NSObject "
          "NSDictionary NSUserDefaults NSAttributedString NSURL NSFileManager NSRunLoop"),
         ("UniformTypeIdentifiers", "A", "UTType"),

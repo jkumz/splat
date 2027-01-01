@@ -122,21 +122,29 @@ tray.write_text(text)
 
 # The window of the disk image. The Finder neither scales nor repeats the picture, and leaves white
 # around it. So the picture is larger than a screen, and both colours go on when somebody stretches
-# the window. Above a picture the Finder writes in black, in dark mode as well, so the name of the
-# app gets a light plate. It has room for ".app", which the Finder shows if the user wants it.
-W, H, LEFT = 640, 400, 384
-X, Y = (W + LEFT) // 2, 192
+# the window. Above a picture the Finder writes in black, in dark mode as well, so each name
+# gets a light plate. Splat's has room for ".app", which the Finder shows if the user wants it.
+W, H, LEFT = 760, 400, 304
+X, X2, Y = 424, 640, 192  # Splat and the Applications folder
 ALL_W, ALL_H = 3840, 2160
 LABEL = 75  # from the middle of the icon down to the middle of its name
 # The numbers of .background and the picture on the disk. tests/dmg_test.py checks them.
 IDS = (18, 19)
-PLACES = {"Install Splat.app": (X, Y)}
+PLACES = {"Splat.app": (X, Y), "Applications": (X2, Y)}
+
+
+def plate(x, w):
+    return (f'<rect x="{x - w / 2}" y="{Y + LABEL - 11}" width="{w}" height="22" rx="3" '
+            f'fill="{PAPER}"/>')
+
+
 window = svg(ALL_W, ALL_H, f'<rect width="{ALL_W}" height="{ALL_H}" fill="{RED}"/>'
              f'<rect width="{LEFT}" height="{ALL_H}" fill="{INK}"/>'
              f'<g transform="translate(22 22) scale(.4)">{LOCKUP}</g>'
-             f'<g transform="translate(28 156) scale(1.3)">{WORDS}</g>'
-             + f'<rect x="{X - 62}" y="{Y + LABEL - 12}" width="124" height="24" rx="3" fill="{PAPER}"/>'
-             + corners(X, Y + 10, 192, 192, 16))
+             f'<g transform="translate(28 164)">{WORDS}</g>'
+             + plate(X, 76) + plate(X2, 96) + corners(X2, Y + 10, 168, 176, 16)
+             + f'<path d="M{X + 76} {Y}h44m-12 -12l12 12l-12 12" fill="none" '
+             f'stroke="{PAPER}" stroke-width="3"/>')
 (ART / "window.svg").write_text(window + "\n")
 pages = [render(window, ALL_W * k, ALL_H * k).convert("RGB") for k in (1, 2)]
 # Few long strips, because each one starts its compression anew.

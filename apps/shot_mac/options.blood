@@ -19,7 +19,7 @@ usage: splat [stay] [--hotkey KEY] [--no-tray]
   settings         open the settings. Flameshot's own file counts too, but goes after them
   folder           open the folder where pictures are saved
   login            start like that at every login, or no more with --off. Only from
-                   inside Splat.app, which install.sh makes
+                   inside Splat.app
   gui              select on any display, draw, then copy, save or pin
   full             every display, each in a file of its own
   screen           one display, by default the one under the pointer
@@ -80,6 +80,11 @@ pub struct Options {
     pub pins: bool
     /// Copy or save a pinned picture. Only the pins start this.
     pub pack: bool
+    /// Show how to let this program see the screen. Only open.sh starts this, through macOS, so
+    /// that the app itself asks and not a terminal.
+    pub guide: bool
+    /// Say if it may. The guide starts this.
+    pub allowed: bool
     pub full: bool
     /// Keep the picture on the screen.
     pub pin: bool
@@ -169,7 +174,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         edit: false, show_folder: false, folder: "", style: files.usual_style(),
         font: "", smooth: true, colour: .None,
         sizes: [0u32; 13], gui: false, pins: false,
-        pack: false, pin: false, full: false, copy: false,
+        pack: false, guide: false, allowed: false, pin: false, full: false, copy: false,
         geometry: false, hasty: false, cut: .None, again: false, ask: false,
         number: .None, path: "", raw: false,
         delay_ms: 0u64, help: false,
@@ -189,6 +194,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
         "folder" => { o.show_folder = true }
         "pins" => { o.pins = true }
         "pack" => { o.pack = true }
+        "permission" => { o.guide = true }
+        "allowed" => { o.allowed = true }
         "-h" | "--help" => { o.help = true }
         _ => fail Usage.Bad("unknown command ${args[0u64]}"),
     }

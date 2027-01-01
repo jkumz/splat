@@ -51,11 +51,13 @@ for node in range(first * size, (first + length) * size, node_size):
             marked += 1
             top = record
         if volume[record:record + 2] == b"\0\2":  # a file
-            assert volume[record + 48:record + 56] == b"????????"
+            kind = volume[record + 48:record + 56]
+            assert kind in (b"????????", b"slnkrhap"), kind  # or a link, which stays one
             name = volume[key + 8:record].decode("utf-16-be")
             if name.startswith("window-"):
                 made = disk_date.of(name)
-            volume[record + 48:record + 56] = bytes(8)
+            if kind == b"????????":
+                volume[record + 48:record + 56] = bytes(8)
             for fork in (record + 88, record + 168):
                 for begin, count in pieces(fork):
                     used.update(range(begin, begin + count))

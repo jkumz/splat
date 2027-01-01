@@ -1,0 +1,35 @@
+/// The step after the first start: System Settings at the right list, and the app to drag there.
+namespace shot_mac
+
+/// Says "on" if macOS lets this program see the screen. With `guide` it first shows the way there,
+/// if that is needed.
+pub fn show_permission(guide: bool) -> u8
+    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Layers, mac.Panes, mac.Menus,
+        mac.Panels, mac.Forms, mac.Inputs, mac.Stage, mac.Start, mac.Guides, mac.Local, std.os.Libc, std.sys.Env,
+        std.sys.Clock, std.sys.Stdio } {
+    let practice = is_practice_of("permission")
+    // The permission may be there in practice. Then only closing the window ends it.
+    if practice && !guide { return 1u8 }
+    let good = mac.may_capture() catch { _ => return stop(LACKING) }
+    if guide && (!good || practice) { good = show_guide() catch { _ => return stop(LACKING) } }
+    if !good { return 1u8 }
+    say("on")
+    0u8
+}
+
+priv fn show_guide() -> bool
+    needs { mac.System, mac.Shots, mac.Kit, mac.Hands, mac.Layers, mac.Panes, mac.Menus,
+        mac.Panels, mac.Forms, mac.Inputs, mac.Stage, mac.Start, mac.Guides, mac.Local, std.os.Libc, std.sys.Clock,
+        std.sys.Env } fails { mac.Error } {
+    // One such window is enough.
+    let .Some(door) = mac.open_door("splat-guide", "splat-guide.lock")? else { return false }
+    defer door.close()
+    let app = mac.App.start()?
+    let pool = app.open_pool()
+    defer app.close_pool(pool)
+    let g = app.open_guide()?
+    defer g.close()
+    if !app.open_list()? { return false }
+    let looker = mac.Starter.new("allowed")?
+    app.guide(mut g, mut looker)?
+}

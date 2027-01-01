@@ -1,7 +1,0 @@
-/// The program inside `Install Splat.app`: runs the script that lies next to it.
-Package {
-    name: "setup_mac"
-    entry: "setup_mac.main"
-    deps: [Dep { name: "mac", caps: [], allow_ffi: true }]
-    ffi: Ffi {}
-}
