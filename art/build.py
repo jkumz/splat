@@ -9,6 +9,8 @@ import pathlib
 import re
 import struct
 import subprocess
+import sys
+import zlib
 
 import ds_store
 import mac_alias
@@ -126,7 +128,7 @@ W, H, LEFT = 640, 400, 384
 X, Y = (W + LEFT) // 2, 192
 ALL_W, ALL_H = 3840, 2160
 LABEL = 75  # from the middle of the icon down to the middle of its name
-# The numbers of .background and window.tiff on the disk. tests/dmg_test.py checks them.
+# The numbers of .background and the picture on the disk. tests/dmg_test.py checks them.
 IDS = (18, 19)
 PLACES = {"Install Splat.app": (X, Y)}
 window = svg(ALL_W, ALL_H, f'<rect width="{ALL_W}" height="{ALL_H}" fill="{RED}"/>'
@@ -141,18 +143,28 @@ pages = [render(window, ALL_W * k, ALL_H * k).convert("RGB") for k in (1, 2)]
 TiffImagePlugin.STRIP_SIZE = 1 << 24
 # One file with both sizes: the second page has twice the pixels for the same inches.
 pages[1].encoderinfo = {"dpi": (144, 144), "compression": "tiff_lzw", "icc_profile": SRGB}
-pages[0].save(MAC / "dmg/window.tiff", save_all=True, append_images=pages[1:], dpi=(72, 72),
+tiff = io.BytesIO()
+pages[0].save(tiff, "TIFF", save_all=True, append_images=pages[1:], dpi=(72, 72),
               compression="tiff_lzw", icc_profile=SRGB)
 
 # What the Finder reads to lay the window out. The picture is found by this record, which looks for
-# the name of the disk and its date first. dmg.sh sets every date to 1970, in every build.
-made = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+# the name of the disk and its date first, then for the file. When all of them were the same in every
+# build, the Finder took the picture from an older disk that was still open. So the file is named
+# after its content, and volume.py gives the disk a date made from that name.
+for old in (MAC / "dmg").glob("window-*.tiff"):
+    old.unlink()
+file = f"window-{zlib.crc32(tiff.getvalue()):08x}.tiff"
+(MAC / "dmg" / file).write_bytes(tiff.getvalue())
+sys.path.insert(0, str(MAC))
+import disk_date  # noqa: E402
+epoch = datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc)
+made = epoch + datetime.timedelta(seconds=disk_date.of(file))
 disk = mac_alias.VolumeInfo("Splat", made, b"H+", mac_alias.ALIAS_EJECTABLE_DISK, 0, b"\0\0",
                             posix_path="/Volumes/Splat")
 picture = mac_alias.TargetInfo(
-    mac_alias.ALIAS_KIND_FILE, "window.tiff", *IDS, made, b"\0\0\0\0", b"\0\0\0\0",
-    folder_name=".background", cnid_path=[IDS[0]], carbon_path="Splat:.background:window.tiff",
-    posix_path="/.background/window.tiff")
+    mac_alias.ALIAS_KIND_FILE, file, *IDS, made, b"\0\0\0\0", b"\0\0\0\0",
+    folder_name=".background", cnid_path=[IDS[0]], carbon_path="Splat:.background:" + file,
+    posix_path="/.background/" + file)
 TITLE_BAR = 28
 store = MAC / "dmg/DS_Store"
 store.unlink(missing_ok=True)

@@ -3,10 +3,12 @@
 macOS mounts a plain ISO image without a word: no window opens. An HFS+ volume can name a folder
 whose window the Finder opens. xorriso has no option that works for the top folder, and its list of
 used blocks can be off by one. It cannot say that the disk has an icon of its own. It also gives every file the type "????", which codesign
---strict refuses. All that is put right here; dmg.sh has fsck.hfsplus check it.
+--strict refuses. And each build needs a date of its own. All that is put right here; dmg.sh has fsck.hfsplus check it.
 """
 import struct
 import sys
+
+import disk_date
 
 HEADER, TOP_FOLDER = 1024, 2
 OWN_ICON = 0x0400  # the Finder's flag for a folder; for the top one it means .VolumeIcon.icns
@@ -35,7 +37,7 @@ for i in range(5):
 catalog = pieces(HEADER + FORKS + 160)
 first, length = catalog[0]
 assert catalog[1] == (0, 0), "the catalog is in pieces"
-marked = 0
+marked, made = 0, 0
 node_size = struct.unpack_from(">H", volume, first * size + 32)[0]
 for node in range(first * size, (first + length) * size, node_size):
     if volume[node + 8] != 0xFF:  # not a leaf
@@ -47,14 +49,19 @@ for node in range(first * size, (first + length) * size, node_size):
         if volume[record:record + 2] == b"\0\1" and number == TOP_FOLDER:
             struct.pack_into(">H", volume, record + 56, OWN_ICON)
             marked += 1
+            top = record
         if volume[record:record + 2] == b"\0\2":  # a file
             assert volume[record + 48:record + 56] == b"????????"
+            name = volume[key + 8:record].decode("utf-16-be")
+            if name.startswith("window-"):
+                made = disk_date.of(name)
             volume[record + 48:record + 56] = bytes(8)
             for fork in (record + 88, record + 168):
                 for begin, count in pieces(fork):
                     used.update(range(begin, begin + count))
 
-assert marked == 1
+assert marked == 1 and made
+struct.pack_into(">I", volume, top + 12, made)
 assert max(used) < blocks
 bitmap = size * pieces(HEADER + FORKS)[0][0]
 for block in range(blocks):
@@ -65,6 +72,7 @@ for block in range(blocks):
         volume[bitmap + block // 8] &= ~bit
 for header in (HEADER, len(volume) - HEADER):
     assert volume[header:header + 4] == b"H+\0\4"
+    struct.pack_into(">I", volume, header + 16, made)
     struct.pack_into(">I", volume, header + 48, blocks - len(used))
     struct.pack_into(">I", volume, header + 80 + 8, TOP_FOLDER)  # the window to open
 open(sys.argv[2], "wb").write(volume)

@@ -6,6 +6,7 @@ by number, and the disk by name and date. It says nothing about how macOS draws 
 import pathlib
 import struct
 import sys
+import zlib
 
 tools = pathlib.Path(__file__).resolve().parent.parent / "tools/mac"
 image = open(sys.argv[1], "rb").read()
@@ -32,8 +33,9 @@ top = found[1, "Splat"]
 assert top[0] == 2 and struct.unpack_from(">H", image, top[1] + 56)[0] == 0x0400, "no own icon"
 assert found[2, ".VolumeIcon.icns"][2] == (tools / "icons/Splat.icns").read_bytes()
 folder = found[2, ".background"][0]
-picture, _, data = found[folder, "window.tiff"]
-assert data == (tools / "dmg/window.tiff").read_bytes()
+file, = (tools / "dmg").glob("window-*.tiff")
+picture, _, data = found[folder, file.name]
+assert data == file.read_bytes() and zlib.crc32(data) == int(file.name[7:15], 16)
 store = found[2, ".DS_Store"][2]
 assert store == (tools / "dmg/DS_Store").read_bytes()
 at = store.index(b"\5Splat", store.index(b"backgroundImageAlias")) - 10
@@ -41,8 +43,9 @@ at = store.index(b"\5Splat", store.index(b"backgroundImageAlias")) - 10
 _, disk, date, _, _, parent, name, number = struct.unpack_from(
     ">H28pI2sHI64pI", store, at + 8)
 print("record:", disk, date, parent, name, number, "- disk:", made, folder, picture)
-assert (disk, name) == (b"Splat", b"window.tiff") and (parent, number) == (folder, picture)
-assert date == made, "the date of the disk"
+assert (disk, name) == (b"Splat", file.name.encode()) and (parent, number) == (folder, picture)
+assert date == made == struct.unpack_from(">I", image, top[1] + 12)[0], "the date of the disk"
+assert made != 2082844800, "1970, as in every build before: an older disk would be mixed up with it"
 seen = [name for parent, name in found if parent == 2 and name[0] != "."]
 assert seen == ["Install Splat.app"] and seen[0].encode("utf-16-be") in store, seen
 inside = {name for _, name in found}

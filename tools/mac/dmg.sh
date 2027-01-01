@@ -23,7 +23,7 @@ cp tools/mac/icons/Splat.icns "$app/Contents/Resources/"
 cp -R LICENSE licences "$app/Contents/Resources/"
 # The window: its picture, where things stand in it, and the icon of the disk. art/build.py made them.
 mkdir "$work/disk/.background"
-cp tools/mac/dmg/window.tiff "$work/disk/.background/"
+cp tools/mac/dmg/window-*.tiff "$work/disk/.background/"
 cp tools/mac/dmg/DS_Store "$work/disk/.DS_Store"
 cp tools/mac/icons/Splat.icns "$work/disk/.VolumeIcon.icns"
 cat > "$app/Contents/Info.plist" << PLIST
