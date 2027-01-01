@@ -21,6 +21,7 @@ A benchmark of two screenshot programs on Linux X11 and macOS. After 50 captures
 | Startup, idle, ms, memory pressure | 503 | 94 | 5.4× faster |
 | Drawing, ms, no memory pressure | 1.2 | 0.7 | 1.7× faster |
 | Closing, idle, ms, no memory pressure | 8.4 | 21.2 | 2.5× slower |
+| Installed size, MiB, Flameshot's includes Qt | 29.0 | 1.7 | 17× smaller |
 
 | macOS, lower is better | Flameshot | Splat | Splat is |
 | --- | ---: | ---: | ---: |
@@ -30,6 +31,7 @@ A benchmark of two screenshot programs on Linux X11 and macOS. After 50 captures
 | Takes every first drag, ms after the hotkey | 825 | 257 | 3.2× faster |
 | Drawing, ms | 19.0 | 9.3 | 2.0× faster |
 | Closing, ms | 217 | 33 | 6.6× faster |
+| Installed size, MiB, whole app | 87.6 | 1.4 | 61× smaller |
 
 ### What Splat gives up
 
@@ -171,6 +173,24 @@ The Qt inside Flameshot 13.3.0, tested by itself, leaked 20 of 20 pictures when 
 
 Ink appeared after 9.3 ms with Splat and 19.0 ms with Flameshot. Escape closed Splat in 33 ms and Flameshot in 217 ms.
 
+## Splat installs in under 2 MiB
+
+| MiB, lower is better | Flameshot | Splat | Splat is |
+| --- | ---: | ---: | ---: |
+| macOS, whole app | 87.6 | 1.44 | 61× smaller |
+| macOS, binary only | 1.89 | 1.29 | 1.5× smaller |
+| Linux, Flameshot's includes Qt | 29.0 | 1.66 | 17× smaller |
+| Linux, Flameshot's leaves out Qt | 3.28 | 1.66 | 2.0× smaller |
+| Linux, binary only | 1.37 | 1.66 | 1.2× larger |
+
+**The binary is the compiled program itself,** without the libraries it needs. Splat's is the larger one on Linux because Flameshot leaves windows, drawing, text and image files to Qt's separate files. Splat's own code for those takes 0.49 MiB of its 1.66 MiB, and the two binaries differ by 0.29 MiB. Blood's runtime, standard library and crash tables take another 0.56 MiB.
+
+**Flameshot's size is mostly libraries.** On a Mac they are 98% of the app: 35.7 MiB of Qt, the library that Flameshot is built on, and 50.0 MiB of 34 others that come in with Qt. The largest of those is ICU, for languages and text, with 34.8 MiB. Flameshot's own binary is 1.9 MiB. On Linux, Qt is 25.7 of the 29.0 MiB. It is shared there, so if another program already installed it, Flameshot adds only 3.28 MiB.
+
+**Splat has one dependency, HarfBuzz.** It shapes text, and only the Linux version uses it. Splat loads the system's copy when you first type text. On a Mac, Splat uses only what comes with macOS.
+
+**Splat is almost pure Blood.** Blood publishes [a size benchmark](https://github.com/anomalyco/blood/blob/v0.0.26/bench/wasm/README.md#size) of its own: the same six workloads, compiled to WebAssembly and compressed, are 25% to 27% smaller in Blood than in Rust. It does not cover native programs like Splat.
+
 ## Splat's other costs: more idle memory on macOS than on Linux, and a copied picture on disk
 
 - **Idle memory on macOS:** 8 to 10 MiB for Splat, against less than 1 MiB on Linux.
@@ -222,6 +242,16 @@ The same kind of program sends keys and mouse movements through macOS and record
 - **Run 1** compared an earlier build of Splat with Flameshot: 20 rounds of 8 captures each, and two blocks of 50 copied captures each. macOS rated memory pressure as "warning" all the time, with 7 GB in swap. The memory after 50 captures comes from this run.
 - **Run 2** measured only the opening, again with the earlier build. Flameshot's overlay took 127 ms and Splat's 355 ms. Flameshot ignored all 60 drags up to 500 ms after its overlay and took all 24 at 1000 and 2000 ms.
 - **Run 3** compared Flameshot, the earlier build and the faster build in 12 rounds, and each program went first in four of them. Memory pressure was "normal" all the time, with 9 GB in swap. All macOS numbers come from this run unless the text says otherwise.
+
+### Installed size
+
+All sizes are the lengths of the files from the official downloads of Flameshot 13.3.0 and Splat 0.1.0, added up. Links to other files are not counted twice. 1 MiB is 1,048,576 bytes.
+
+- **macOS, whole app:** every file inside the app from each disk image, for Apple silicon.
+- **Linux:** for Flameshot, its package for Ubuntu 24.04, once with and once without the seven Qt 6.4.2 packages it needs from Ubuntu. For Splat, which does not use Qt, the binary, the icon and the menu entry that its installer puts in place. Other system libraries are not counted for either program, and that includes HarfBuzz.
+- **Binary only:** the one program file, as it is in the download.
+- **Libraries in Flameshot's Mac app:** each file is sorted by its place in the app. Qt is the Qt frameworks and plug-ins, and the 34 others are the rest of the `Frameworks` folder. Flameshot's binary itself links only to Qt and to libraries of macOS.
+- **Parts of Splat's Linux binary:** I built the same source again with its symbol names kept, and added up the size of every function by the package it belongs to. The crash tables are two sections of the released binary. They tell where in the source a crash happened.
 
 ### Limits
 
