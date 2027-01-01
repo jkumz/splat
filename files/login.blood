@@ -30,9 +30,10 @@ priv fn escaped(text: str) -> str {
 }
 
 /// What the file says: keep this program running with these words in the user's own session. The
-/// system ends it when the user allows it to see the screen, and it must come back then. If the
-/// hotkey is taken, the next try is 30 seconds later. What it says goes to `log`. Pins stay when
-/// the program ends.
+/// system ends it when the user allows it to see the screen, and it must come back at once then.
+/// So the system waits only 3 seconds from one start to the next, and a program that cannot work
+/// has to wait by itself before it ends. What it says goes to `log`. Pins stay when the program
+/// ends.
 pub fn login_text(words: [str], log: str) -> str {
     assert words.len > 0u64
     assert words.len <= 8u64
@@ -51,7 +52,7 @@ ${list}  </array>
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>30</integer>
+  <integer>3</integer>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>AbandonProcessGroup</key>

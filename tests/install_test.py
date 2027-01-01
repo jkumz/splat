@@ -11,10 +11,18 @@ STAND_INS = {
     "launchctl": '''case "$1" in
 bootout) [ -e "$STATE/runs" ] && rm "$STATE/runs" ;;
 bootstrap) [ -e "$STATE/late" ] && { rm "$STATE/late"; exit 5; }; [ -e "$3" ] && touch "$STATE/runs" ;;
-print) [ -e "$STATE/runs" ] && [ ! -e "$STATE/taken" ] && printf '\\tstate = running\\n\\tpid = 42\\n' ;;
+print) [ -e "$STATE/runs" ] || exit 1
+    [ -e "$STATE/taken" ] && echo "splat: another program has this hotkey" >> "$HOME/Library/Logs/Splat.log"
+    # System Settings quits it: no process for a while, then another one.
+    if [ -e "$STATE/quit" ]; then
+        n=$(cat "$STATE/quit"); echo $((n + 1)) > "$STATE/quit"
+        [ $n -lt 2 ] && printf '\\tpid = 42\\n'; [ $n -gt 6 ] && printf '\\tpid = 43\\n'; exit 0
+    fi
+    [ ! -e "$STATE/dead" ] && printf '\\tstate = running\\n\\tpid = 42\\n' ;;
 esac''',
     "xattr": 'exit 0',
-    "open": '''[ "$2" = -W ] && [ -e "$STATE/allowed" ] && echo on > "$4"; exit 0''',
+    "open": '''[ "$2" = -W ] && [ -e "$STATE/allowed" ] && echo on > "$4"
+[ "$2" = -W ] && [ "${!#}" = permission ] && [ -e "$STATE/quit" ] && touch "$STATE/allowed"; exit 0''',
     "osascript": '''cat > /dev/null; shift
 printf '%s\\n--\\n' "$*" >> "$STATE/asked"
 if [ "${!#}" = OK ]; then echo OK; exit; fi
@@ -78,6 +86,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
 
     app, agent = home / "Applications/Splat.app", home / "Library/LaunchAgents/splat.hotkey.plist"
     (home / "Library/LaunchAgents").mkdir()
+    (home / "Library/Logs").mkdir()
     for name in ("Shot",):
         (home / f"Applications/{name}.app/Contents").mkdir(parents=True)
         (home / f"Applications/{name}.app/Contents/Info.plist").write_text(
@@ -112,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     assert code == 0 and "tccutil reset ScreenCapture local.splat" in calls, (said, calls)
     (state / "taken").touch()
     code, said, _ = run("install.sh")
-    assert code == 1 and "It ended at once" in said, said
+    assert code == 1 and "another program has this hotkey" in said, said
     (state / "taken").unlink()
     code, said, _ = run("uninstall.sh")
     assert code == 0 and not app.exists() and not agent.exists() and not (state / "runs").exists(), said
@@ -171,8 +180,20 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     (state / "flameshot").unlink()
     (state / "taken").touch()
     code, asked, _, _ = open_app(top)
-    assert code == 1 and "ended at once" in asked, asked
+    assert code == 1 and "another program has this hotkey" in asked and "is running" not in asked, asked
     (state / "taken").unlink()
+    (state / "dead").touch()
+    code, asked, _, _ = open_app(top)
+    assert code == 1 and "does not keep it running" in asked and "is running" not in asked, asked
+    (state / "dead").unlink()
+    # The switch goes on, and System Settings quits the waiting program.
+    run("uninstall.sh")
+    (state / "allowed").unlink()
+    (state / "quit").write_text("0")
+    code, asked, calls, _ = open_app(disk, "Put It There")
+    assert code == 0 and "Splat is running" in asked, asked
+    assert int((state / "quit").read_text()) > 7, "it said so before the program was back"
+    (state / "quit").unlink()
     run("uninstall.sh")
     assert not top.exists() and disk.exists() and not agent.exists()
     (top / "Contents").mkdir(parents=True)

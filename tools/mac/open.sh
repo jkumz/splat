@@ -12,6 +12,7 @@ app=${here%/Contents/Resources}
 name=splat.hotkey
 agent="$HOME/Library/LaunchAgents/$name.plist"
 me="gui/$(id -u)"
+log="$HOME/Library/Logs/Splat.log"
 note=""
 key="Cmd+Shift+X, or the keys in your settings,"
 words=()
@@ -53,6 +54,53 @@ by_macos() {
     rm -f "$said"
 }
 
+pid_of() { launchctl print "$me/$name" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p'; }
+
+# Why the waiting program cannot work, if it has said so since this script began. Captures write to
+# the same file, so only its own sentences count (apps/shot_mac/holder.blood).
+log_size=$(wc -c 2> /dev/null < "$log" || echo 0)
+complaint() {
+    tail -c "+$((log_size + 1))" "$log" 2> /dev/null |
+        sed -n -E 's/^splat: (.*(has this hotkey|refused the hotkey|this macOS lacks).*)/\1/p' | tail -1
+}
+
+# Goes on once the waiting program has run for a second without a complaint. Else ends with the
+# reason.
+check_running() {
+    local pid
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pid=$(pid_of)
+        sleep 1
+        if [ -n "$(complaint)" ]; then
+            stop "It said: $(complaint)
+Programs that may have the hotkey: $(pgrep -li 'splat|cleanshot|raycast' | tr '\n' ' ')"
+        fi
+        if [ -n "$pid" ] && [ "$pid" = "$(pid_of)" ]; then return; fi
+    done
+    stop "macOS does not keep it running. Open Splat again."
+}
+
+# Shows the way to the permission if it is missing. When it is switched on, System Settings asks
+# whether to quit Splat and open it again, and quits the waiting program. macOS then starts it anew,
+# so this waits for that, but not for long: the answer may be Later.
+get_permission() {
+    local pid
+    if [ -n "$(by_macos allowed)" ]; then return; fi
+    pid=$(pid_of)
+    by_macos permission > /dev/null
+    # Asked anew, because macOS may have ended the one before when the user switched Splat on.
+    if [ -z "$(by_macos allowed)" ]; then
+        note="It cannot see the screen yet. At the first press macOS asks for Screen Recording.${note:+
+
+$note}"
+        return
+    fi
+    for _ in 1 2 3 4 5; do
+        if [ "$(pid_of)" != "$pid" ]; then return; fi
+        sleep 1
+    done
+}
+
 # The login entry holds: the program, stay, [--no-tray], [--hotkey KEY].
 read_options() {
     local i=2 word
@@ -88,7 +136,7 @@ put() {
 
 # Starts Splat from $app with $words, now and at every login.
 start() {
-    local program="$app/Contents/MacOS/splat" sum before other pid said
+    local program="$app/Contents/MacOS/splat" sum before other said
     if pgrep -xi flameshot > /dev/null; then
         stop "Flameshot is running and may hold the hotkey. Quit it, then try again."
     fi
@@ -115,13 +163,7 @@ start() {
     # It fails while the old one is still ending.
     launchctl bootstrap "$me" "$agent" 2> /dev/null ||
         { sleep 2; launchctl bootstrap "$me" "$agent"; } || stop "macOS did not start it."
-    sleep 2
-    pid=$(launchctl print "$me/$name" 2> /dev/null | sed -n 's/^[[:space:]]*pid = //p')
-    if [ -z "$pid" ]; then
-        said=$("$program" stay ${words[@]+"${words[@]}"} 2>&1 & sleep 2; kill $! 2> /dev/null)
-        stop "It ended at once and said: ${said#splat: }
-Programs that may have the hotkey: $(pgrep -li 'splat|cleanshot|raycast' | tr '\n' ' ')"
-    fi
+    check_running
 }
 
 opened() {
@@ -134,6 +176,7 @@ opened() {
         if [ "$(entry ProgramArguments:0)" = "$app/Contents/MacOS/splat" ] &&
             [ "$(entry EnvironmentVariables:SPLAT_BUILD)" = "$(sum_of "$app")" ]; then
             launchctl kickstart "$me/$name" || launchctl bootstrap "$me" "$agent"
+            check_running
             open -n "$app" --args permission
             return
         fi
@@ -156,16 +199,13 @@ opened() {
     fi
     read_options
     start
-    by_macos permission
-    # Asked anew, because macOS may have ended the one before when the user switched Splat on.
-    if [ -z "$(by_macos allowed)" ]; then
-        note="It cannot see the screen yet. At the first press macOS asks for Screen Recording.${note:+
-
-$note}"
-    fi
+    get_permission
+    check_running
     ask "Splat is running. Press $key to take a screenshot. It starts again whenever you log in.${note:+
 
 $note}" OK
+    # System Settings may have quit it while this was open. The user may have, too, from its menu.
+    if launchctl print "$me/$name"; then check_running; fi
 }
 
 # In one piece, because the script may be replaced while it runs.

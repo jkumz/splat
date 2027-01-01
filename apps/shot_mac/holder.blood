@@ -30,8 +30,23 @@ struct Holder {
     gui: mac.Starter, folder: mac.Starter, settings: mac.Starter, permission: mac.Starter
 }
 
+/// macOS starts the program again as soon as it ends, so one that could not work waits this long.
+const NEXT_TRY_SECONDS: i64 = 30i64
+
 /// Waits for the hotkey for ever. Comes back only when that is impossible, or at the user's wish.
 pub fn stay(o: Options) -> u8
+    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
+        mac.Guides, mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.sys.Stdio } {
+    let code = wait_for_hotkey(o)
+    assert NEXT_TRY_SECONDS > 0i64
+    if code != 0u8 && std.sys.Env.var("XPC_SERVICE_NAME") == .Some(files.LOGIN_NAME) {
+        std.time.sleep(std.time.millis(NEXT_TRY_SECONDS * 1_000i64))
+    }
+    code
+}
+
+priv fn wait_for_hotkey(o: Options) -> u8
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Keys,
         mac.Guides, mac.Start, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     assert o.stay
@@ -48,6 +63,7 @@ pub fn stay(o: Options) -> u8
     show_menu(move gui, key) catch { _ => stop(LACKING) }
 }
 
+/// tools/mac/open.sh looks for this sentence and the next ones in the log.
 const LACKING: str = "this macOS lacks something that is needed"
 
 priv fn tell_end(done: mac.Registered) -> u8 needs { std.sys.Stdio } {
