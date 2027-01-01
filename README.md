@@ -1,3 +1,5 @@
+![Splat: Leave a mark. Not a footprint.](art/social-card.png)
+
 # Splat
 
 A minimal port of [Flameshot](https://github.com/flameshot-org/flameshot) that uses far less memory while it waits. It is written in [Blood](https://github.com/anomalyco/blood) and was ported in about a day.
@@ -167,7 +169,7 @@ While you move an annotation, Flameshot copies the whole picture twice for each 
 
 Blood is not what saves the memory. A Blood test program held on to a freed 4K picture in the same way Flameshot does. The savings come from the decisions above, and they would work in C or Rust too.
 
-However, Blood looked like a fun and interesting language with great agent ergonomics and I wanted to try it, so here we are.
+However, Blood looked like a fun and interesting language with great agent ergonomics and I wanted to try it, so here I am.
 
 ## What Flameshot has and Splat does not
 
