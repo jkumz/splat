@@ -26,10 +26,11 @@ ln -s /Applications "$work/disk/Applications"
 "${RCODESIGN:-rcodesign}" sign "$app" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 python3 tools/mac/signed.py "$app/Contents/MacOS/splat"
 
-# The same input gives the same bytes.
+# The same input gives the same bytes. The Finder shows the date, so it is when this version began.
+date=$(git log -1 --format=%ct -- VERSION)
 chmod -R u=rwX,go=rX "$work/disk"
-find "$work/disk" -exec touch -h -d @0 {} +
-SOURCE_DATE_EPOCH=0 xorrisofs -quiet -R -V Splat -hfsplus -o "$work/hybrid" "$work/disk"
+find "$work/disk" -exec touch -h -d "@$date" {} +
+SOURCE_DATE_EPOCH=$date xorrisofs -quiet -R -V Splat -hfsplus -o "$work/hybrid" "$work/disk"
 python3 tools/mac/volume.py "$work/hybrid" "$work/volume"
 fsck.hfsplus -fn "$work/volume" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 python3 tools/mac/udif.py "$work/volume" "$out"
