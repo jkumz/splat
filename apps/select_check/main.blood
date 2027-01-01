@@ -7,7 +7,8 @@ after each row. OUTPUT gets the kept part as red, green, blue, 255. Session line
   s MONITOR PERCENT         its scale, after all monitors
   o                         as `gui` without other options, and with the system's panels
   p BUTTON X Y | r BUTTON X Y | m X Y
-  k CODE MODS               ASCII letter, or 256 and up; 1 shift, 2 control
+  b ACTION CODE MODS        its key from now on, before `o`; CODE 0 for none
+  k CODE MODS               ASCII, or 256 and up; 1 shift, 2 control, 4 alt, 8 super
   i COUNT CLAUSE            an input method composes COUNT letters at the caret, in the place of
                             the last ones it composed, and converts the first CLAUSE of them
   w MS                      time passes
@@ -74,8 +75,7 @@ priv fn read_line(text: [u8], from: u64) -> (Line, u64) fails { std.Malformed } 
 }
 
 priv fn key_of(code: i64) -> overlay.Key {
-    if code >= 97i64 && code <= 122i64 { return overlay.Key.Letter(code.to_u8()) }
-    if code >= 65i64 && code <= 90i64 { return overlay.Key.Letter((code + 32i64).to_u8()) }
+    if code >= 32i64 && code < 127i64 { return overlay.key_of_sign(code.to_u8()) }
     match code {
         256i64 => overlay.Key.Escape,
         257i64 => overlay.Key.Enter,
@@ -220,6 +220,7 @@ priv fn Front.input_of(f: Front, line: Line) -> overlay.Input fails { std.Malfor
             overlay.Input.Key {
                 key: key_of(n[0u64]), point: if types { n[0u64].to_u32() } else { 0u32 },
                 control: (n[1u64] & 2i64) != 0i64, shift: (n[1u64] & 1i64) != 0i64,
+                alt: (n[1u64] & 4i64) != 0i64, meta: (n[1u64] & 8i64) != 0i64,
             }
         }
         _ => fail std.Malformed { at: 0u64 },
@@ -337,12 +338,26 @@ priv fn open_front(text: [u8], width: u64, height: u64) -> (Front, u64)
         scales[line.n[0u64].to_u64()] = line.n[1u64].to_f64() / 100.0
         at = next
     }
+    let own_keys = overlay.Shortcuts.usual(false)
+    while at < text.len && text[at] == 98u8 {
+        let (line, next) = read_line(text, at)?
+        let n = line.n
+        let words = overlay.Stroke {
+            key: key_of(n[1u64]), control: (n[2u64] & 2i64) != 0i64,
+            shift: (n[2u64] & 1i64) != 0i64, alt: (n[2u64] & 4i64) != 0i64,
+            meta: (n[2u64] & 8i64) != 0i64,
+        }
+        let _ = own_keys.name(n[0u64].to_u64(), if n[1u64] == 0i64 { "" }
+            else { words.words(false, false) })
+        at = next
+    }
+    let _ = own_keys.settle()
     let alone = at < text.len && text[at] == 111u8
     if alone { at = read_line(text, at)?.1 }
     let start = select.Start {
         scale: scales[0u64], monitors: move monitors, at: overlay.Place { x: 1i64, y: 1i64 },
         output: !alone, panels: alone, hasty: false, sizes: [0u32; 13], colour: .None,
-        preset: .None, font: "",
+        preset: .None, font: "", keys: move own_keys,
     }
     let size = raster.Rect {
         left: 0i64, top: 0i64, right: width.to_i64(), bottom: height.to_i64(),

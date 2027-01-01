@@ -82,7 +82,7 @@ priv fn key_named(text: str) -> Option<(u32, u8)> {
         return if n < 8u64 { .None } else { .Some((0u32, n.to_u8())) }
     }
     if is_word(text, "print") || is_word(text, "printscreen") { return .Some((0xFF61u32, 0u8)) }
-    if is_word(text, "insert") { return .Some((0xFF63u32, 0u8)) }
+    if is_word(text, "insert") || is_word(text, "ins") { return .Some((0xFF63u32, 0u8)) }
     if is_word(text, "pause") { return .Some((0xFF13u32, 0u8)) }
     if is_word(text, "space") { return .Some((32u32, 0u8)) }
     assert text.len() != 1u64

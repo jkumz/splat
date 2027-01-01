@@ -1,0 +1,347 @@
+/// The keys inside the selector, as the user wants them. The names and the usual keys are stock's,
+/// and so are the words for a key: on a Mac "Ctrl" stands for Command and "Meta" for Control.
+namespace overlay
+
+/// What a key can be for.
+@derive(Copy, Eq)
+pub enum Action {
+    Push(Button)
+    SaveAs
+    /// Takes the selection away.
+    Clear
+    Delete
+    Panel
+    Grab
+    SelectAll
+    /// Moves the selection, or its right or bottom edge, by this much across and down.
+    Nudge(i64, i64)
+    Stretch(i64, i64)
+    /// Ends typing.
+    Commit
+    /// A larger or smaller size.
+    Turn(i32)
+    /// Changes how a text looks: one bit of its style, or the side that it keeps to.
+    Style(u8)
+    Side(u8)
+}
+
+pub const ACTIONS: u64 = 44u64
+/// The first ones are the buttons, in their order.
+const DEEDS: [Action; 24] = [
+    Action.SaveAs, Action.Clear, Action.Delete, Action.Panel, Action.Grab, Action.SelectAll,
+    Action.Nudge(-1i64, 0i64), Action.Nudge(1i64, 0i64), Action.Nudge(0i64, -1i64),
+    Action.Nudge(0i64, 1i64), Action.Stretch(-1i64, 0i64), Action.Stretch(1i64, 0i64),
+    Action.Stretch(0i64, -1i64), Action.Stretch(0i64, 1i64), Action.Commit, Action.Turn(1i32),
+    Action.Turn(-1i32), Action.Style(core.STYLE_BOLD), Action.Style(core.STYLE_ITALIC),
+    Action.Style(core.STYLE_UNDER), Action.Style(core.STYLE_STRIKE), Action.Side(core.STYLE_LEFT),
+    Action.Side(core.STYLE_MIDDLE), Action.Side(core.STYLE_RIGHT),
+]
+/// In the settings files. Stock has no name for "save as" and for the styles of a text.
+const IN_FILES: [str; 44] = [
+    "TYPE_PENCIL", "TYPE_DRAWER", "TYPE_ARROW", "TYPE_SELECTION", "TYPE_RECTANGLE", "TYPE_CIRCLE",
+    "TYPE_MARKER", "TYPE_TEXT", "TYPE_CIRCLECOUNT", "TYPE_PIXELATE", "TYPE_INVERT",
+    "TYPE_MOVESELECTION", "TYPE_UNDO", "TYPE_REDO", "TYPE_COPY", "TYPE_SAVE", "TYPE_EXIT",
+    "TYPE_PIN", "TYPE_OPEN_APP", "TYPE_ACCEPT", "TYPE_SAVE_AS", "TYPE_CANCEL",
+    "TYPE_DELETE_CURRENT_TOOL", "TYPE_TOGGLE_PANEL", "TYPE_GRAB_COLOR", "TYPE_SELECT_ALL",
+    "TYPE_MOVE_LEFT", "TYPE_MOVE_RIGHT", "TYPE_MOVE_UP", "TYPE_MOVE_DOWN", "TYPE_RESIZE_LEFT",
+    "TYPE_RESIZE_RIGHT", "TYPE_RESIZE_UP", "TYPE_RESIZE_DOWN", "TYPE_COMMIT_CURRENT_TOOL",
+    "TYPE_SIZEINCREASE", "TYPE_SIZEDECREASE", "TYPE_BOLD", "TYPE_ITALIC", "TYPE_UNDERLINE",
+    "TYPE_STRIKEOUT", "TYPE_ALIGN_LEFT", "TYPE_ALIGN_CENTER", "TYPE_ALIGN_RIGHT",
+]
+/// For the user. The first 20 are also what the buttons say.
+const TITLES: [str; 44] = [
+    "Pencil", "Line", "Arrow", "Box outline", "Filled box", "Ellipse", "Marker", "Text",
+    "Counter", "Pixelate", "Invert", "Move the selection", "Undo", "Redo", "Copy", "Save", "Exit",
+    "Pin to the desktop", "Open with", "Accept", "Save as", "Clear the selection",
+    "Delete the annotation", "Side panel", "Pick a colour", "Select the whole screen",
+    "Move left", "Move right", "Move up", "Move down", "Right edge left", "Right edge right",
+    "Bottom edge up", "Bottom edge down", "Finish the text", "Larger size", "Smaller size",
+    "Bold", "Italic", "Underline", "Strikeout", "Text to the left", "Text in the middle",
+    "Text to the right",
+]
+const USUAL: [str; 44] = [
+    "P", "D", "A", "S", "R", "C", "M", "T", "", "B", "I", "Ctrl+M", "Ctrl+Z", "Ctrl+Shift+Z",
+    "Ctrl+C", "Ctrl+S", "Ctrl+Q", "", "Ctrl+O", "Return", "Ctrl+Shift+S", "Ctrl+Backspace",
+    "Delete", "Space", "G", "Ctrl+A", "Left", "Right", "Up", "Down", "Shift+Left", "Shift+Right",
+    "Shift+Up", "Shift+Down", "Ctrl+Return", "", "", "Ctrl+B", "Ctrl+I", "Ctrl+U", "Ctrl+Shift+X",
+    "Ctrl+Shift+L", "Ctrl+Shift+E", "Ctrl+Shift+R",
+]
+/// On a Mac, Command+Shift+X is the key for a screenshot, which macOS never gives to a window.
+const STRIKE: u64 = 40u64
+const MAC_STRIKE: str = "Ctrl+Alt+X"
+
+/// Keys that have a name, as stock writes them. Others that it reads follow.
+const WORDS: [str; 23] = [
+    "Return", "Left", "Right", "Up", "Down", "Home", "End", "Del", "Backspace", "Space", "Tab",
+    "Ins", "PgUp", "PgDown", "Enter", "Delete", "Insert", "PageUp", "PageDown", "Page Up",
+    "Page Down", "Print", "Pause",
+]
+const WORD_KEYS: [Key; 23] = [
+    Key.Enter, Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End, Key.Delete,
+    Key.Backspace, Key.Space, Key.Tab, Key.Insert, Key.PageUp, Key.PageDown, Key.Enter,
+    Key.Delete, Key.Insert, Key.PageUp, Key.PageDown, Key.PageUp, Key.PageDown,
+    Key.Print, Key.Pause,
+]
+const FUNCTIONS_MAX: u8 = 35u8
+const TEXT_MAX: u64 = 64u64
+
+/// A key with what is held down. `control` is Command on a Mac, and `meta` Control there.
+@derive(Copy, Eq)
+pub struct Stroke {
+    pub key: Key
+    pub control: bool
+    pub shift: bool
+    pub alt: bool
+    pub meta: bool
+}
+
+pub struct Shortcuts {
+    priv strokes: [Option<Stroke>; 44]
+    /// A file names the key for this, even if it is none.
+    priv named: [bool; 44]
+    pub mac: bool
+}
+
+pub fn action(index: u64) -> Action {
+    assert index < ACTIONS
+    assert ALL.len() + DEEDS.len() == ACTIONS
+    if index < ALL.len() { Action.Push(ALL[index]) } else { DEEDS[index - ALL.len()] }
+}
+
+pub fn action_name(index: u64) -> str {
+    assert index < ACTIONS
+    IN_FILES[index]
+}
+
+pub fn action_title(index: u64) -> str {
+    assert index < ACTIONS
+    TITLES[index]
+}
+
+pub fn usual_stroke(index: u64, mac: bool) -> Option<Stroke> {
+    assert index < ACTIONS
+    assert IN_FILES[STRIKE] == "TYPE_STRIKEOUT"
+    parse_stroke(if mac && index == STRIKE { MAC_STRIKE } else { USUAL[index] })
+}
+
+/// Compares without minding capitals.
+priv fn is_alike(text: str, word: str) -> bool {
+    assert word.len() > 0u64
+    if text.len() != word.len() { return false }
+    for i in 0u64..word.len() {
+        if lowered(text.byte(i)) != lowered(word.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn lowered(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+/// The key for a letter or sign of ASCII.
+pub fn key_of_sign(c: u8) -> Key {
+    let low = lowered(c)
+    if low >= 97u8 && low <= 122u8 { return Key.Letter(low) }
+    if low == 32u8 { return Key.Space }
+    assert low < 97u8 || low > 122u8
+    if low > 32u8 && low < 127u8 { Key.Sign(low) } else { Key.Other }
+}
+
+priv fn parse_key(text: str) -> Option<Key> {
+    assert text.len() <= TEXT_MAX
+    if text.len() == 0u64 { return .None }
+    if text.len() == 1u64 {
+        let key = key_of_sign(text.byte(0u64))
+        return if key == Key.Other || key == Key.Space { .None } else { .Some(key) }
+    }
+    for i in 0u64..WORDS.len() { if is_alike(text, WORDS[i]) { return .Some(WORD_KEYS[i]) } }
+    if lowered(text.byte(0u64)) != 102u8 || text.len() > 3u64 { return .None }
+    let number = std.text.parse_u64(text[1u64..text.len()]) catch { _ => return .None }
+    if number == 0u64 || number > FUNCTIONS_MAX.to_u64() { return .None }
+    .Some(Key.Function(number.to_u8()))
+}
+
+/// Reads "Ctrl+Shift+S". None for nothing, for Escape, which always goes back, and for what I do
+/// not know.
+pub fn parse_stroke(text: str) -> Option<Stroke> {
+    if text.len() == 0u64 || text.len() > TEXT_MAX { return .None }
+    let s = Stroke { key: Key.Other, control: false, shift: false, alt: false, meta: false }
+    // A plus at the end is the key itself.
+    let last = text.len() - 1u64
+    let start: u64 = 0u64
+    for i in 0u64..last {
+        if text.byte(i) != 43u8 { continue }
+        let word = text[start..i]
+        start = i + 1u64
+        if word.len() == 0u64 { return .None }
+        if is_alike(word, "ctrl") || is_alike(word, "cmd") { s.control = true }
+        else if is_alike(word, "shift") { s.shift = true }
+        else if is_alike(word, "alt") { s.alt = true }
+        else if is_alike(word, "meta") { s.meta = true } else { return .None }
+    }
+    let .Some(key) = parse_key(text[start..text.len()]) else { return .None }
+    s.key = key
+    assert s.key != Key.Other && s.key != Key.Escape
+    .Some(s)
+}
+
+/// The key in words: those of the files, or those that people on this system know.
+pub fn Stroke.words(s: Stroke, shown: bool, mac: bool) -> str {
+    assert s.key != Key.Other
+    let out = ""
+    let on_mac = shown && mac
+    if s.meta { out.push(if on_mac { "Control+" } else if shown { "Super+" } else { "Meta+" }) }
+    if s.control { out.push(if on_mac { "Cmd+" } else { "Ctrl+" }) }
+    if s.alt { out.push(if on_mac { "Option+" } else { "Alt+" }) }
+    if s.shift { out.push("Shift+") }
+    match s.key {
+        .Letter(c) => std.text.push_byte(mut out, c - 32u8),
+        .Sign(c) => std.text.push_byte(mut out, c),
+        .Function(n) => out.push("F${n}"),
+        .Escape => out.push("Esc"),
+        .Enter if shown => out.push("Enter"),
+        .Delete if shown => out.push("Delete"),
+        _ => for i in 0u64..WORDS.len() {
+            if WORD_KEYS[i] != s.key { continue }
+            out.push(WORDS[i])
+            break
+        },
+    }
+    assert out.len() > 0u64
+    out
+}
+
+pub fn Shortcuts.usual(mac: bool) -> Shortcuts {
+    let k = Shortcuts { strokes: [.None; 44], named: [false; 44], mac: mac }
+    for i in 0u64..ACTIONS { k.strokes[i] = usual_stroke(i, mac) }
+    assert k.strokes[0u64] is .Some(_)
+    k
+}
+
+/// Takes what a file says, where nothing at all means no key. Says if that is a key.
+pub fn Shortcuts.name(mut k: Shortcuts, index: u64, text: str) -> bool {
+    assert index < ACTIONS
+    let stroke = parse_stroke(text)
+    if stroke is .None && text.len() > 0u64 { return false }
+    k.strokes[index] = stroke
+    k.named[index] = true
+    assert k.named[index]
+    true
+}
+
+pub fn Shortcuts.stroke(k: Shortcuts, index: u64) -> Option<Stroke> {
+    assert index < ACTIONS
+    k.strokes[index]
+}
+
+pub fn Shortcuts.put(mut k: Shortcuts, index: u64, stroke: Option<Stroke>) {
+    assert index < ACTIONS
+    assert stroke is .None || k.holder(stroke, index) is .None
+    k.strokes[index] = stroke
+}
+
+/// What else has this key.
+pub fn Shortcuts.holder(k: Shortcuts, stroke: Option<Stroke>, except: u64) -> Option<u64> {
+    assert except <= ACTIONS
+    if stroke is .None { return .None }
+    for i in 0u64..ACTIONS { if i != except && k.strokes[i] == stroke { return .Some(i) } }
+    .None
+}
+
+/// Leaves each key to one action. As in stock, a key that a file names goes before a usual one.
+/// Gives two actions if a file names the same key for both; the first one keeps it.
+pub fn Shortcuts.settle(mut k: Shortcuts) -> Option<(u64, u64)> {
+    let twice: Option<(u64, u64)> = .None
+    for i in 0u64..ACTIONS {
+        for j in 0u64..i {
+            if k.strokes[i] is .None || k.strokes[i] != k.strokes[j] { continue }
+            if k.named[i] && !k.named[j] {
+                k.strokes[j] = .None
+                continue
+            }
+            if k.named[i] && twice is .None { twice = .Some((j, i)) }
+            k.strokes[i] = .None
+        }
+    }
+    assert k.strokes.len == ACTIONS
+    twice
+}
+
+/// What the user wants with this key.
+pub fn Shortcuts.find(k: Shortcuts, stroke: Stroke) -> Option<Action> {
+    let s = stroke
+    if k.find_exact(s) is .Some(a) { return .Some(a) }
+    if k.mac && s.meta {
+        // `control` is also set for Control alone there, which does what Command does unless it
+        // has a meaning of its own.
+        s.control = !s.control
+        if k.find_exact(s) is .Some(a) { return .Some(a) }
+        s.control = true
+        s.meta = false
+        if k.find_exact(s) is .Some(a) { return .Some(a) }
+    }
+    // Shift is part of how a sign is typed, and a capital is still that letter.
+    let arrow = match s.key { .Left | .Right | .Up | .Down => true, _ => false }
+    let sign = match s.key { .Sign(_) => true, _ => false }
+    if !s.shift || arrow || !sign && (s.control || s.alt || s.meta) { return .None }
+    s.shift = false
+    assert !s.shift
+    k.find_exact(s)
+}
+
+priv fn Shortcuts.find_exact(k: Shortcuts, stroke: Stroke) -> Option<Action> {
+    assert k.strokes.len == ACTIONS
+    if stroke.key == Key.Other { return .None }
+    let .Some(i) = k.holder(.Some(stroke), ACTIONS) else { return .None }
+    .Some(action(i))
+}
+
+/// Something about an action, with its key behind it if it has one.
+fn Shortcuts.tip(k: Shortcuts, index: u64) -> [u8; 64] {
+    let words = action_title(index)
+    if k.stroke(index) is .Some(s) { words = "${words} (${s.words(true, k.mac)})" }
+    note_of(words)
+}
+
+/// The key of an action for the user, or nothing.
+pub fn Shortcuts.shown(k: Shortcuts, index: u64) -> str {
+    assert index < ACTIONS
+    let .Some(s) = k.strokes[index] else { return "" }
+    s.words(true, k.mac)
+}
+
+/// The words of a note, ending with zeros.
+fn note_of(words: str) -> [u8; 64] {
+    assert words.len() < 64u64
+    let bytes: [u8; 64] = [0u8; 64]
+    for i in 0u64..words.len() { bytes[i] = words.byte(i) }
+    assert bytes[63u64] == 0u8
+    bytes
+}
+
+const HELP_LINES: u64 = 7u64
+
+/// What to do first. Lines about a key that is not set are left out.
+fn Shortcuts.help(k: Shortcuts) -> ([[u8; 64]; 7], u64) {
+    let lines: [[u8; 64]; 7] = [[0u8; 64]; 7]
+    let whole = k.shown(25u64)
+    let accept = k.shown(19u64)
+    let save = k.shown(15u64)
+    let space = k.shown(23u64)
+    let both = if accept.len() > 0u64 && save.len() > 0u64 { " or " } else { "" }
+    let all: [str; 7] = [
+        "Drag to select an area", if whole.len() > 0u64 { "${whole} selects the whole screen" }
+            else { "" },
+        if accept.len() + save.len() > 0u64 { "${accept}${both}${save} finishes" } else { "" },
+        "Mouse wheel changes the tool size", "Right click picks a colour",
+        if space.len() > 0u64 { "${space} opens the panel" } else { "" },
+        "Esc goes back or closes",
+    ]
+    let count: u64 = 0u64
+    for text in all {
+        if text.len() == 0u64 { continue }
+        // Two long names do not fit into a line.
+        lines[count] = note_of(if text.len() < 64u64 { text } else { "${save} finishes" })
+        count += 1u64
+    }
+    assert count >= 4u64 && count <= HELP_LINES
+    (lines, count)
+}

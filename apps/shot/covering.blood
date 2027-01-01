@@ -39,7 +39,7 @@ pub struct Cover {
 
 /// Takes the pictures, then covers every monitor with its own.
 fn open_cover(o: Options, socket: i32) -> (Cover, way.Sheet)
-    needs { host.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random }
+    needs { std.sys.Stdio, host.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Random }
     fails { Failure, way.Error, std.os.Errno } {
     assert o.gui
     let d = way.Desk.new(socket)

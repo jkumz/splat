@@ -35,6 +35,7 @@ usage: splat        [--hotkey KEY] [--no-tray] [--no-notifications]
 
 In the selector Ctrl+S saves, Ctrl+Shift+S asks for the name and the folder first, and Ctrl+O
 saves and lets you choose a program that opens the picture. Space shows more settings.
+These keys can be changed in the settings window.
 
 Exit status: 0 done, 1 error, 2 cancelled, 3 a selector is open already"
 

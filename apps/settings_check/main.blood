@@ -1,7 +1,9 @@
 /// `settings_check` prints the settings, one in each line. `settings_check new` makes the file if
-/// there is none and prints its path. `settings_check name PATTERN SECONDS` prints the file name for
-/// a time in UTC. `settings_check replace PATH TEXT` writes a file as after the save panel, and
-/// prints its name and its kind. `settings_check set PART KEY VALUE` changes Splat's own file.
+/// there is none and prints its path. `settings_check name PATTERN SECONDS` prints the file name
+/// for a time in UTC. `settings_check replace PATH TEXT` writes a file as after the save panel,
+/// and prints its name and its kind. `settings_check keys linux|mac` prints the keys of the
+/// selector and what is wrong with them. `settings_check stroke TEXT` prints one key as it is
+/// written and shown. `settings_check set PART KEY VALUE` changes Splat's own file.
 namespace settings_check
 
 pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
@@ -36,6 +38,21 @@ pub fn main() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
         let path = target.finish(failed || args[2u64] == "fail")?
         std.sys.Stdio.write_out("${said}${path}\n")?
+        return
+    }
+    if args.len() == 2u64 && args[0u64] == "keys" {
+        let (k, wrong) = settings.read_keys(args[1u64] == "mac")
+        for i in 0u64..overlay.ACTIONS {
+            let own = if k.stroke(i) is .Some(s) { s.words(false, k.mac) } else { "" }
+            std.sys.Stdio.write_out("${overlay.action_name(i)}=${own}|${k.shown(i)}\n")?
+        }
+        for words in wrong { std.sys.Stdio.write_out("wrong=${words}\n")? }
+        return
+    }
+    if args.len() == 2u64 && args[0u64] == "stroke" {
+        let .Some(s) = overlay.parse_stroke(args[1u64]) else { return }
+        std.sys.Stdio.write_out(
+            "${s.words(false, false)}|${s.words(true, false)}|${s.words(true, true)}\n")?
         return
     }
     let s = settings.read()

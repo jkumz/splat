@@ -226,16 +226,21 @@ fn Session.on_panel(mut s: Session, input: Input) -> Option<Step> {
             if found is .Some(spot) { return .Some(s.press_spot(spot, button)) }
             .None
         }
-        .Key { key, point, control, .. } => {
+        .Key { key, point, control, shift, alt, meta } => {
             if s.look.panel.writes && !control { return .Some(s.write_hex(key, point)) }
-            if s.typing || control { return .None }
-            if point == 32u32 {
-                s.look.panel.open = !s.look.panel.open
-                s.look.dot = .None
-                return .Some(Step.Stay)
+            if s.typing { return .None }
+            let stroke = Stroke {
+                key: key, control: control, shift: shift, alt: alt, meta: meta,
             }
-            if key == Key.Letter(103u8) { return .Some(s.start_grab()) }
-            .None
+            match s.keys.find(stroke) {
+                .Some(.Panel) => {
+                    s.look.panel.open = !s.look.panel.open
+                    s.look.dot = .None
+                    .Some(Step.Stay)
+                }
+                .Some(.Grab) => .Some(s.start_grab()),
+                _ => .None,
+            }
         }
         _ => .None,
     }

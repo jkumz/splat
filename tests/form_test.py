@@ -41,11 +41,11 @@ def start(text=""):
     focus()
     return p
 
-def ours():
+def ours(width=WIDTH):
     r = x.call(15, 0, struct.pack("<I", x.root))
     for i in range(int.from_bytes(r[16:18], "little")):
         w = r[32 + i * 4:36 + i * 4]
-        if int.from_bytes(x.call(14, 0, w)[16:18], "little") == WIDTH:
+        if int.from_bytes(x.call(14, 0, w)[16:18], "little") == width:
             return w
     raise AssertionError("no window of ours")
 
@@ -66,7 +66,37 @@ def row(i, px=250):
 def button(name):
     if name == "browse":
         return click(480, 16 + 34 + 13)
-    click({"file": 60, "cancel": 370, "save": 480}[name], 16 + 15 * 34 + 4 + 14)
+    click({"file": 60, "keys": 160, "cancel": 370, "save": 480}[name], 16 + 15 * 34 + 4 + 14)
+
+# The page with the keys: three columns of 15, wider by this much on the right.
+KEYS_WIDTH = 3 * 306 + 16
+PENCIL, LINE_TOOL, COPY, SAVE, PIN, COUNTER = 0, 1, 14, 15, 17, 8
+
+def key_row(i):
+    click(16 + i // 15 * 306 + 220, 16 + 34 * (i % 15) + 13)
+
+def key_button(name):
+    click({"default": 60, "none": 160, "all": 270, "back": KEYS_WIDTH - 170, "save": KEYS_WIDTH - 60}[name], 16 + 16 * 34 + 4 + 14)
+
+def open_keys():
+    button("keys")
+    until(lambda: pixel(left + KEYS_WIDTH - 4, top + 4) == 0xF3F3F5, "the keys do not show")
+
+def press(key, *held):
+    """A key for the row that was clicked, which waits with the keyboard."""
+    x.key(key, *held)
+    x.sync(); time.sleep(0.05)
+
+def waits():
+    """Whether the window holds the keyboard, which x.grab would notice."""
+    free = x.grab()
+    return not free
+
+def hotkey(key, *held):
+    row(HOTKEY)
+    until(waits, "it does not wait for the key")
+    press(key, *held)
+    focus()
 
 def write(text):
     x.key("a", "control")
@@ -106,7 +136,7 @@ def values():
     print("what was changed is written, and nothing else")
 
 def wrong():
-    for i, text in ((HOTKEY, "abc"), (FOLDER, "/none"), (NAME, "a/b"), (QUALITY, "101"), (COLOUR, "#12"),
+    for i, text in ((FOLDER, "/none"), (NAME, "a/b"), (QUALITY, "101"), (COLOUR, "#12"),
                     (LINE, "0"), (TEXT, ""), (TEXT, "x")):
         p = start("[General]\n")
         row(i); write(text)
@@ -128,7 +158,7 @@ def wrong():
 def typing():
     p = start("[General]\n")
     # Tab goes from the hotkey over the folder and its button to the name.
-    for _ in range(3):
+    for _ in range(5):
         x.key(TAB)
     x.key("a"); x.key("c"); x.key(0xFF51); x.key("b"); x.key(0xFF50); x.key("x"); x.key(0xFFFF)
     x.key(END); x.key("d"); x.key("e"); x.key(0xFF08)
@@ -192,6 +222,59 @@ def choosing():
     assert open(folder + "/opened").read() == own
     print("the desktop's dialog for a folder, once, gone and missing, and the file")
 
+def recording():
+    """Keys are set by pressing them."""
+    def said(part="[Shortcuts]"):
+        return sorted(l for l in lines().split("\n") if l and l[0] != "[")
+    p = start("[General]\n")
+    hotkey("s", "control", "shift")
+    button("save"); ended(p)
+    assert said() == ["TAKE_SCREENSHOT=Ctrl+Shift+S"], lines()
+    # A letter alone would be lost for typing. Escape and a click elsewhere leave everything as it is.
+    p = start("[General]\n")
+    hotkey("s"); hotkey(ESCAPE); hotkey(0xFF51)
+    row(HOTKEY); until(waits, "no wait"); row(QUALITY); until(x.grab, "the click did not end the wait"); focus(); write("5")
+    button("save"); ended(p)
+    assert said() == ["jpegQuality=5"], lines()
+    p = start("[General]\n")
+    click(540 - 16 - 30, 29)
+    button("save"); ended(p)
+    assert said() == ["TAKE_SCREENSHOT=none"], lines()
+    p = start("[Shortcuts]\nTAKE_SCREENSHOT=none\n")
+    click(540 - 16 - 76 - 8 - 30, 29)
+    button("save"); ended(p)
+    assert said() == ["TAKE_SCREENSHOT=Print"], lines()
+    # The keys of the selector.
+    p = start("[General]\n")
+    open_keys()
+    def key(i, k, *held):
+        key_row(i); until(waits, "no wait"); press(k, *held); until(x.grab, "it still waits"); focus_keys()
+    def focus_keys():
+        x.send(42, 1, ours(KEYS_WIDTH) + bytes(4)); x.sync()
+    key(COPY, "x", "control", "shift")      # Strikeout has it.
+    key(PENCIL, "q"); key(PIN, "1", "shift"); key(COUNTER, 0xFFBF, "alt")
+    key(LINE_TOOL, "p")                     # Free since the pencil has another.
+    key_row(SAVE); until(waits, "no wait"); key_button("none"); until(x.grab, "a button ends the wait")
+    key_button("save"); ended(p)
+    assert said() == ["TYPE_CIRCLECOUNT=Alt+F2", "TYPE_DRAWER=P", "TYPE_PENCIL=Q", 'TYPE_PIN="!"', 'TYPE_SAVE=""'], lines()
+    own_text = lines()
+    # Back to the usual: one is refused while another has it, and all at once always work.
+    p = subprocess.Popen([shot, "settings"], env=ENV, stderr=subprocess.PIPE, text=True)
+    until(is_open, "no window"); open_keys(); focus_keys()
+    key_row(PENCIL); key_button("default"); key_row(SAVE); key_button("default")
+    key_button("back")
+    until(lambda: x.grab(), "no")
+    time.sleep(0.2); focus(); row(QUALITY); write("6"); button("save"); ended(p)
+    assert "TYPE_PENCIL=Q" in lines() and "TYPE_SAVE=Ctrl+S" in lines() and "jpegQuality=6" in lines(), lines()
+    p = start(own_text)
+    open_keys(); key_button("all"); key_button("save"); ended(p)
+    assert said() == ['TYPE_CIRCLECOUNT=""', "TYPE_DRAWER=D", "TYPE_PENCIL=P", 'TYPE_PIN=""', "TYPE_SAVE=Ctrl+S"], lines()
+    # Nobody presses anything.
+    p = start("[General]\n"); row(HOTKEY); until(waits, "no wait")
+    until(x.grab, "the keyboard is never given back", 13)
+    focus(); x.key(ESCAPE); ended(p)
+    print("keys are set by pressing them")
+
 def alive(pid):
     """The children of the program that still run, by their first word: gui, settings."""
     found = {}
@@ -243,7 +326,7 @@ def renewing():
     menu(5)
     assert capture(F8), "captures go on beside the window"
     assert list(alive(r.pid)) == ["settings"], alive(r.pid)
-    focus(); row(HOTKEY); write("F9"); button("save")
+    focus(); hotkey(F9); button("save")
     until(lambda: find() not in (None, first), "it did not start again")
     assert r.poll() is None
     assert capture(F9) and not capture(F8), "the new key counts"
@@ -260,7 +343,7 @@ def renewing():
     # From a terminal the window can only say what to do.
     p = subprocess.Popen([shot, "settings"], env=ENV, stderr=subprocess.PIPE, text=True)
     until(is_open, "no window"); focus()
-    row(HOTKEY); write("F8"); button("save")
+    hotkey(0xFFC5); button("save")
     time.sleep(0.3)
     assert p.poll() is None and "TAKE_SCREENSHOT=F8" in lines(), "it stays, and has saved"
     x.key(ESCAPE); ended(p)
@@ -298,18 +381,23 @@ def chaos(rounds=6):
                 # Everything but the three buttons that end it.
                 click(r.randrange(WIDTH), r.randrange(0, 16 + 15 * 34))
             else:
+                if r.random() < 0.05:
+                    x.key(" ")
                 k = r.choice(keys)
                 if k not in (ESCAPE, ENTER, 0xFF8D, 32):
                     x.key(k, *r.choice([(), (), ("shift",), ("control",)]))
         time.sleep(0.2)
         assert p.poll() is None, (seed, p.stderr.read())
-        x.key(ESCAPE)
+        # The first one may only end the wait for a key, and the second the page with the keys.
+        for _ in range(3):
+            if p.poll() is None:
+                x.key(ESCAPE); x.sync(); time.sleep(0.1)
         ended(p)
         assert lines() == "[General]\n"
     print(f"{rounds} rounds of random keys and clicks")
 
 try:
-    for part in parts or ["values", "wrong", "typing", "choosing", "renewing", "sizes", "chaos"]:
+    for part in parts or ["values", "wrong", "typing", "choosing", "recording", "renewing", "sizes", "chaos"]:
         globals()[part]()
 finally:
     rig.daemon.kill()

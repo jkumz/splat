@@ -72,6 +72,31 @@ pub fn read() -> Settings needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     s
 }
 
+/// The keys inside the selector, and what is wrong with those in the files. Only the selector and
+/// the settings window read them.
+pub fn read_keys(mac: bool) -> (overlay.Shortcuts, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let k = overlay.Shortcuts.usual(mac)
+    let wrong: Vec<str> = []
+    for program in ["flameshot", "splat"] {
+        let data = std.sys.Fs.read_regular_bounded(place_of(program), ini.FILE_MAX) catch {
+            _ => continue
+        }
+        assert data.len() <= ini.FILE_MAX
+        for i in 0u64..overlay.ACTIONS {
+            let name = overlay.action_name(i)
+            let .Some(text) = ini.find_in(data.view_of(), "Shortcuts", name) else { continue }
+            if k.name(i, text) { continue }
+            wrong.push("${name} cannot be a key that I know, so the usual one counts.")
+        }
+    }
+    if k.settle() is .Some((first, second)) {
+        let (one, two) = (overlay.action_name(first), overlay.action_name(second))
+        wrong.push("${one} and ${two} have the same key. It counts for ${one}.")
+    }
+    assert wrong.len() <= 2u64 * overlay.ACTIONS + 1u64
+    (k, wrong)
+}
+
 /// Changes what the file speaks of.
 priv fn Settings.take(mut s: Settings, b: [u8]) needs { std.os.Libc } {
     assert b.len <= ini.FILE_MAX
@@ -172,6 +197,11 @@ const TEMPLATE: str = "; Settings of Splat, in the words of Flameshot. They go b
 [Shortcuts]
 ; Ctrl is Command, Meta is Control, Alt is Option.
 ;TAKE_SCREENSHOT=Ctrl+Shift+X
+; The keys inside the selector. The settings window knows all of them. Nothing after the = means
+; that there is no key.
+;TYPE_COPY=Ctrl+C
+;TYPE_PENCIL=P
+;TYPE_PIN=Ctrl+P
 "
 
 /// Makes the file if there is none, and gives its path. One that exists is never touched.

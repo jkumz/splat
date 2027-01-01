@@ -42,8 +42,8 @@ how solid it is, Cmd+C copies it, Cmd+S saves it, Escape closes it.
 
 In the selector Cmd+S saves, Cmd+Shift+S asks for the name and the folder first, and Cmd+O
 saves and opens the picture in a program that you choose. While typing, Cmd+B, I and U make bold,
-slanted and underlined text, Cmd+Shift+X strikes it out, and Cmd+Shift+L, E and R put its lines to
-the left, the middle and the right.
+slanted and underlined text, Cmd+Option+X strikes it out, and Cmd+Shift+L, E and R put its lines
+to the left, the middle and the right. These keys can be changed in the settings window.
 
 Pictures keep the display's own colours and carry its colour profile.
 Exit status: 0 done, 1 error, 2 cancelled"

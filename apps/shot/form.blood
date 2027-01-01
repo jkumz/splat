@@ -10,17 +10,24 @@ const FORM_BOX: i64 = 26i64
 const FORM_FIELD: i64 = 190i64
 const FORM_TEXT: i64 = 13i64
 const FORM_BUTTON: i64 = 96i64
+const FORM_SMALL: i64 = 76i64
+/// The page with the keys: columns of rows, and where their fields begin.
+const KEYS_WIDE: i64 = 306i64
+const KEYS_ROWS: u64 = 15u64
+const KEYS_COLUMNS: i64 = 3i64
+const KEYS_FIELD: i64 = 150i64
 const FORM_BACK: u32 = 0xF3_F3F5u32
 const FORM_RULE: u32 = 0xA0_A0A8u32
 const FORM_PAPER: u32 = 0xFF_FFFFu32
 const FORM_CHOSEN: u32 = 0xD8_C2E2u32
+/// Red. The server wants blue first, and the rasteriser writes what it takes for red first.
 const FORM_WRONG: raster.Colour = raster.Colour {
-    red: 176u8, green: 0u8, blue: 32u8, alpha: 255u8,
+    red: 32u8, green: 0u8, blue: 176u8, alpha: 255u8,
 }
 
 /// What a row lets the user do.
 @derive(Copy, Eq)
-enum Field { Words, Folder, Colour, Choice, Switch }
+enum Field { Words, Folder, Colour, Choice, Switch, Hotkey, Key }
 
 struct Line {
     label: str
@@ -36,7 +43,7 @@ struct Line {
 
 /// Something that takes a click: a row, or a button after the last row.
 @derive(Copy, Eq)
-enum Item { Row(u64), Browse, File, Close, Save }
+enum Item { Row(u64), Browse, Usual, Nothing, AllUsual, File, Keys, Back, Close, Save }
 
 struct Form {
     lines: Vec<Line>
@@ -44,23 +51,30 @@ struct Form {
     focus: Item
     scale: f64
     size: pin.Size
+    /// This is the page with the keys of the selector.
+    keys: bool
+    /// The key that the buttons are about, and if the next press becomes that key.
+    chosen: u64
+    listens: bool
     /// What is wrong, or what to do next.
     words: str
     wrong: bool
     tile: raster.Tile
 }
 
-fn Form.new(move lines: Vec<Line>, choices: [str; 6], scale: f64, move tile: raster.Tile) -> Form {
+fn Form.new(move lines: Vec<Line>, choices: [str; 6], scale: f64, keys: bool) -> Form {
     assert lines.len() > 0u64
     assert scale >= 1.0
-    let height = 2i64 * FORM_PAD + (lines.len().to_i64() + 2i64) * FORM_ROW
+    let rows = if keys { KEYS_ROWS } else { lines.len() }
+    let wide = if keys { KEYS_COLUMNS * KEYS_WIDE + FORM_PAD } else { FORM_WIDTH }
+    let height = 2i64 * FORM_PAD + (rows.to_i64() + 2i64) * FORM_ROW
     Form {
         lines: move lines, choices: choices.clone(), focus: Item.Row(0u64), scale: scale,
         size: pin.Size {
-            width: overlay.scaled(FORM_WIDTH, scale).to_u64(),
+            width: overlay.scaled(wide, scale).to_u64(),
             height: overlay.scaled(height, scale).to_u64(),
         },
-        words: "", wrong: false, tile: move tile,
+        words: "", wrong: false, tile: raster.Tile.new(), keys: keys, chosen: 0u64, listens: false,
     }
 }
 
@@ -78,9 +92,8 @@ priv fn Form.box(f: Form, left: i64, top: i64, width: i64, height: i64) -> raste
 
 /// Where the user presses for an item.
 fn Form.place(f: Form, item: Item) -> raster.Rect {
-    let rows = f.lines.len().to_i64()
-    let bottom = FORM_PAD + (rows + 1i64) * FORM_ROW + 4i64
-    let right = FORM_WIDTH - FORM_PAD
+    let bottom = FORM_PAD + (f.rows().to_i64() + 1i64) * FORM_ROW + 4i64
+    let right = f.wide() - FORM_PAD
     match item {
         .Row(i) => {
             assert i < f.lines.len()
@@ -91,17 +104,39 @@ fn Form.place(f: Form, item: Item) -> raster.Rect {
                 .Folder => f.box(FORM_FIELD, top, whole - FORM_BUTTON - 8i64, FORM_BOX),
                 .Colour => f.box(FORM_FIELD, top, 120i64, FORM_BOX),
                 .Switch => f.box(FORM_FIELD, top, whole, FORM_BOX),
+                .Hotkey => f.box(
+                    FORM_FIELD, top, whole - 2i64 * (FORM_SMALL + 8i64), FORM_BOX),
+                .Key => {
+                    let left = FORM_PAD + (i / KEYS_ROWS).to_i64() * KEYS_WIDE
+                    f.box(left + KEYS_FIELD, FORM_PAD + (i % KEYS_ROWS).to_i64() * FORM_ROW,
+                        KEYS_WIDE - KEYS_FIELD - FORM_PAD, FORM_BOX)
+                }
             }
         }
         .Browse => f.box(
             right - FORM_BUTTON, FORM_PAD + f.folder_row().to_i64() * FORM_ROW, FORM_BUTTON,
             FORM_BOX,
         ),
+        .Usual if f.keys => f.box(FORM_PAD, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+        .Nothing if f.keys => f.box(
+            FORM_PAD + FORM_BUTTON + 8i64, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+        .Usual => f.box(right - 2i64 * FORM_SMALL - 8i64, FORM_PAD, FORM_SMALL, FORM_BOX),
+        .Nothing => f.box(right - FORM_SMALL, FORM_PAD, FORM_SMALL, FORM_BOX),
+        .AllUsual => f.box(
+            FORM_PAD + 2i64 * (FORM_BUTTON + 8i64), bottom, FORM_BUTTON, FORM_BOX + 2i64),
         .File => f.box(FORM_PAD, bottom, FORM_BUTTON, FORM_BOX + 2i64),
-        .Close => f.box(
+        .Keys => f.box(
+            FORM_PAD + FORM_BUTTON + 8i64, bottom, FORM_BUTTON, FORM_BOX + 2i64),
+        .Close | .Back => f.box(
             right - 2i64 * FORM_BUTTON - 8i64, bottom, FORM_BUTTON, FORM_BOX + 2i64),
         .Save => f.box(right - FORM_BUTTON, bottom, FORM_BUTTON, FORM_BOX + 2i64),
     }
+}
+
+priv fn Form.rows(f: Form) -> u64 { if f.keys { KEYS_ROWS } else { f.lines.len() } }
+
+priv fn Form.wide(f: Form) -> i64 {
+    if f.keys { KEYS_COLUMNS * KEYS_WIDE + FORM_PAD } else { FORM_WIDTH }
 }
 
 fn Form.folder_row(f: Form) -> u64 {
@@ -112,18 +147,31 @@ fn Form.folder_row(f: Form) -> u64 {
 
 /// The items in the order of the Tab key.
 fn Form.item(f: Form, index: u64) -> Item {
-    let folder = f.folder_row()
     let rows = f.lines.len()
-    assert index < rows + 4u64
-    if index <= folder { return Item.Row(index) }
-    if index == folder + 1u64 { return Item.Browse }
-    if index <= rows { return Item.Row(index - 1u64) }
-    if index == rows + 1u64 { Item.File } else if index == rows + 2u64 { Item.Close }
-    else { Item.Save }
+    assert index < f.items()
+    if f.keys {
+        if index < rows { return Item.Row(index) }
+        return KEYS_BUTTONS[index - rows]
+    }
+    // The buttons beside the hotkey and the folder come right after them.
+    assert f.folder_row() == 1u64
+    if index < 5u64 { return FIRST_ITEMS[index] }
+    if index < rows + 3u64 { return Item.Row(index - 3u64) }
+    FORM_BUTTONS[index - rows - 3u64]
 }
 
+const FIRST_ITEMS: [Item; 5] = [
+    Item.Row(0u64), Item.Usual, Item.Nothing, Item.Row(1u64), Item.Browse,
+]
+const FORM_BUTTONS: [Item; 4] = [Item.File, Item.Keys, Item.Close, Item.Save]
+const KEYS_BUTTONS: [Item; 5] = [
+    Item.Usual, Item.Nothing, Item.AllUsual, Item.Back, Item.Save,
+]
+
+fn Form.items(f: Form) -> u64 { f.lines.len() + (if f.keys { 5u64 } else { 7u64 }) }
+
 fn Form.item_at(f: Form, x: i64, y: i64) -> Option<Item> {
-    for i in 0u64..f.lines.len() + 4u64 {
+    for i in 0u64..f.items() {
         let one = f.item(i)
         let r = f.place(one)
         if x >= r.left && x < r.right && y >= r.top && y < r.bottom { return .Some(one) }
@@ -237,20 +285,28 @@ fn Form.paint(mut f: Form, area: raster.Rect, mut to: [u8], stride: u64) {
     assert stride == (area.right - area.left).to_u64() * 4u64
     fill_box(area, area, FORM_BACK, mut to, stride)
     for i in 0u64..f.lines.len() { f.paint_row(sheet, i, mut to) }
-    let buttons: [(Item, str); 4] = [
-        (Item.Browse, "Choose..."), (Item.File, "Open File"), (Item.Close, "Cancel"),
-        (Item.Save, "Save"),
-    ]
-    for (item, label) in buttons {
+    for i in 0u64..f.items() {
+        let item = f.item(i)
+        let label = match item {
+            .Row(_) => continue,
+            .Browse => "Choose...",
+            .Usual => "Default",
+            .Nothing => "No key",
+            .AllUsual => "All defaults",
+            .File => "Open File",
+            .Keys => "Hotkeys...",
+            .Back => "Back",
+            .Close => "Cancel",
+            .Save => "Save",
+        }
         let r = f.place(item)
         if r.meet(area).is_empty() { continue }
         let main = item == Item.Save
         f.frame(sheet, r, f.focus == item, if main { PIN_LINE } else { FORM_PAPER }, mut to)
         f.say(sheet, r, label, true, if main { PAPER } else { INK }, mut to)
     }
-    let rows = f.lines.len().to_i64()
-    let line = f.box(
-        FORM_PAD, FORM_PAD + rows * FORM_ROW, FORM_WIDTH - 2i64 * FORM_PAD, FORM_BOX)
+    let line = f.box(FORM_PAD, FORM_PAD + f.rows().to_i64() * FORM_ROW,
+        f.wide() - 2i64 * FORM_PAD, FORM_BOX)
     let words = f.words.clone()
     f.say(sheet, line, words, false, if f.wrong { FORM_WRONG } else { INK }, mut to)
 }
@@ -261,7 +317,8 @@ priv fn Form.paint_row(mut f: Form, sheet: FormPart, i: u64, mut to: [u8]) {
     let on = f.focus == Item.Row(i)
     let label = f.lines[i].label.clone()
     assert label.len() > 0u64
-    let left = overlay.scaled(FORM_PAD, f.scale)
+    let column = if f.keys { (i / KEYS_ROWS).to_i64() * KEYS_WIDE } else { 0i64 }
+    let left = overlay.scaled(FORM_PAD + column, f.scale)
     if f.lines[i].field == Field.Switch {
         let side = overlay.scaled(18i64, f.scale)
         let top = (r.top + r.bottom - side) / 2i64
@@ -287,7 +344,24 @@ priv fn Form.paint_row(mut f: Form, sheet: FormPart, i: u64, mut to: [u8]) {
         }
         return
     }
+    if f.lines[i].field == Field.Key || f.lines[i].field == Field.Hotkey {
+        let waits = f.listens && f.chosen == i
+        let back = if waits || f.keys && f.chosen == i { FORM_CHOSEN } else { FORM_PAPER }
+        f.frame(sheet, r, on || waits, back, mut to)
+        let words = if waits { "Press the key" } else { f.lines[i].key_words() }
+        f.say(sheet, r, words, true, INK, mut to)
+        return
+    }
     f.paint_text(sheet, i, mut to)
+}
+
+/// A key as people know it.
+fn Line.key_words(l: Line) -> str {
+    assert l.field == Field.Key || l.field == Field.Hotkey
+    let words = l.entry.get()
+    if words.len() == 0u64 || words == "none" { return "-" }
+    let .Some(stroke) = overlay.parse_stroke(words) else { return words }
+    stroke.words(true, false)
 }
 
 /// A place in a square, in shares of its side.

@@ -228,7 +228,7 @@ priv fn save_edited(s: select.Selector, o: Options, to: str) -> str
 
 /// Lets the user select and draw. The connection ends here, which removes the windows.
 priv fn interact(o: Options) -> (Front, Desktop, select.Verdict)
-    needs { host.Sys, typeset.Dl, typeset.Hb, std.Unsafe,
+    needs { std.sys.Stdio, host.Sys, typeset.Dl, typeset.Hb, std.Unsafe,
         std.os.Libc, std.os.FdAtSys, x11.Kernel, std.sys.Env, std.sys.Fs, std.sys.Random,
         std.sys.Clock }
     fails { Failure, x11.Error, store.Error, std.os.Errno } {

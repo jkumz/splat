@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means(text)
     # Every line that is only commented out works once the sign is gone.
     options = [line[1:] for line in text.splitlines() if line.startswith(";") and "=" in line and line[1] != " "]
-    assert len(options) == 13, options
+    assert len(options) == 16, options
     means("\n".join(line[1:] if line[1:] in options else line for line in text.splitlines()), tray="false",
           font="Helvetica Neue", pattern="%F_%H-%M", format="jpg 75", smooth="false", again="true", ask="true", colour="255 0 0", hotkey="Ctrl+Shift+X",
           sizes="3 3 3 3 0 3 0 8 0 0 3 0 3 ")
@@ -53,6 +53,46 @@ with tempfile.TemporaryDirectory(prefix="a b") as base:
     means("[General]\nsaveAsFileExtension=webp\njpegQuality=100\n", format="webp 100")
     means("[General]\nsaveAsFileExtension=gif\n", format="png 75")
     means("[General]\njpegQuality=0\nfilenamePattern=a b %d\n", format="png 0", pattern="a b %d")
+    # The keys inside the selector.
+    def keys(text, system="linux"):
+        file.write_text("[Shortcuts]\n" + text)
+        said = [line.split("=", 1) for line in run("keys", system).splitlines()]
+        return {name: value for name, value in said if name != "wrong"}, [v for n, v in said if n == "wrong"]
+    usual, wrong = keys("")
+    assert len(usual) == 44 and not wrong
+    # The default keys of Flameshot 13.3, for what Splat has too.
+    flameshot = dict(PENCIL="P", DRAWER="D", ARROW="A", SELECTION="S", RECTANGLE="R", CIRCLE="C", MARKER="M", TEXT="T",
+                     CIRCLECOUNT="", PIXELATE="B", INVERT="I", MOVESELECTION="Ctrl+M", UNDO="Ctrl+Z", REDO="Ctrl+Shift+Z",
+                     COPY="Ctrl+C", SAVE="Ctrl+S", EXIT="Ctrl+Q", PIN="", OPEN_APP="Ctrl+O", ACCEPT="Return",
+                     CANCEL="Ctrl+Backspace", DELETE_CURRENT_TOOL="Del", TOGGLE_PANEL="Space", GRAB_COLOR="G",
+                     SELECT_ALL="Ctrl+A", MOVE_LEFT="Left", RESIZE_DOWN="Shift+Down", COMMIT_CURRENT_TOOL="Ctrl+Return",
+                     SIZEINCREASE="", SIZEDECREASE="")
+    for name, key in flameshot.items():
+        assert usual["TYPE_" + name].split("|")[0] == key, (name, usual)
+    mac = keys("", "mac")[0]
+    assert mac["TYPE_COPY"] == "Ctrl+C|Cmd+C" and mac["TYPE_STRIKEOUT"] == "Ctrl+Alt+X|Cmd+Option+X", mac
+    assert keys("TYPE_COPY=ctrl+shift+c\nTYPE_PIN=Meta+F5")[0] == {**usual, "TYPE_COPY": "Ctrl+Shift+C|Ctrl+Shift+C",
+                                                                  "TYPE_PIN": "Meta+F5|Super+F5"}
+    assert keys("TYPE_COPY=\n") == ({**usual, "TYPE_COPY": "|"}, [])
+    # As in stock, a key that the file names goes before a usual one, in either order of the actions.
+    assert keys("TYPE_LINE=x\nTYPE_PIN=Ctrl+C\nTYPE_PENCIL=D\n") == (
+        {**usual, "TYPE_COPY": "|", "TYPE_PIN": "Ctrl+C|Ctrl+C", "TYPE_PENCIL": "D|D", "TYPE_DRAWER": "|"}, [])
+    got, wrong = keys("TYPE_PIN=F2\nTYPE_COPY=F2\nTYPE_SAVE=Hyper+S\nTYPE_UNDO=Esc\n")
+    assert got["TYPE_COPY"] == "F2|F2" and got["TYPE_PIN"] == "|" and got["TYPE_SAVE"] == usual["TYPE_SAVE"], got
+    assert len(wrong) == 3 and "TYPE_SAVE" in wrong[0] + wrong[1] and "TYPE_UNDO" in wrong[0] + wrong[1], wrong
+    assert wrong[2] == "TYPE_COPY and TYPE_PIN have the same key. It counts for TYPE_COPY.", wrong
+    for text, want in {"Ctrl++": "Ctrl++|Ctrl++|Cmd++", "+": "+|+|+", "Ctrl+,": "Ctrl+,|Ctrl+,|Cmd+,", "pgdown": "PgDown|PgDown|PgDown",
+                       "Enter": "Return|Enter|Enter", "Delete": "Del|Delete|Delete", "f12": "F12|F12|F12", "7": "7|7|7",
+                       "Shift+Alt+Meta+Ctrl+a": "Meta+Ctrl+Alt+Shift+A|Super+Ctrl+Alt+Shift+A|Control+Cmd+Option+Shift+A"}.items():
+        assert run("stroke", text).strip() == want, (text, run("stroke", text))
+    for text in ("", "Ctrl+", "+a", "Ctrl", "F0", "F36", "F1x", "é", "Ctrl+é", "Esc", "Ctrl+X, Ctrl+Y", " ", "a" * 70):
+        assert run("stroke", text) == "", text
+    file.write_text("[Shortcuts]\nTYPE_COPY=F3\nTYPE_SAVE=F4\n")
+    stock.parent.mkdir()
+    stock.write_text("[Shortcuts]\nTYPE_COPY=F6\nTYPE_UNDO=F7\n")
+    both = dict(line.split("=", 1) for line in run("keys", "linux").splitlines())
+    assert (both["TYPE_COPY"], both["TYPE_SAVE"], both["TYPE_UNDO"]) == ("F3|F3", "F4|F4", "F7|F7"), both
+    stock.unlink(); stock.parent.rmdir()
     # A folder that this user may not even look into stays the user's choice, and is no file's name.
     if os.getuid() == 0:
         with tempfile.TemporaryDirectory() as open_base:

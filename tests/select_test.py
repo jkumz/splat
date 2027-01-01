@@ -129,8 +129,8 @@ def panels():
     picture = np.random.default_rng(1).integers(0, 256, (700, 1000, 3), np.uint8)
     select = ["m 100 100", "p 1 100 100", "m 200 200", "m 800 400", "r 1 800 400", "w 4000"]
 
-    def end(*lines, own=True):
-        return play("panels", [*(["o"] if own else []), *select, *lines, "k 257 0"], [(0, 0, 1000, 700)], picture)[0].split()[0]
+    def end(*lines, own=True, named=()):
+        return play("panels", [*named, *(["o"] if own else []), *select, *lines, "k 257 0"], [(0, 0, 1000, 700)], picture)[0].split()[0]
 
     # Shift is 1 and control is 2.
     assert end("k 115 3") == "save-as" and end("k 115 2") == "save" and end("k 111 2") == "open-with"
@@ -139,6 +139,19 @@ def panels():
     assert end(*typing, "k 115 3") == "save-as" and end(*typing, "k 115 2") == "save"
     # With -p and the like the choice is made already.
     assert end("k 115 3", own=False) == end("k 111 2", own=False) == end(own=False) == "accept"
+    # Other keys: 14 is copy, 15 save, 17 pin, 20 save as, 25 everything. 4 is alt and 8 super.
+    def keyed(*lines):
+        named = [v for v in lines if v[0] == "b"]
+        return end(*[v for v in lines if v[0] != "b"], named=named)
+    assert keyed("b 14 120 0", "k 120 0") == "copy" and keyed("b 14 120 0", "k 99 2") == "open"
+    assert keyed("b 14 0 0", "k 99 2") == "open" and keyed("b 17 99 2", "k 99 2") == "pin"
+    assert keyed("b 17 49 6", "k 49 6") == "pin" and keyed("b 17 49 6", "k 49 2") == "open"
+    assert keyed("b 17 43 2", "k 43 3") == "pin", "shift only helps to type the plus"
+    assert end("k 67 1", "k 99 3") == "open" and keyed("b 20 120 8", "k 120 8") == "save-as"
+    # While typing, only keys that type nothing count.
+    assert keyed("b 15 120 0", *typing, "k 120 0") == "open"
+    assert keyed("b 15 120 4", *typing, "k 120 4") == "save" == keyed("b 15 120 0", *typing, "k 256 0", "k 120 0")
+    assert end("k 97 2").startswith("open")
     # Some place on the bar is the button.
     places = [(x, 425) for x in range(110, 800, 41)] + [(825, y) for y in range(190, 330, 30)]
     found = {end(f"m {x} {y}", f"p 1 {x} {y}", f"r 1 {x} {y}") for x, y in places}

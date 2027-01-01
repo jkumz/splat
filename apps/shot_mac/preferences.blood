@@ -6,7 +6,9 @@ const KINDS: [str; 7] = ["png", "jpg", "webp", "heic", "bmp", "ppm", "tiff"]
 const USUAL_LINE: u32 = 3u32
 const USUAL_TEXT: u32 = 8u32
 const USUAL_COLOUR: str = "#ff0000"
-const USUAL_HOTKEY: str = "Command+Shift+X"
+const USUAL_HOTKEY: str = "Ctrl+Shift+X"
+const HOTKEY_WRONG: str =
+    "The hotkey needs Command, Option or Control with a letter or digit, or a key like F13."
 
 /// One setting: its line in the window, and where it stands in the file.
 struct Setting { line: mac.Item, part: str, key: str }
@@ -35,13 +37,13 @@ priv fn all_settings(s: settings.Settings) -> Vec<Setting> needs { std.os.Libc, 
     for kind in KINDS { kinds.push(kind.clone()) }
     let colour = if s.colour is .Some(c) { mac.name_of_colour(c.red, c.green, c.blue) }
         else { USUAL_COLOUR }
-    let hotkey = if s.hotkey.len() == 0u64 { USUAL_HOTKEY } else { mac.from_qt(s.hotkey) }
+    let hotkey = if s.hotkey.len() == 0u64 { USUAL_HOTKEY } else { s.hotkey.clone() }
     let folder = files.usual_folder(s.folder, std.sys.Env.var("HOME") ?? "")
     let font = if s.font.len() == 0u64 { mac.USUAL_FONT } else { s.font.clone() }
     let format = s.style.format
     let quality = "${format.quality}"
     let all: Vec<Setting> = [
-        setting("Hotkey:", mac.Field.Words, hotkey, "TAKE_SCREENSHOT"),
+        setting("Screenshot hotkey:", mac.Field.Hotkey, hotkey, "TAKE_SCREENSHOT"),
         setting("Save to:", mac.Field.Folder, folder, "savePath"),
         setting("File name, empty for the usual:", mac.Field.Words, s.style.pattern,
             "filenamePattern"),
@@ -85,10 +87,8 @@ priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
     if value.len() >= 1_000u64 { return Checked.Wrong("That is too long.") }
     match key {
         "TAKE_SCREENSHOT" => {
-            if mac.parse_chord(value) is .None {
-                return Checked.Wrong("The hotkey must look like Command+Shift+X or F13.")
-            }
-            Checked.Good(mac.to_qt(value))
+            if mac.parse_qt_chord(value) is .None { return Checked.Wrong(HOTKEY_WRONG) }
+            Checked.Good(value.clone())
         }
         "savePath" => {
             if value.starts_with("/") && files.is_folder(value) { Checked.Good(value.clone()) }
@@ -112,14 +112,174 @@ priv fn checked(key: str, value: str) -> Checked needs { std.os.Libc } {
     }
 }
 
+/// The keys as they are in the windows now, in the words of the file, and as they were.
+struct Keys {
+    hotkey: str
+    words: Vec<str>
+    before: Vec<str>
+    /// The one that the buttons are about.
+    row: u64
+}
+
+priv fn Keys.read(hotkey: str) -> (Keys, str) needs { std.sys.Env, std.sys.Fs } {
+    let (k, wrong) = settings.read_keys(true)
+    let words: Vec<str> = []
+    for i in 0u64..overlay.ACTIONS {
+        words.push(if k.stroke(i) is .Some(s) { s.words(false, true) } else { "" })
+    }
+    assert words.len() == overlay.ACTIONS
+    (Keys { hotkey: hotkey.clone(), before: words.clone(), words: move words, row: 0u64 },
+        if wrong.len() > 0u64 { wrong[0u64].clone() } else { "" })
+}
+
+/// A key as people on a Mac know it.
+priv fn shown_key(words: str) -> str {
+    assert words.len() < 1_000u64
+    let .Some(s) = overlay.parse_stroke(words) else { return words.clone() }
+    s.words(true, true)
+}
+
+/// What else has this key. `except` is a row, or `ACTIONS` for the hotkey.
+priv fn Keys.holder(k: Keys, words: str, except: u64) -> Option<str> {
+    assert except <= overlay.ACTIONS
+    if words.len() == 0u64 { return .None }
+    for i in 0u64..k.words.len() {
+        if i != except && k.words[i] == words { return .Some(overlay.action_title(i)) }
+    }
+    if except < overlay.ACTIONS && k.hotkey == words { return .Some("Screenshot hotkey") }
+    .None
+}
+
+/// Waits for a key for a row, or for the hotkey. Gives what to say about it.
+priv fn Keys.listen(mut k: Keys, app: mac.App, f: mac.Form, row: u64) -> str
+    needs { mac.System, mac.Keys, mac.Shots, mac.Kit, mac.Hands, mac.Panes, mac.Panels,
+        mac.Forms } fails { mac.Error } {
+    let hotkey = row == overlay.ACTIONS
+    let line = if hotkey { 0u64 } else { row }
+    f.complain("Press the key. Esc leaves it as it is.")?
+    f.show_key(line, "Press the key")?
+    let found = app.listen(f)?
+    let now = if hotkey { k.hotkey.clone() } else { k.words[row].clone() }
+    f.show_key(line, shown_key(now))?
+    let .Some(struck) = found else { return "" }
+    let stroke = stroke_of(struck, hotkey)
+    if stroke.key == overlay.Key.Escape { return "" }
+    if stroke.key == overlay.Key.Other { return "I do not know that key, so it cannot be used." }
+    k.give(f, row, stroke.words(false, true))?
+}
+
+/// Gives a row its key, unless something else has it.
+priv fn Keys.give(mut k: Keys, f: mac.Form, row: u64, words: str) -> str
+    needs { mac.Shots, mac.Kit, mac.Panels, mac.Forms } fails { mac.Error } {
+    assert row <= overlay.ACTIONS
+    let hotkey = row == overlay.ACTIONS
+    if hotkey && mac.parse_qt_chord(words) is .None { return HOTKEY_WRONG }
+    if k.holder(words, row) is .Some(other) {
+        return "${shown_key(words)} is already the key for “${other}”."
+    }
+    if hotkey { k.hotkey = words.clone() } else { k.words[row] = words.clone() }
+    f.show_key(if hotkey { 0u64 } else { row }, shown_key(words))?
+    ""
+}
+
+/// macOS counts the keys of a hotkey by place, as on a US keyboard, so it is named that way.
+priv fn stroke_of(struck: mac.Struck, by_place: bool) -> overlay.Stroke {
+    let letter = struck.letter
+    if by_place {
+        if mac.letter_at(struck.place) is .Some(l) { letter = l.to_u32() }
+        if mac.digit_at(struck.place) is .Some(d) { letter = d.to_u32() }
+    }
+    let key = key_of(struck.place, letter)
+    let sign = match key { .Sign(_) => true, _ => false }
+    assert mac.SHIFT_HELD != mac.OPTION_HELD
+    overlay.Stroke {
+        key: key, control: (struck.flags & mac.COMMAND_HELD) != 0u64,
+        // A sign has its Shift already.
+        shift: (struck.flags & mac.SHIFT_HELD) != 0u64 && (by_place || !sign),
+        alt: (struck.flags & mac.OPTION_HELD) != 0u64,
+        meta: (struck.flags & mac.CONTROL_HELD) != 0u64,
+    }
+}
+
+priv fn usual_words(row: u64) -> str {
+    assert row <= overlay.ACTIONS
+    if row == overlay.ACTIONS { return USUAL_HOTKEY }
+    if overlay.usual_stroke(row, true) is .Some(s) { s.words(false, true) } else { "" }
+}
+
+/// Practice: presses a new key for the first action, then Esc, then one that is taken.
+priv fn Keys.practise(mut k: Keys, app: mac.App, f: mac.Form)
+    needs { mac.System, mac.Keys, mac.Shots, mac.Kit, mac.Hands, mac.Panes, mac.Stage,
+        mac.Panels, mac.Forms, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { mac.Error } {
+    let held = mac.COMMAND_HELD | mac.SHIFT_HELD
+    f.press_key(app, 38u16, held, c"J")?
+    let said = k.listen(app, f, 0u64)?
+    f.press_key(app, 53u16, 0u64, c"\x1b")?
+    let none = k.listen(app, f, 15u64)?
+    f.press_key(app, 38u16, held, c"J")?
+    let taken = k.listen(app, f, 14u64)?
+    log("keys: [${said}] [${none}] [${taken}] ${k.words[0u64]}")
+    if taken.len() == 0u64 || said.len() + none.len() > 0u64 { fail mac.Error.NoAnswer }
+    f.complain(taken)?
+}
+
+/// The window with the keys of the selector, over the other one. Gives `Save`, `Cancel` or `Back`.
+priv fn Keys.ask(mut k: Keys, app: mac.App, mut seat: mac.Seat, practice: bool)
+    -> mac.Pressed
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, mac.System, mac.Keys, mac.Shots, mac.Kit,
+        mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Stage, mac.Panels, mac.Forms,
+        std.sys.Clock } fails { mac.Error } {
+    let labels: Vec<str> = []
+    for i in 0u64..overlay.ACTIONS { labels.push(overlay.action_title(i)) }
+    let f = app.open_keys("Splat Settings", labels.view_of())?
+    for i in 0u64..overlay.ACTIONS { f.show_key(i, shown_key(k.words[i]))? }
+    f.complain("Click a key to change it.")?
+    if practice { k.practise(app, f)? }
+    // Every turn waits for the user. Nobody presses that many buttons.
+    for _ in 0u64..100_000u64 {
+        let said = match app.ask_form(f, mut seat, practice)? {
+            .Key(i) => {
+                k.row = i
+                k.listen(app, f, i)?
+            }
+            .Usual => k.give(f, k.row, usual_words(k.row))?,
+            .Nothing => k.give(f, k.row, "")?,
+            .AllUsual => {
+                for i in 0u64..overlay.ACTIONS {
+                    k.words[i] = usual_words(i)
+                    f.show_key(i, shown_key(k.words[i]))?
+                }
+                if k.holder(k.hotkey, overlay.ACTIONS) is .Some(other) {
+                    "${shown_key(k.hotkey)} is the screenshot hotkey, so it cannot be “${other}”."
+                } else { "" }
+            }
+            .Same => "",
+            .Save => {
+                f.close()
+                return mac.Pressed.Save
+            }
+            .Back => {
+                f.close()
+                return mac.Pressed.Back
+            }
+            _ => break,
+        }
+        f.complain(said)?
+    }
+    f.close()
+    mac.Pressed.Cancel
+}
+
 /// Reads the window, and gives what the user changed or the first thing that is wrong.
-priv fn changes_in(f: mac.Form, all: [Setting]) -> (Vec<settings.Change>, str)
+priv fn changes_in(f: mac.Form, all: [Setting], k: Keys) -> (Vec<settings.Change>, str)
     needs { mac.System, mac.Shots, mac.Kit, mac.Panels, mac.Forms, std.os.Libc }
     fails { mac.Error } {
-    let changes = std.Vec.with_capacity<settings.Change>(all.len)
+    let changes = std.Vec.with_capacity<settings.Change>(all.len + overlay.ACTIONS)
     assert all.len <= mac.ROWS_MAX
     for i in 0u64..all.len {
-        let now = f.value(i, all[i].line.field)?
+        let now = if all[i].line.field is .Hotkey { k.hotkey.clone() }
+            else { f.value(i, all[i].line.field)? }
         // What was not touched is not written, so that Flameshot's file still counts there.
         if now == all[i].line.value { continue }
         match checked(all[i].key, now) {
@@ -129,13 +289,19 @@ priv fn changes_in(f: mac.Form, all: [Setting]) -> (Vec<settings.Change>, str)
             .Wrong(why) => return (changes, why),
         }
     }
-    assert changes.len() <= all.len
+    for i in 0u64..overlay.ACTIONS {
+        if k.words[i] == k.before[i] { continue }
+        changes.push(settings.Change {
+            part: "Shortcuts", key: overlay.action_name(i), value: k.words[i].clone(),
+        })
+    }
+    assert changes.len() <= all.len + overlay.ACTIONS
     (changes, "")
 }
 
 /// Whether the waiting program has to start again to know of this.
 priv fn needs_restart(changes: [settings.Change]) -> bool {
-    assert changes.len <= mac.ROWS_MAX
+    assert changes.len <= mac.ROWS_MAX + overlay.ACTIONS
     for c in changes {
         if c.key == "TAKE_SCREENSHOT" || c.key == "disabledTrayIcon" { return true }
     }
@@ -162,11 +328,41 @@ priv fn practise_form(mut f: mac.Form, all: [Setting])
     }
 }
 
+/// Writes what was changed. Gives what comes next, or why it was not saved.
+priv fn save_form(f: mac.Form, all: [Setting], k: Keys) -> (Option<Next>, str)
+    needs { mac.System, mac.Shots, mac.Kit, mac.Panels, mac.Forms, files.Folders, std.os.Libc,
+        std.sys.Env, std.sys.Fs } fails { mac.Error } {
+    assert all.len > 0u64
+    let (changes, wrong) = changes_in(f, all, k)?
+    if wrong.len() > 0u64 { return (.None, wrong) }
+    let why = ""
+    settings.save(changes.view_of()) catch {
+        files.Error.Suffix => why = "?",
+        files.Error.Open(code) => why = reason_of(files.Error.Open(code)),
+        files.Error.Taken => why = reason_of(files.Error.Taken),
+        files.Error.Write => why = reason_of(files.Error.Write),
+    }
+    if why.len() > 0u64 { return (.None, "${settings.path()}: ${why}.") }
+    (.Some(if needs_restart(changes.view_of()) { Next.Restart } else { Next.Nothing }), "")
+}
+
+/// Practice: a new hotkey, then the other window, whose "Save" presses itself.
+priv fn Keys.practise_hotkey(mut k: Keys, app: mac.App, f: mac.Form, mut seat: mac.Seat)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, mac.System, mac.Keys, mac.Shots, mac.Kit,
+        mac.Layers, mac.Hands, mac.Panes, mac.Menus, mac.Stage, mac.Panels, mac.Forms,
+        std.sys.Clock } fails { mac.Error } {
+    f.press_key(app, 40u16, mac.COMMAND_HELD | mac.SHIFT_HELD, c"K")?
+    let said = k.listen(app, f, overlay.ACTIONS)?
+    if said.len() > 0u64 { fail mac.Error.NoAnswer }
+    if k.ask(app, mut seat, true)? != mac.Pressed.Save { fail mac.Error.NoAnswer }
+    assert k.hotkey != USUAL_HOTKEY
+}
+
 /// Shows the window until the user is done. The caller keeps the pool.
 priv fn ask_settings(app: mac.App) -> Next
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Menus, mac.Stage,
-        mac.Panels, mac.Forms, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock,
-        std.sys.Stdio }
+    needs { mac.Keys, mac.Hands, mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes,
+        mac.Menus, mac.Stage, mac.Panels, mac.Forms, files.Folders, std.os.Libc, std.sys.Env,
+        std.sys.Fs, std.sys.Clock, std.sys.Stdio }
     fails { mac.Error } {
     let all = all_settings(settings.read())
     let lines = std.Vec.with_capacity<mac.Item>(all.len())
@@ -177,10 +373,18 @@ priv fn ask_settings(app: mac.App) -> Next
         })
     }
     let f = app.open_form("Splat Settings", lines.view_of())?
-    let practice = is_practice_of("settings")
-    if practice { practise_form(mut f, all.view_of())? }
+    let (k, problem) = Keys.read(all[0u64].line.value)
+    assert all[0u64].line.field is .Hotkey
+    f.show_key(0u64, shown_key(k.hotkey))?
+    f.complain(problem)?
     let seat = mac.Seat.new()
     defer { seat.give_back() }
+    let practice = is_practice_of("settings")
+    if practice {
+        practise_form(mut f, all.view_of())?
+        k.practise_hotkey(app, f, mut seat)?
+        f.complain("")?
+    }
     // Every turn waits for the user. Nobody presses that many buttons.
     for _ in 0u64..100_000u64 {
         let pressed = app.ask_form(f, mut seat, practice)?
@@ -197,25 +401,27 @@ priv fn ask_settings(app: mac.App) -> Next
             f.take_colour()?
             continue
         }
+        if pressed == mac.Pressed.Key(0u64) || pressed == mac.Pressed.Usual {
+            let said = if pressed == mac.Pressed.Usual {
+                k.give(f, overlay.ACTIONS, USUAL_HOTKEY)?
+            } else { k.listen(app, f, overlay.ACTIONS)? }
+            f.complain(said)?
+            continue
+        }
+        if pressed == mac.Pressed.Keys {
+            f.complain("")?
+            f.hide()
+            pressed = k.ask(app, mut seat, false)?
+        }
+        if pressed == mac.Pressed.Back || pressed == mac.Pressed.Same { continue }
         if pressed != mac.Pressed.Save {
             f.close()
             return if pressed == mac.Pressed.File { Next.File } else { Next.Nothing }
         }
-        let (changes, wrong) = changes_in(f, all.view_of())?
-        if wrong.len() == 0u64 {
-            let good = true
-            let why = ""
-            settings.save(changes.view_of()) catch {
-                files.Error.Suffix => { why = "?"; good = false }
-                files.Error.Open(code) => { why = reason_of(files.Error.Open(code)); good = false }
-                files.Error.Taken => { why = reason_of(files.Error.Taken); good = false }
-                files.Error.Write => { why = reason_of(files.Error.Write); good = false }
-            }
-            if good {
-                f.close()
-                return if needs_restart(changes.view_of()) { Next.Restart } else { Next.Nothing }
-            }
-            wrong = "${settings.path()}: ${why}."
+        let (next, wrong) = save_form(f, all.view_of(), k)?
+        if next is .Some(n) {
+            f.close()
+            return n
         }
         log("The settings were not saved. ${wrong}")
         if practice { fail mac.Error.NoAnswer }
@@ -238,10 +444,9 @@ priv fn choose_folder(app: mac.App, mut f: mac.Form, all: [Setting])
 
 /// `splat settings`: the window, or the text file if macOS cannot show one.
 pub fn show_settings() -> u8
-    needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, mac.Menus, mac.Stage,
-        mac.Panels, mac.Forms, mac.Start, files.Folders, std.os.Libc, std.sys.Env, std.sys.Fs,
-        std.sys.Clock,
-        std.sys.Stdio } {
+    needs { mac.Keys, mac.Hands, mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes,
+        mac.Menus, mac.Stage, mac.Panels, mac.Forms, mac.Start, files.Folders, std.os.Libc,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let next = try {
         let app = mac.App.start()?
         let pool = app.open_pool()

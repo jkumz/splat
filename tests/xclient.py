@@ -94,7 +94,7 @@ class Client:
         self.sync()
 
     def key(self, symbol, *modifiers):
-        names = {"control": 0xFFE3, "shift": 0xFFE1}
+        names = {"control": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9}
         code = self.codes[ord(symbol) if isinstance(symbol, str) else symbol]
         for m in modifiers:
             self.fake(2, self.codes[names[m]])

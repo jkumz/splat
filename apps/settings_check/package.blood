@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "files", caps: [], allow_ffi: true },
         Dep { name: "formats", caps: [] },
+        Dep { name: "overlay", caps: [] },
         Dep { name: "settings", caps: [], allow_ffi: true },
     ]
     ffi: Ffi {}

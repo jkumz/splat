@@ -38,7 +38,7 @@ fn Front.now_ms(f: Front) -> u64 {
 /// Covers all displays of the row. The one that is under the pointer becomes dark.
 pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, names: [u32]) -> Front
     needs { mac.System, mac.Shots, mac.Kit, mac.Layers, mac.Panes, std.sys.Env, std.sys.Fs,
-        std.os.Libc }
+        std.sys.Clock, std.os.Libc }
     fails { Failure, mac.Error } {
     let shelf = wall.shelf
     let whole = raster.Rect { left: 0i64, top: 0i64, right: shelf.width, bottom: shelf.height }
@@ -51,11 +51,13 @@ pub fn open_front(move wall: mac.Wall, app: mac.App, o: Options, names: [u32]) -
         x = box.left
         y = box.top
     }
+    let (own_keys, wrong) = settings.read_keys(true)
+    for words in wrong.view_of() { log(words) }
     let start = select.Start {
         scale: shelf.scale(shelf.find(x, y) ?? 0u64), monitors: move monitors,
         at: overlay.Place { x: x, y: y }, output: has_wish(o) || o.pin,
         hasty: o.hasty, panels: true, sizes: o.sizes, colour: o.colour, preset: preset,
-        font: o.font.clone(),
+        font: o.font.clone(), keys: move own_keys,
     }
     let inner = select.Selector.new(move start, whole)
     for i in 0u64..shelf.count { inner.set_scale(i, shelf.scale(i)) }
@@ -388,11 +390,14 @@ fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
             let what = overlay.Input.Key {
                 key: key_of(place, letter), point: point, control: has_control(flags),
                 shift: (flags & mac.SHIFT_HELD) != 0u64,
+                alt: (flags & mac.OPTION_HELD) != 0u64,
+                meta: (flags & mac.CONTROL_HELD) != 0u64,
             }
             let verdict = f.inner.input(what, has_control(flags), now)?
             if second == 0u32 || verdict != select.Verdict.Open { return verdict }
             let rest = overlay.Input.Key {
                 key: overlay.Key.Other, point: second, control: false, shift: false,
+                alt: false, meta: false,
             }
             f.inner.input(rest, false, now)?
         }
@@ -402,7 +407,7 @@ fn Front.handle(mut f: Front, event: mac.Event) -> select.Verdict
 
 /// Keys without a letter have the same number on every keyboard. A layout without Latin letters
 /// is asked by place, as on a US keyboard, so that shortcuts still work.
-priv fn key_of(place: u16, letter: u32) -> overlay.Key {
+fn key_of(place: u16, letter: u32) -> overlay.Key {
     match place {
         53u16 => return overlay.Key.Escape,
         36u16 | 76u16 => return overlay.Key.Enter,
@@ -414,10 +419,17 @@ priv fn key_of(place: u16, letter: u32) -> overlay.Key {
         119u16 => return overlay.Key.End,
         117u16 => return overlay.Key.Delete,
         51u16 => return overlay.Key.Backspace,
+        48u16 => return overlay.Key.Tab,
+        116u16 => return overlay.Key.PageUp,
+        121u16 => return overlay.Key.PageDown,
+        114u16 => return overlay.Key.Insert,
         _ => {}
     }
-    if letter >= 97u32 && letter <= 122u32 { return overlay.Key.Letter(letter.to_u8()) }
-    if letter >= 65u32 && letter <= 90u32 { return overlay.Key.Letter((letter + 32u32).to_u8()) }
+    if letter >= 32u32 && letter < 127u32 { return overlay.key_of_sign(letter.to_u8()) }
+    // Apple's numbers for keys that type nothing.
+    if letter >= 0xF704u32 && letter <= 0xF726u32 {
+        return overlay.Key.Function((letter - 0xF703u32).to_u8())
+    }
     if letter >= 128u32 && mac.letter_at(place) is .Some(l) { return overlay.Key.Letter(l) }
     assert letter <= 0x10_FFFFu32
     overlay.Key.Other

@@ -31,6 +31,7 @@ pub struct Start {
     pub preset: Option<raster.Rect>
     /// The font family for texts, empty for the system's.
     pub font: str
+    pub keys: overlay.Shortcuts
 }
 
 /// Everything the selector owns. All memory is taken in `Selector.new`.
@@ -78,7 +79,8 @@ pub fn Selector.new(move start: Start, size: raster.Rect) -> Selector {
     let width = size.right.to_u64()
     let height = size.bottom.to_u64()
     let area = monitor_at(start.monitors.view_of(), start.at)
-    let session = overlay.Session.new(start.scale, area, start.output, start.hasty)
+    let session = overlay.Session.new(
+        start.scale, area, start.output, start.hasty, move start.keys)
     session.prefer(start.sizes, start.colour)
     if start.panels { session.offer_panels() }
     if start.preset is .Some(box) { session.preset(box) }

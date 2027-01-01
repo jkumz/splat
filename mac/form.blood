@@ -16,6 +16,16 @@ const CLOSABLE: u64 = 2u64
 const CLOSE_BUTTON: u64 = 0u64
 const FIELD_WIDTH: f64 = 300.0
 const HEX_WIDTH: f64 = 90.0
+const KEY_WIDTH: f64 = 150.0
+/// A problem that is longer goes on in the next line.
+const PROBLEM_WIDTH: f64 = 440.0
+const ROW_CENTRE: i64 = 4i64
+const KEY_ROWS: u64 = 15u64
+const KEY_COLUMNS: u64 = 3u64
+/// Nobody presses a key for this long.
+const LISTEN_SECONDS: f64 = 10.0
+/// "All hotkeys are off", from CarbonEvents.h.
+const ALL_OFF: u32 = 1u32
 const SPOT_SIDE: f64 = 22.0
 const EDGE: f64 = 20.0
 /// Longer lists are cut. A menu of that length is already hard to use.
@@ -55,13 +65,28 @@ pub shareable extern service Forms {
     @objc("gridViewWithViews:") fn grid(c: Object, rows: Object) -> Object
     @objc("columnAtIndex:") fn column(grid: Object, index: i64) -> Object
     @objc("setXPlacement:") fn set_placement(column: Object, how: i64)
+    @objc("setYPlacement:") fn set_heights(grid: Object, how: i64)
+    @objc("wrappingLabelWithString:") fn paragraph(c: Object, text: Object) -> Object
+    @objc("setPreferredMaxLayoutWidth:") fn set_widest(field: Object, points: f64)
+    @objc("segmentedControlWithLabels:trackingMode:target:action:")
+    fn tabs(c: Object, labels: Object, mode: u64, target: Object, action: u64) -> Object
+    @objc("setSelectedSegment:") fn choose_tab(tabs: Object, index: i64)
+    @objc("selectedSegment") fn chosen_tab(tabs: Object) -> i64
+    @objc("initWithFrame:") fn init_view(o: Object, move at: Rect) -> Object
+    @objc("addSubview:") fn add_view(to: Object, view: Object)
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") fn set_own_rules(view: Object, no: bool)
+    @objc("leadingAnchor") fn leading(view: Object) -> Object
+    @objc("trailingAnchor") fn trailing(view: Object) -> Object
+    @objc("topAnchor") fn top(view: Object) -> Object
+    @objc("bottomAnchor") fn bottom(view: Object) -> Object
+    @objc("constraintEqualToAnchor:constant:")
+    fn apart(anchor: Object, other: Object, points: f64) -> Object
     @objc("setRowSpacing:") fn set_row_space(grid: Object, points: f64)
     @objc("setColumnSpacing:") fn set_column_space(grid: Object, points: f64)
     @objc("stackViewWithViews:") fn stack(c: Object, views: Object) -> Object
     @objc("setOrientation:") fn set_direction(stack: Object, how: i64)
     @objc("setAlignment:") fn set_alignment(stack: Object, how: i64)
     @objc("setSpacing:") fn set_spacing(stack: Object, points: f64)
-    @objc("setEdgeInsets:") fn set_edges(stack: Object, move edges: Rect)
     @objc("widthAnchor") fn width(view: Object) -> Object
     @objc("heightAnchor") fn height(view: Object) -> Object
     @objc("constraintEqualToConstant:") fn fixed(anchor: Object, points: f64) -> Object
@@ -86,12 +111,22 @@ pub shareable extern service Forms {
 
 /// What a line of the window holds. Every value is a text: a switch is "true" or "false", a
 /// colour is `#rrggbb`, and of a list it is the name.
-pub enum Field { Words, Folder, Switch, Colour, Choice(Vec<str>), Font }
+/// A hotkey is a button with its words, and the program that asks keeps the value.
+pub enum Field { Words, Folder, Switch, Colour, Choice(Vec<str>), Font, Hotkey }
 
 pub struct Item { pub label: str, pub field: Field, pub value: str }
 
 @derive(Copy, Eq)
-pub enum Pressed { Save, Cancel, File, Browse, Colours, Dipped }
+pub enum Pressed {
+    Save, Cancel, File, Browse, Colours, Dipped,
+    /// The page with the hotkeys, back from it, and the page that shows already.
+    Keys, Back, Same,
+    /// The key in this line, or what the buttons beside or below do to the last one.
+    Key(u64), Usual, Nothing, AllUsual
+}
+
+/// A button that ends the question, and what it means.
+priv struct Ending { button: Object, means: Pressed }
 
 /// The line of a colour: a spot that shows it, a field for its number, and a button.
 @derive(Copy)
@@ -102,11 +137,13 @@ pub struct Form {
     /// The control of each line, in order.
     priv controls: Vec<Object>
     priv problem: Object
+    priv content: Object
+    priv tabs: Object
+    /// Which of the two pages this is.
+    priv page: i64
     priv save: Object
-    priv file: Object
-    /// Beside the folder. There is at most one.
-    priv browse: Option<Object>
-    /// The same for the colour.
+    priv endings: Vec<Ending>
+    /// The colour's line. There is at most one.
     priv dip: Option<Dip>
     /// The system's window for colours, once it was wanted.
     priv panel: Option<Object>
@@ -147,6 +184,29 @@ priv fn stacked(views: [Object], upright: bool) -> Object needs { Shots, Kit, Pa
     if upright { Forms.set_direction(stack, VERTICAL) }
     Forms.set_alignment(stack, if upright { TRAILING } else { MIDDLE })
     stack
+}
+
+/// A view with the same margin on all four sides of a stack, which is as wide as its widest view.
+///
+/// A stack has margins of its own, but macOS 26 leaves out the one on the side it aligns to.
+priv fn framed(stack: Object, widest: Object) -> Object needs { Shots, Kit, Forms }
+    fails { Error } {
+    assert stack.raw != 0u64
+    Forms.set_spacing(stack, 14.0)
+    Forms.set_own_rules(stack, false)
+    hold_size(stack, Forms.natural_size(widest).x, 0.0)
+    let frame = Forms.init_view(
+        Kit.alloc(class(c"NSView")?), move Rect { x: 0.0, y: 0.0, width: 500.0, height: 400.0 },
+    )
+    assert frame.raw != 0u64
+    Forms.add_view(frame, stack)
+    for rule in [
+        Forms.apart(Forms.leading(stack), Forms.leading(frame), EDGE),
+        Forms.apart(Forms.trailing(frame), Forms.trailing(stack), EDGE),
+        Forms.apart(Forms.top(stack), Forms.top(frame), EDGE),
+        Forms.apart(Forms.bottom(frame), Forms.bottom(stack), EDGE),
+    ] { Forms.set_active(rule, true) }
+    frame
 }
 
 /// A button that ends the question with itself as the answer.
@@ -196,6 +256,8 @@ priv fn control_for(line: Item) -> Object needs { Shots, Kit, Panels, Forms } fa
         }
         .Choice(names) => popup_of(names.view_of())?,
         .Font => font_popup()?,
+        // The caller makes it, as it ends the question.
+        .Hotkey => Forms.label(class(c"NSTextField")?, shown("")?),
     }
 }
 
@@ -206,53 +268,200 @@ pub fn App.open_form(a: App, title: str, lines: [Item]) -> Form
     assert lines.len <= ROWS_MAX
     let rows = Shots.no_items(class(c"NSMutableArray")?)
     let controls = std.Vec.with_capacity<Object>(lines.len)
-    let browse: Option<Object> = .None
+    let endings: Vec<Ending> = []
     let dip: Option<Dip> = .None
     let fields = class(c"NSTextField")?
     for line in lines {
-        let control = control_for(line)?
+        let control = if line.field is .Hotkey {
+            a.key_button(mut endings, controls.len())?
+        } else { control_for(line)? }
         controls.push(control)
         let row = Shots.no_items(class(c"NSMutableArray")?)
         let label = if line.field is .Switch { "" } else { line.label.clone() }
         Panels.append(row, Forms.label(fields, shown(label)?))
         if line.field is .Folder {
-            let button = a.answer_button("Choose…")?
-            browse = .Some(button)
+            let button = a.ending(mut endings, "Choose…", Pressed.Browse)?
             Panels.append(row, stacked([control, button], false)?)
         } else if line.field is .Colour {
-            let one = Dip { button: a.answer_button("Choose…")?, field: control, spot: spot()? }
+            let one = Dip {
+                button: a.ending(mut endings, "Choose…", Pressed.Colours)?, field: control,
+                spot: spot()?,
+            }
             dip = .Some(one)
             Panels.append(row, stacked([one.spot, control, one.button], false)?)
+        } else if line.field is .Hotkey {
+            let usual = a.ending(mut endings, "Default", Pressed.Usual)?
+            Panels.append(row, stacked([control, usual], false)?)
         } else { Panels.append(row, control) }
         Panels.append(rows, row)
     }
     let grid = Forms.grid(class(c"NSGridView")?, rows)
     Forms.set_placement(Forms.column(grid, 0i64), COLUMN_TRAILING)
+    Forms.set_heights(grid, ROW_CENTRE)
     Forms.set_row_space(grid, 10.0)
     Forms.set_column_space(grid, 8.0)
-    let problem = Forms.label(fields, shown("")?)
-    Forms.set_text_colour(problem, Forms.warning(class(c"NSColor")?))
-    let file = a.answer_button("Open File")?
-    let cancel = a.answer_button("Cancel")?
-    let save = a.answer_button("Save")?
+    let problem = problem_line()?
+    let file = a.ending(mut endings, "Open File", Pressed.File)?
+    let cancel = a.ending(mut endings, "Cancel", Pressed.Cancel)?
+    let save = a.ending(mut endings, "Save", Pressed.Save)?
     Forms.set_key(cancel, shown("\x1b")?)
     Forms.set_key(save, shown("\r")?)
     let buttons = stacked([file, cancel, save], false)?
-    let window = a.form_window(title, stacked([grid, problem, buttons], true)?)?
+    let tabs = a.page_tabs()?
+    let content = framed(stacked([tabs, grid, problem, buttons], true)?, grid)?
+    let window = a.form_window(title, content)?
     let form = Form {
-        window: window, controls: move controls, problem: problem, save: save, file: file,
-        browse: browse, dip: dip, panel: .None,
+        window: window, controls: move controls, problem: problem,
+        content: content, tabs: tabs, page: 0i64,
+        save: save, endings: move endings, dip: dip, panel: .None,
     }
     for i in 0u64..lines.len { form.set(i, lines[i].field, lines[i].value)? }
     form
+}
+
+/// The two pages of the settings. Each is a window of its own, in the same place.
+priv fn App.page_tabs(a: App) -> Object needs { Shots, Kit, Layers, Panels, Forms }
+    fails { Error } {
+    let labels = Shots.no_items(class(c"NSMutableArray")?)
+    Panels.append(labels, shown("General")?)
+    Panels.append(labels, shown("Hotkeys")?)
+    let tabs = Forms.tabs(
+        class(c"NSSegmentedControl")?, labels, 0u64, a.app,
+        Layers.selector(c"stopModalWithCode:"),
+    )
+    assert tabs.raw != 0u64
+    tabs
+}
+
+priv fn problem_line() -> Object needs { Shots, Kit, Panels, Forms } fails { Error } {
+    let line = Forms.paragraph(class(c"NSTextField")?, shown("")?)
+    assert line.raw != 0u64
+    Forms.set_text_colour(line, Forms.warning(class(c"NSColor")?))
+    Forms.set_widest(line, PROBLEM_WIDTH)
+    line
+}
+
+priv fn App.ending(a: App, mut endings: Vec<Ending>, title: str, means: Pressed) -> Object
+    needs { Shots, Kit, Layers, Panels, Forms } fails { Error } {
+    let button = a.answer_button(title)?
+    endings.push(Ending { button: button, means: means })
+    assert endings.len() > 0u64
+    button
+}
+
+/// Shows a key. A press on it asks for another one.
+priv fn App.key_button(a: App, mut endings: Vec<Ending>, index: u64) -> Object
+    needs { Shots, Kit, Layers, Panels, Forms } fails { Error } {
+    let button = a.ending(mut endings, "-", Pressed.Key(index))?
+    hold_size(button, KEY_WIDTH, 0.0)
+    assert button.raw != 0u64
+    button
+}
+
+/// Makes the window with the keys, in columns. They show once `Form.show_key` has their words.
+pub fn App.open_keys(a: App, title: str, labels: [str]) -> Form
+    needs { System, Shots, Kit, Layers, Panels, Menus, Forms } fails { Error } {
+    assert labels.len > 0u64
+    assert labels.len <= KEY_ROWS * KEY_COLUMNS
+    let fields = class(c"NSTextField")?
+    let rows = Shots.no_items(class(c"NSMutableArray")?)
+    let endings: Vec<Ending> = []
+    let controls: Vec<Object> = []
+    for index in 0u64..labels.len { controls.push(a.key_button(mut endings, index)?) }
+    for k in 0u64..KEY_ROWS {
+        let row = Shots.no_items(class(c"NSMutableArray")?)
+        for column in 0u64..KEY_COLUMNS {
+            let index = column * KEY_ROWS + k
+            let here = index < labels.len
+            Panels.append(row, Forms.label(fields, shown(if here { labels[index] } else { "" })?))
+            Panels.append(row, if here { controls[index] } else { Forms.label(fields, shown("")?) })
+        }
+        Panels.append(rows, row)
+    }
+    let grid = Forms.grid(class(c"NSGridView")?, rows)
+    for column in 0u64..KEY_COLUMNS {
+        Forms.set_placement(Forms.column(grid, 2i64 * column.to_i64()), COLUMN_TRAILING)
+    }
+    Forms.set_heights(grid, ROW_CENTRE)
+    Forms.set_row_space(grid, 6.0)
+    Forms.set_column_space(grid, 10.0)
+    let problem = problem_line()?
+    let usual = a.ending(mut endings, "Default", Pressed.Usual)?
+    let nothing = a.ending(mut endings, "No Key", Pressed.Nothing)?
+    let all = a.ending(mut endings, "All Defaults", Pressed.AllUsual)?
+    let back = a.ending(mut endings, "Cancel", Pressed.Cancel)?
+    let save = a.ending(mut endings, "Save", Pressed.Save)?
+    Forms.set_key(back, shown("\x1b")?)
+    Forms.set_key(save, shown("\r")?)
+    let buttons = stacked([usual, nothing, all, back, save], false)?
+    let tabs = a.page_tabs()?
+    let content = framed(stacked([tabs, grid, problem, buttons], true)?, grid)?
+    Form {
+        window: a.form_window(title, content)?, content: content, tabs: tabs, page: 1i64,
+        controls: move controls, problem: problem, save: save, endings: move endings,
+        dip: .None, panel: .None,
+    }
+}
+
+pub fn Form.show_key(f: Form, index: u64, words: str) needs { Shots, Kit, Panels, Forms }
+    fails { Error } {
+    assert index < f.controls.len()
+    Kit.set_title(f.controls[index], shown(if words.len() == 0u64 { "-" } else { words })?)
+}
+
+/// A key that was pressed: its place, its letter without what is held except Shift, and that.
+@derive(Copy)
+pub struct Struck { pub place: u16, pub letter: u32, pub flags: u64 }
+
+/// Waits for a key while the window is there. None when the user does something else, or nothing.
+///
+/// This happens between two questions, so no button, field or menu sees the key. The hotkeys of
+/// other programs, and my own, are off for that time if macOS lets me.
+pub fn App.listen(a: App, f: Form) -> Option<Struck>
+    needs { System, Keys, Shots, Kit, Hands, Panes } fails { Error } {
+    assert f.window.raw != 0u64
+    let lib = open_library(HITOOLBOX)?
+    let push = symbol(lib, c"PushSymbolicHotKeyMode")?
+    let pop = symbol(lib, c"PopSymbolicHotKeyMode")?
+    let until = Kit.date_in(class(c"NSDate")?, LISTEN_SECONDS)
+    let quiet = Keys.push_mode(push, ALL_OFF)
+    let found = a.next_struck(until)
+    if quiet != 0u64 { Keys.pop_mode(pop, quiet) }
+    found
+}
+
+/// Puts a key press with one letter into my own queue. For `SPLAT_PRACTICE`.
+pub fn Form.press_key(f: Form, a: App, place: u16, flags: u64, letter: std.ffi.CStr)
+    needs { Shots, Kit, Panes, Stage } fails { Error } {
+    assert f.window.raw != 0u64
+    a.press_key_in(f.window, place, flags, letter, letter)?
+}
+
+priv fn App.next_struck(a: App, until: Object) -> Option<Struck>
+    needs { Shots, Kit, Hands, Panes } {
+    assert until.raw != 0u64
+    // Each turn takes one event, and the time ends it at the latest.
+    for _ in 0u64..100_000u64 {
+        let .Some(e) = Kit.next_event(a.app, EVERYTHING, until, a.mode, true) else { break }
+        let kind = Hands.kind(e)
+        if kind == 1u64 || kind == 3u64 {
+            // The next question does what this press is for.
+            Panes.post(a.app, e, true)
+            break
+        }
+        if kind == 10u64 {
+            let (letter, _) = letters_of(Hands.plain_letters(e))
+            return .Some(Struck { place: Hands.key(e), letter: letter, flags: Hands.flags(e) })
+        }
+        Kit.send_event(a.app, e)
+    }
+    .None
 }
 
 /// A titled window around a view. Its red button answers like "Cancel": it is no known button.
 priv fn App.form_window(a: App, title: str, content: Object) -> Object
     needs { Shots, Kit, Layers, Panels, Menus, Forms } fails { Error } {
     assert content.raw != 0u64
-    Forms.set_spacing(content, 14.0)
-    Forms.set_edges(content, move Rect { x: EDGE, y: EDGE, width: EDGE, height: EDGE })
     let window = Kit.init_panel(
         Kit.alloc(class(c"NSWindow")?), move Rect { x: 0.0, y: 0.0, width: 500.0, height: 400.0 },
         TITLED | CLOSABLE, BUFFERED, false,
@@ -320,6 +529,7 @@ pub fn Form.set(mut f: Form, index: u64, field: Field, value: str)
     let control = f.controls[index]
     match field {
         .Words | .Folder => Forms.set_value(control, shown(value)?),
+        .Hotkey => Kit.set_title(control, shown(value)?),
         .Switch => Forms.set_state(control, if value == "true" { 1i64 } else { 0i64 }),
         .Colour => {
             Forms.set_value(control, shown(value)?)
@@ -345,6 +555,7 @@ pub fn Form.value(f: Form, index: u64, field: Field) -> str
     let control = f.controls[index]
     match field {
         .Words | .Folder | .Colour => read_words(Forms.value(control)),
+        .Hotkey => "",
         .Switch => if Forms.state(control) == 1i64 { "true" } else { "false" },
         .Choice(_) | .Font => {
             let .Some(name) = Forms.chosen_name(control) else { return "" }
@@ -383,6 +594,8 @@ pub fn Form.complain(f: Form, words: str) needs { Shots, Kit, Panels, Forms } fa
     assert words.len() < 200u64
     assert f.problem.raw != 0u64
     Forms.set_value(f.problem, shown(words)?)
+    // The window grows with a second line.
+    Forms.set_size(f.window, move Forms.natural_size(f.content))
 }
 
 /// Shows the window and waits for a button. In practice "Save" presses itself.
@@ -407,14 +620,19 @@ pub fn App.ask_form(a: App, f: Form, mut seat: Seat, practice: bool) -> Pressed
             )
         }
     }
+    Forms.choose_tab(f.tabs, f.page)
     let answer = Forms.ask(a.app, f.window)
     assert answer != 0i64
     // A field that is being edited gives its text only when it loses the keys.
     let _ = Forms.leave_field(f.window, 0u64)
-    if answer == f.save.raw.to_i64() { return Pressed.Save }
-    if answer == f.file.raw.to_i64() { return Pressed.File }
-    if f.browse is .Some(button) && answer == button.raw.to_i64() { return Pressed.Browse }
-    if f.dip is .Some(d) && answer == d.button.raw.to_i64() { return Pressed.Colours }
+    if answer == f.tabs.raw.to_i64() {
+        let page = Forms.chosen_tab(f.tabs)
+        if page == f.page { return Pressed.Same }
+        return if page == 0i64 { Pressed.Back } else { Pressed.Keys }
+    }
+    for one in f.endings.view_of() {
+        if answer == one.button.raw.to_i64() { return one.means }
+    }
     if f.panel is .Some(p) && answer == p.raw.to_i64() { return Pressed.Dipped }
     Pressed.Cancel
 }
@@ -458,6 +676,12 @@ priv fn Form.refresh(f: Form) needs { System, Shots, Kit, Panels, Forms } fails 
     let .Some(dip) = f.dip else { return }
     assert dip.spot.raw != dip.field.raw
     if colour_object(read_words(Forms.value(dip.field)))? is .Some(c) { Forms.fill(dip.spot, c) }
+}
+
+/// Until it is asked again.
+pub fn Form.hide(f: Form) needs { Kit } {
+    assert f.window.raw != 0u64
+    Kit.hide(f.window, 0u64)
 }
 
 pub fn Form.close(f: Form) needs { Kit } {

@@ -23,7 +23,10 @@ fn paint_panel(look: Look, s: Session, mut t: raster.Tile, area: raster.Rect, mu
     fill(p.all, BACK, area, mut pixels, stride)
     paint_size(look, p, sheet, mut t, mut pixels)
     fill(p.colour, look.panel.of, area, mut pixels, stride)
-    write("Pick a colour (G)", p.grab, RAISED, sheet, mut t, mut pixels)
+    paint_note(
+        s.grab_tip[0u64..note_size(s.grab_tip)], p.grab, RAISED, s.scale, mut t, area, mut pixels,
+        stride,
+    )
     paint_disc(look, p, sheet, mut t, mut pixels)
     paint_strip(look, p, sheet, mut pixels)
     paint_hex(look, p, sheet, mut t, mut pixels)
@@ -39,7 +42,10 @@ priv fn write(
 ) {
     assert !box.is_empty()
     assert sheet.stride > 0u64
-    paint_note(text, box, colour, sheet.scale, mut t, sheet.area, mut pixels, sheet.stride)
+    let (bytes, count) = letters(text)
+    paint_note(
+        bytes[0u64..count], box, colour, sheet.scale, mut t, sheet.area, mut pixels, sheet.stride,
+    )
 }
 
 /// Text at the left end of a row, cut where the row ends.

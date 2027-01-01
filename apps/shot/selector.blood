@@ -71,8 +71,8 @@ pub fn scale_of(dpi: Option<u64>) -> f64 {
 /// Copies the desktop, then covers every monitor with a window that shows the copy.
 pub fn open_front(move link: x11.Connection, strips: std.os.BorrowedFd, o: Options)
     -> (Front, Desktop)
-    needs { host.Sys, x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys, std.sys.Env, std.sys.Fs,
-        std.sys.Random, std.sys.Clock }
+    needs { std.sys.Stdio, host.Sys, x11.Wire, x11.Kernel, std.os.Libc, std.os.FdAtSys,
+        std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock }
     fails { Failure, x11.Error, std.os.Errno } {
     let dpi = link.text_dpi()?
     assert o.gui
@@ -120,9 +120,12 @@ priv fn whole_desktop() -> Options {
 
 /// Puts the command line and the settings into the selector's words.
 pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overlay.Place)
-    -> select.Start needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Failure } {
+    -> select.Start
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Failure } {
     assert monitors.len() > 0u64
     let area = select.monitor_at(monitors.view_of(), at)
+    let (own_keys, wrong) = settings.read_keys(false)
+    for words in wrong.view_of() { std.sys.Stdio.eprintln("splat: ${words}") }
     let preset: Option<raster.Rect> = .None
     let from = at
     if o.again && files.read_last() is .Some(last) && last.display < monitors.len() {
@@ -149,6 +152,7 @@ pub fn begin(o: Options, scale: f64, move monitors: Vec<raster.Rect>, at: overla
         output: o.raw || o.geometry || o.path.len() > 0u64 || o.copy || o.pin,
         panels: true,
         hasty: o.hasty, sizes: o.sizes, colour: o.colour, preset: preset, font: o.font.clone(),
+        keys: move own_keys,
     }
 }
 

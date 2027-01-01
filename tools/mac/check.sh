@@ -265,7 +265,8 @@ settings() {
     printf '; mine\n[General]\njpegQuality=60\n' > "$file"
     XDG_CONFIG_HOME="$work" SPLAT_STATS=1 SPLAT_PRACTICE=settings within 15 ./splat settings 2>&1
     for line in "; mine" jpegQuality=60 saveAsFileExtension=tiff drawFontSize=12 fontFamily=Helvetica \
-        saveLastRegion=true 'filenamePattern="ü %F"'; do grep -qxF "$line" "$file" || missing="$missing [$line]"; done
+        saveLastRegion=true TAKE_SCREENSHOT=Ctrl+Shift+K TYPE_PENCIL=Ctrl+Shift+J \
+        'filenamePattern="ü %F"'; do grep -qxF "$line" "$file" || missing="$missing [$line]"; done
     # The system may round a colour by one step on its way through the window.
     grep -qE '^drawColor=#1[123](7f|80|81)(ef|f0|f1)$' "$file" || missing="$missing [drawColor]"
     if [ -z "$missing" ]; then echo "PASS the settings window"

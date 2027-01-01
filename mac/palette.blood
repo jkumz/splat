@@ -123,11 +123,17 @@ pub fn Seat.give_back(mut seat: Seat) needs { Kit, Stage } {
 pub fn App.press_key(
     a: App, w: Wall, place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr,
 ) needs { Shots, Kit, Panes, Stage } fails { Error } {
+    a.press_key_in(w.front(), place, flags, typed, plain)?
+}
+
+fn App.press_key_in(
+    a: App, window: Object, place: u16, flags: u64, typed: std.ffi.CStr, plain: std.ffi.CStr,
+) needs { Shots, Kit, Panes, Stage } fails { Error } {
     assert place < 128u16
     let texts = class(c"NSString")?
     let made = Stage.key_event(
         class(c"NSEvent")?, KEY_DOWN, move Point { x: 0.0, y: 0.0 }, flags, 0.0,
-        Stage.number(w.front()), 0u64, Kit.text(texts, typed), Kit.text(texts, plain), false,
+        Stage.number(window), 0u64, Kit.text(texts, typed), Kit.text(texts, plain), false,
         place,
     )
     let .Some(e) = made else { fail Error.Memory }

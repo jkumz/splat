@@ -10,7 +10,7 @@ const SHIFT_BIT: u32 = 2u32
 const CAPITALS_BIT: u32 = 4u32
 const OPTION_BIT: u32 = 8u32
 const CAPITALS_HELD: u64 = 0x1_0000u64
-const OPTION_HELD: u64 = 0x8_0000u64
+pub const OPTION_HELD: u64 = 0x8_0000u64
 
 @target(os: "macos")
 pub shareable extern service Layout {
